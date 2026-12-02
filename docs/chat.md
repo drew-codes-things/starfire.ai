@@ -47,8 +47,12 @@ In the chat page, a sentence that starts with an instruction naming a model ("us
 model, as if it had been picked in the model list and with the same access rules: an account that may not use it is
 told "That model isn't available to you." Only what was typed counts: quoted text, code blocks and attachments never
 switch the model, and API callers (app keys, Arty's apps) never do. A name has to be the model's whole id, its label
-(`MODEL_LABELS`) or a short form of the label: the size ("the 14B"), the size with the rest of the label, or the rest
-of the label with "model" or "one". "From now on use X", "switch to X" or "go back to X" also moves the model picker
+(`MODEL_LABELS`), one of its short names (`MODEL_ALIASES`) or a short form of the label: the size when it is a word of
+its own ("the 14B"), the size with the rest of the label, or the rest of the label with "model" or "one". "Main",
+"default" and "remote" need the word "model" ("the remote one" is ordinary speech), except as the answer to "Which one
+did you mean?", where "the main one" or "main" is enough. A short name given to two models asks which one was meant.
+In a message longer than one short line, a one-word short name only counts in the first sentence, so pasted text that
+ends "Switch to heretic." changes nothing. "From now on use X", "switch to X" or "go back to X" also moves the model picker
 to X, so it stays until another model is picked. When two models match, one on the chat's own connection is taken,
 otherwise the reply asks "Which one did you mean: A or B?". Anything else is answered normally, and hidden models
 (`HIDDEN_MODELS`) can't be named. The reply is labelled and saved as the model that wrote it.

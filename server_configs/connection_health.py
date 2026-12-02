@@ -22,9 +22,10 @@ CHECK_DEADLINE_SECONDS = 5.0
 MAX_LIST_BYTES = 1024 * 1024
 MAX_LISTED_MODELS = 1000
 MAX_MODEL_ID_CHARS = 200
+MAX_LABEL_CHARS = 200
 REMEMBERED_FILE = "connection_models.json"
 REMEMBER_AGAIN_AFTER_SECONDS = 3600.0
-REMEMBERED_MODEL_FIELDS = ("id", "endpoint_id", "provider", "size")
+REMEMBERED_MODEL_FIELDS = ("id", "endpoint_id", "provider", "size", "restricted")
 OLLAMA_PROVIDER = "ollama"
 ENGINE_REMOTE_PREFIX = "remote/"
 UNAUTHORIZED_STATUSES = (401, 403)
@@ -81,12 +82,26 @@ def _listed_entries(endpoint, data, list_field: str, id_field: str) -> list[dict
     return readable
 
 
+def listed_label(entry: dict) -> dict:
+    label = entry.get("label")
+    if not isinstance(label, str) or not 0 < len(label.strip()) <= MAX_LABEL_CHARS:
+        return {}
+    is_only_a_name = label.strip() in (entry.get("id"), entry.get("name"), entry.get("model"))
+    return {} if is_only_a_name else {"label": label.strip()}
+
+
+def listed_restriction(entry: dict) -> dict:
+    return {"restricted": True} if entry.get("restricted") is True else {}
+
+
 def models_in_answer(endpoint, data) -> list[dict]:
     if endpoint.provider == OLLAMA_PROVIDER:
-        return [{"id": m["name"], "endpoint_id": endpoint.id, "provider": OLLAMA_PROVIDER, "size": m.get("size")}
+        return [{"id": m["name"], "endpoint_id": endpoint.id, "provider": OLLAMA_PROVIDER, "size": m.get("size"),
+                 **listed_label(m), **listed_restriction(m)}
                 for m in _listed_entries(endpoint, data, "models", "name")
                 if not is_embedding_model(m["name"]) and not m["name"].startswith(ENGINE_REMOTE_PREFIX)]
-    return [{"id": m["id"], "endpoint_id": endpoint.id, "provider": endpoint.provider}
+    return [{"id": m["id"], "endpoint_id": endpoint.id, "provider": endpoint.provider, **listed_label(m),
+             **listed_restriction(m)}
             for m in _listed_entries(endpoint, data, "data", "id")]
 
 
@@ -161,6 +176,8 @@ def _remembered_model(entry, endpoint_id: str) -> dict | None:
         return None
     if entry.get("size") is not None and _finite_number(entry["size"]) is None:
         return None
+    if "restricted" in entry and entry["restricted"] is not True:
+        return None
     return {name: entry[name] for name in REMEMBERED_MODEL_FIELDS if name in entry}
 
 
@@ -233,6 +250,11 @@ class ConnectionHealth:
 
     def state(self, endpoint_id: str) -> ConnectionState | None:
         return self._states.get(endpoint_id)
+
+    def flagged_restricted(self) -> list[str]:
+        listed = [model for state in self._states.values() for model in state.models]
+        listed += [model for entry in self._remembered.values() for model in entry["models"]]
+        return sorted({model["id"] for model in listed if model.get("restricted") is True})
 
     def _record(self, endpoint, available: bool, error_kind: str, models: list[dict] | None) -> None:
         now = self.clock()

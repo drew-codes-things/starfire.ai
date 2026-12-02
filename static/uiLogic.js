@@ -820,8 +820,17 @@ function persistedChoice(choice) {
   return { endpoint_id: choice.endpoint_id, model: choice.model };
 }
 
+const FILE_TAG_INSIDE = /<(\/?)(file)/gi;
+
+function attachedFileBlock(name, text) {
+  const shownName = String(name).replace(/"/g, "'").replace(FILE_TAG_INSIDE, '<\\$1$2');
+  const shownText = String(text).replace(FILE_TAG_INSIDE, '<\\$1$2');
+  return `<file name="${shownName}">\n${shownText}\n</file>`;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    attachedFileBlock,
     persistedChoice,
     isLocalMediaUrl, isCodeLanguageClass, toolOutcome, toolOutcomeLine, CUT_OFF_NOTE, THINKING_ONLY_NOTE, withoutCutOffNote, isCutOffNote,
     modelAccessSummary, OFFLINE_WORD, isOfflineModel, withoutOffline, offlineTooltip, offlineNotice, sameModelSet,

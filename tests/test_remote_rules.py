@@ -227,7 +227,7 @@ def test_other_connections_keep_starfire_s_own_rules(app, connections):
 
 def test_the_remote_connection_stays_ruled_while_the_big_local_main_gets_starfire_s_own_rules(app, connections, monkeypatch):
     remote_a, local, calls, brain = connections
-    big = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+    big = "hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
     monkeypatch.setattr(config, "task_model", big)
     admin = login(app, "admin@example.com")
     chat(admin, local.id, big, enabled_builtin_tools=["run_shell", "search_web"])

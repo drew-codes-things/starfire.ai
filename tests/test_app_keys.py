@@ -2061,3 +2061,24 @@ def test_a_whole_key_reply_with_slow_rules_keeps_its_status_and_plain_json(app, 
     assert answered.status_code == 200 and answered.text.startswith("{")
     slow_arty.down = True
     assert ruled_ask(app, secret).status_code == 502
+
+
+def test_an_old_model_id_reaches_the_renamed_model(app, admin, remote_a, servers, monkeypatch):
+    monkeypatch.setattr(routes.config, "model_renames", json.dumps({"old-model-a": "remote-model-a"}))
+    secret = make_key(admin)["key"]
+    answered = ask(app, secret, model=f"{remote_a['id']}/old-model-a")
+    assert answered.status_code == 200, answered.text
+    assert servers.chats[-1]["body"]["model"] == "remote-model-a"
+
+
+def test_a_grant_that_names_the_old_id_still_covers_the_renamed_model(app, admin, remote_a, servers, monkeypatch):
+    secret = make_key(admin, grants=[{"endpoint_id": remote_a["id"], "model": "remote-model-a"}])["key"]
+    servers.remote_list = lambda: httpx.Response(200, json={"data": [{"id": "new-model-a"}]})
+    routes.connection_health._states.pop(remote_a["id"], None)
+    monkeypatch.setattr(routes.config, "model_renames", json.dumps({"remote-model-a": "new-model-a"}))
+    for asked in ("remote-model-a", "new-model-a"):
+        answered = ask(app, secret, model=f"{remote_a['id']}/{asked}")
+        assert answered.status_code == 200, answered.text
+        assert servers.chats[-1]["body"]["model"] == "new-model-a"
+    refused = ask(app, secret, model=f"{remote_a['id']}/other-model")
+    assert refused.status_code == 403

@@ -1,9 +1,13 @@
 import json
 import logging
 import os
-from typing import ClassVar
+from typing import Callable, ClassVar
+
+from pydantic import PrivateAttr
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+import named_model
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +27,20 @@ def _names_map(setting: str, raw: str) -> dict[str, str]:
             if isinstance(key, str) and isinstance(value, str) and value.strip()}
 
 
+_alias_warning = {"refused": None}
+
+
+def warn_about_left_out_aliases(refused: list[str]):
+    if not refused or _alias_warning["refused"] == refused:
+        return
+    _alias_warning["refused"] = list(refused)
+    logger.warning("MODEL_ALIASES leaves out %s: an alias is plain words that don't start with an article, end with "
+                   "model or one, or equal main, default, remote or an everyday word such as it or okay", refused)
+
+
 class AppConfig(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    _flagged_models: Callable[[], list[str]] = PrivateAttr(default_factory=lambda: list)
 
     port: int = 8080
     bind_host: str = "127.0.0.1"
@@ -33,7 +49,9 @@ class AppConfig(BaseSettings):
     cookie_secure: bool = True
     task_model: str = ""
     task_num_ctx: int = 24576
+    helper_follow_models: str = ""
     model_labels: str = ""
+    model_aliases: str = ""
     hidden_models: str = ""
     model_renames: str = ""
     side_model: str = ""
@@ -79,7 +97,11 @@ class AppConfig(BaseSettings):
         return [os.path.abspath(root.strip()) for root in self.edit_allowed_roots.split(",") if root.strip()]
 
     def restricted_model_patterns(self) -> list[str]:
-        return [p.strip() for p in self.restricted_models.split(",") if p.strip()]
+        configured = [p.strip() for p in self.restricted_models.split(",") if p.strip()]
+        return configured + [model for model in self._flagged_models() if model not in configured]
+
+    def use_flagged_models(self, flagged: Callable[[], list[str]]) -> None:
+        self._flagged_models = flagged
 
     def remote_rules_connection_ids(self) -> list[str]:
         return [connection.strip() for connection in self.remote_rules_connections.split(",") if connection.strip()]
@@ -100,6 +122,18 @@ class AppConfig(BaseSettings):
         side, side_label = self.side_model_id(), self.side_model_label.strip()
         side_labels = {side: side_label} if side and side_label else {}
         return {**side_labels, **_names_map("MODEL_LABELS", self.model_labels)}
+
+    def aliases(self) -> dict[str, tuple]:
+        if not self.model_aliases.strip():
+            return {}
+        try:
+            parsed = json.loads(self.model_aliases)
+        except ValueError as error:
+            logger.warning("MODEL_ALIASES is not JSON, so it is ignored: %s", error)
+            return {}
+        aliases, refused = named_model.alias_lists(parsed)
+        warn_about_left_out_aliases(refused)
+        return aliases
 
     def hidden_model_patterns(self) -> list[str]:
         patterns = [p.strip() for p in self.hidden_models.split(",") if p.strip()]

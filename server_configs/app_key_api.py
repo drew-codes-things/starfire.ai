@@ -7,7 +7,7 @@ import logging
 import math
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -224,8 +224,13 @@ def needs_arty_option(endpoint, state, model: str) -> bool:
     return brings_own_tools(model) or is_own_tools_connection(endpoint, state)
 
 
+def grants_model(key: AppKey, endpoint_id: str, model: str) -> bool:
+    renamed_grants = [{**grant, "model": config.renamed(grant["model"])} for grant in key.grants]
+    return key_grants(key, endpoint_id, model) or key_grants(replace(key, grants=renamed_grants), endpoint_id, model)
+
+
 def may_offer(key: AppKey, endpoint, state, model: str) -> bool:
-    if not key_grants(key, endpoint.id, model):
+    if not grants_model(key, endpoint.id, model):
         return False
     if needs_arty_option(endpoint, state, model) and not (key.allow_own_tools and is_admin_account(key.user_id)):
         return False
@@ -380,12 +385,13 @@ def take_replies(key: AppKey) -> None:
 
 
 async def owning_connection(key: AppKey, model_id: str):
-    endpoint_id, model = split_id(model_id)
+    endpoint_id, asked = split_id(model_id)
+    model = config.renamed(asked)
     endpoint = routes.endpoints.get(endpoint_id)
     if endpoint is None:
         raise ApiRefusal(404, f"no connection offers {model_id}; GET /v1/models lists what this key may use",
                          "model_not_found")
-    if not key_grants(key, endpoint_id, model):
+    if not grants_model(key, endpoint_id, model):
         raise ApiRefusal(403, f"this app key may not use {model_id}", "model_not_allowed")
     await routes.connection_health.check_unchecked([endpoint_id])
     state = routes.connection_health.state(endpoint_id)

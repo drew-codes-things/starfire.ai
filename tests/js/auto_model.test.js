@@ -113,7 +113,7 @@ test('different models are never merged: namespaced names on one server, and rou
   assert.deepEqual(ids(logic.modelMenuEntries(onlyThroughArty, '', logic.PICKER_MODE_CHOSEN)), ['arty/general:14b']);
 });
 
-const BIG = 'hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS';
+const BIG = 'hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS';
 const SIDE = 'hf.co/maker/Qwen3.6-35B-A3B-Side-GGUF:IQ4_XS';
 const REMOTE_ONLY = [
   { id: 'remote-model-a', endpoint_id: 'remote-a', remote: true, label: 'Remote Model A' },

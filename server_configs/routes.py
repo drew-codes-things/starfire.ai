@@ -124,8 +124,12 @@ class LastListing:
     def update(self, endpoints_listed, listed: list[dict], failures: dict[str, str]) -> None:
         answered = {endpoint.id for endpoint in endpoints_listed if endpoint.id not in failures}
         kept = [model for model in self.models if model.get("endpoint_id") not in answered]
-        self.models = kept + [{"id": model["id"], "endpoint_id": model.get("endpoint_id")} for model in listed
-                              if isinstance(model.get("id"), str)]
+        self.models = kept + [{"id": model["id"], "endpoint_id": model.get("endpoint_id"),
+                               **({"restricted": True} if model.get("restricted") is True else {})}
+                              for model in listed if isinstance(model.get("id"), str)]
+
+    def flagged_restricted(self) -> list[str]:
+        return [model["id"] for model in self.models if model.get("restricted") is True]
 
 
 _last_listing = LastListing()
@@ -261,6 +265,12 @@ class TestEndpointBody(BaseModel):
     api_key: str | None = None
 
 connection_health = ConnectionHealth(lambda: endpoints.list(), lambda e: _endpoint_key(e), data_dir=config.data_dir)
+
+def _flagged_restricted_models() -> list[str]:
+    return sorted(set(connection_health.flagged_restricted()) | set(_last_listing.flagged_restricted()))
+
+
+config.use_flagged_models(_flagged_restricted_models)
 
 FRESH_CHECK_SECONDS = 10.0
 
@@ -495,11 +505,14 @@ def _everyday_pick(usable: list[dict]) -> dict | None:
 def is_hidden_model(model_id: str) -> bool:
     return any(fnmatch.fnmatchcase(model_id, pattern) for pattern in config.hidden_model_patterns())
 
-def _model_label(model_id: str, labels: dict[str, str]) -> str:
-    if model_id in labels:
-        return labels[model_id]
+def _own_or_served(model_id: str, settings: dict, missing):
+    if model_id in settings:
+        return settings[model_id]
     _, cut, served = model_id.partition("/")
-    return labels.get(served, "") if cut and _brings_own_tools(model_id) else ""
+    return settings.get(served, missing) if cut and _brings_own_tools(model_id) else missing
+
+def _model_label(model_id: str, labels: dict[str, str]) -> str:
+    return _own_or_served(model_id, labels, "")
 
 def _fixed_window(model: dict) -> int:
     endpoint = endpoints.get(model.get("endpoint_id") or "")
@@ -511,9 +524,10 @@ def _for_the_picker(models: list[dict]) -> list[dict]:
     for m in models:
         if is_hidden_model(m["id"]):
             continue
-        label = _model_label(m["id"], labels)
+        label = _model_label(m["id"], labels) or m.get("label") or ""
         fixed = _fixed_window(m)
-        shown.append({**m, **({"label": label} if label else {}), **({"fixed_context": fixed} if fixed else {})})
+        unlabelled = {key: value for key, value in m.items() if key != "label"}
+        shown.append({**unlabelled, **({"label": label} if label else {}), **({"fixed_context": fixed} if fixed else {})})
     return shown
 
 @router.get("/models")
@@ -1840,21 +1854,24 @@ def _message_words(message: dict) -> str:
     content = message.get("content")
     return content if isinstance(content, str) else ""
 
-def _named_candidate(model: dict, connections: dict[str, str], remote: dict[str, bool]) -> named_model.Candidate:
+def _named_candidate(model: dict, connections: dict[str, str], remote: dict[str, bool],
+                     aliases: dict[str, tuple]) -> named_model.Candidate:
     endpoint_id = model.get("endpoint_id") or ""
     also_called = (("remote",) if remote.get(endpoint_id) else ()) + (("main", "default") if model["id"] == main_model() else ())
     return named_model.Candidate(f"{endpoint_id}/{model['id']}", model["id"], model.get("label") or model["id"],
-                                 also_called, connections.get(endpoint_id, ""))
+                                 also_called, connections.get(endpoint_id, ""),
+                                 _own_or_served(model["id"], aliases, ()))
 
 async def _model_named_in(body: "ChatBody") -> tuple[named_model.Asked, NamedPick | None] | None:
     if not body.names_a_model or not named_model.may_name_a_model(body.messages, _message_words):
         return None
     listed = _for_the_picker(await _listed_models())
     allowed = {(m.get("endpoint_id"), m["id"]) for m in _usable_from(listed)}
-    connections, remote = _connection_labels(), _remote_connections()
+    connections, remote, aliases = _connection_labels(), _remote_connections(), config.aliases()
     picks = {f"{m.get('endpoint_id') or ''}/{m['id']}": (m.get("endpoint_id") or "", m["id"]) for m in listed}
-    visible = [_named_candidate(m, connections, remote) for m in listed if (m.get("endpoint_id"), m["id"]) in allowed]
-    locked = [_named_candidate(m, connections, remote) for m in listed if (m.get("endpoint_id"), m["id"]) not in allowed]
+    candidates = [(m, _named_candidate(m, connections, remote, aliases)) for m in listed]
+    visible = [candidate for m, candidate in candidates if (m.get("endpoint_id"), m["id"]) in allowed]
+    locked = [candidate for m, candidate in candidates if (m.get("endpoint_id"), m["id"]) not in allowed]
 
     def on_the_chat_s_connection(candidate: named_model.Candidate) -> bool:
         endpoint_id, _ = picks[candidate.id]
@@ -2421,7 +2438,9 @@ class QuickCompleteBody(BaseModel):
 
 async def _quick_target(body: QuickCompleteBody):
     main = main_model()
-    helper_endpoint = helper_tasks.ollama_endpoint(endpoints.list()) if body.helper and main else None
+    selected_helpers = {name.strip() for name in config.helper_follow_models.split(",") if name.strip()}
+    follow_selected = body.helper and body.model in selected_helpers
+    helper_endpoint = helper_tasks.ollama_endpoint(endpoints.list()) if body.helper and main and not follow_selected else None
     if helper_endpoint:
         return helper_endpoint, main, helper_tasks.helper_options(main), helper_tasks.helper_think(main)
     endpoint = endpoints.get(body.endpoint_id)
@@ -2429,6 +2448,8 @@ async def _quick_target(body: QuickCompleteBody):
         raise HTTPException(404, "endpoint not found")
     _require_model(body.model, endpoint)
     await _require_listed_model(endpoint, body.model)
+    if follow_selected:
+        return endpoint, body.model, helper_tasks.helper_options(body.model), helper_tasks.helper_think(body.model)
     return endpoint, body.model, None, None
 
 @router.post("/quick-complete")

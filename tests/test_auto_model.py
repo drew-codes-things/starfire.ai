@@ -209,3 +209,11 @@ def test_the_agent_guess_takes_only_arty_itself_never_a_smaller_model_behind_art
     usable = [model("arty/qwen3:14b"), model(GENERAL)]
     pick = auto_model.choose("agent", usable, sources())
     assert (pick.model, pick.filled_by) == (GENERAL, "chat")
+
+
+def test_a_model_the_engine_just_pulled_takes_no_role_while_every_role_is_set():
+    pulled = [{**model(name), "label": "Fresh"} for name in ("fresh-coder-vl-7b-q4:latest", "fresh-27b-q2:latest")]
+    usable = pulled + [model(name) for name in LISTED]
+    configured = {"chat": GENERAL, "code": CODER, "vision": VISION, "agent": ARTY}
+    picks = {role: auto_model.choose(role, usable, sources(configured=configured)).model for role in configured}
+    assert picks == configured

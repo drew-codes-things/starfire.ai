@@ -118,7 +118,7 @@ function takeComposerExtras(text) {
   const media = ready.filter(a => a.media).map(a => a.media);
   const extra = { files: ready.filter(a => !a.media || a.media.kind !== 'image').map(a => a.name) };
   if (textFiles.length) {
-    const blocks = textFiles.map(a => `<file name="${a.name.replace(/"/g, "'")}">\n${a.text}\n</file>`).join('\n\n');
+    const blocks = textFiles.map(a => attachedFileBlock(a.name, a.text)).join('\n\n');
     extra.content = `${text}\n\nAttached files:\n\n${blocks}`;
   }
   if (media.length) extra.attachments = media;

@@ -815,3 +815,57 @@ def test_a_new_account_that_cannot_get_its_default_models_is_not_made(app, endpo
     refused = admin.post("/api/auth/users", json={"email": "kim@example.com", "name": "Kim", "password": PASSWORD})
     assert refused.status_code == 500
     assert auth_routes.users.find_by_email("kim@example.com") is None
+
+
+FLAGGED = "odd-8b-ara-q4km:latest"
+
+
+@pytest.fixture
+def flagging_server(monkeypatch):
+    real_client = httpx.AsyncClient
+
+    def answer(request):
+        return httpx.Response(200, json={"data": [{"id": "plain-8b-q4km:latest"}, {"id": FLAGGED, "restricted": True}]})
+
+    def client(*args, **kwargs):
+        return real_client(*args, transport=httpx.MockTransport(answer), **kwargs)
+
+    monkeypatch.setattr(routes.httpx, "AsyncClient", client)
+
+
+def test_a_model_the_engine_flags_is_restricted_for_ordinary_accounts(app, endpoint, flagging_server, replies):
+    sam, admin = login(app, "sam@example.com"), login(app, "admin@example.com")
+    assert listed(sam) == ["plain-8b-q4km:latest"] and listed(admin) == ["plain-8b-q4km:latest", FLAGGED]
+    refused = chat(sam, endpoint.id, FLAGGED)
+    assert refused.status_code == 403 and replies == []
+    assert chat(admin, endpoint.id, FLAGGED).status_code == 200
+    assert FLAGGED in config.restricted_model_patterns() and remote_rules.is_unrestricted(FLAGGED)
+
+
+def test_a_model_flagged_only_through_the_arty_gateway_is_restricted_for_ordinary_accounts(app, endpoint, monkeypatch, replies):
+    relayed = f"arty/{FLAGGED}"
+    real_client = httpx.AsyncClient
+
+    def answer(request):
+        return httpx.Response(200, json={"data": [{"id": "Arty"}, {"id": relayed, "restricted": True}]})
+
+    monkeypatch.setattr(routes.httpx, "AsyncClient", lambda *args, **kwargs: real_client(*args, transport=httpx.MockTransport(answer), **kwargs))
+    sam, admin = login(app, "sam@example.com"), login(app, "admin@example.com")
+    assert listed(sam) == ["Arty"] and listed(admin) == ["Arty", relayed]
+    refused = chat(sam, endpoint.id, relayed)
+    assert refused.status_code == 403 and replies == []
+
+
+def test_a_flagged_model_stays_restricted_from_the_last_known_list_after_a_restart(app, endpoint, flagging_server, tmp_path):
+    health = ConnectionHealth(lambda: routes.endpoints.list(), lambda e: "", data_dir=str(tmp_path))
+    asyncio.run(health.check(endpoint))
+    assert health.flagged_restricted() == [FLAGGED]
+    later = ConnectionHealth(lambda: routes.endpoints.list(), lambda e: "", data_dir=str(tmp_path))
+    assert later.flagged_restricted() == [FLAGGED]
+
+
+def test_with_no_flagged_models_the_patterns_are_the_configured_ones(monkeypatch):
+    monkeypatch.setattr(config, "restricted_models", "gpt-*")
+    monkeypatch.setattr(routes.connection_health, "flagged_restricted", lambda: [])
+    monkeypatch.setattr(routes, "_last_listing", routes.LastListing())
+    assert config.restricted_model_patterns() == ["gpt-*"]

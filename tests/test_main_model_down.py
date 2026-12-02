@@ -339,7 +339,7 @@ def test_a_saved_choice_and_chat_renamed_to_arty_open_on_arty_s_connection(app, 
     assert (opened["endpoint_id"], opened["model"]) == (brain.id, "Arty")
 
 
-QWEN_MAIN = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+QWEN_MAIN = "hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
 
 
 @pytest.fixture

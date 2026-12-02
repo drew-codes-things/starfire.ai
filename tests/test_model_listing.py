@@ -19,7 +19,7 @@ app = test_chat_routing.app
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 
-BIG = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+BIG = "hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
 SIDE = "hf.co/maker/Qwen3.6-35B-A3B-Side-GGUF:IQ4_XS"
 HELPER = "qwen2.5vl:7b"
 SMALL = "qwen3:14b"
@@ -54,6 +54,25 @@ def test_listed_models_carry_their_label_and_arty_s_copies_use_the_model_s_label
     assert models[(engine.id, BIG)]["label"] == "Qwen3.6 35B"
     assert models[(brain.id, f"arty/{SIDE}")]["label"] == "Qwen3.6 35B Side"
     assert "label" not in models[(engine.id, SMALL)] and "label" not in models[(brain.id, "Arty")]
+
+
+def test_a_model_without_a_hand_label_shows_the_label_its_server_listed(app, listed, monkeypatch):  # noqa: F811
+    engine, brain = listed
+    pulled = "gemma4-12b-q4:latest"
+    served = [{"id": SMALL, "endpoint_id": engine.id, "provider": engine.provider, "label": "Qwen3 14B Q4"},
+              {"id": pulled, "endpoint_id": engine.id, "provider": engine.provider, "label": "Gemma4 12B Q4"},
+              {"id": BIG, "endpoint_id": engine.id, "provider": engine.provider, "label": "Qwen3.6 35B MoE A3B IQ4_XS"},
+              {"id": "Arty", "endpoint_id": brain.id, "provider": "openai", "label": ""}]
+
+    async def listing():
+        return served, {}
+
+    monkeypatch.setattr(routes, "_model_listing", listing)
+    models = shown(login(app, "admin@example.com"))
+    assert models[(engine.id, SMALL)]["label"] == "Qwen3 14B Q4"
+    assert models[(engine.id, pulled)]["label"] == "Gemma4 12B Q4"
+    assert models[(engine.id, BIG)]["label"] == "Qwen3.6 35B"
+    assert "label" not in models[(brain.id, "Arty")]
 
 
 def test_hidden_models_never_reach_the_picker_but_arty_s_copy_of_one_stays(app, listed):  # noqa: F811

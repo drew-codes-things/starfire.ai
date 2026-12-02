@@ -18,7 +18,7 @@ def test_ollama_endpoint_is_found():
     assert helper_tasks.ollama_endpoint([endpoint("openai", "arty")]) is None
 
 
-MAIN = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+MAIN = "hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
 
 
 def test_qwen3_is_asked_not_to_think():
@@ -74,3 +74,60 @@ def test_ollama_payload_carries_think(monkeypatch):
     sent.clear()
     asyncio.run(collect("llama3.1:8b"))
     assert "think" not in sent
+
+
+def test_configured_helpers_keep_the_selected_model_loaded(monkeypatch):
+    import asyncio
+    import routes
+    from config import config
+
+    selected = "qwen3-dual-gpu:latest"
+    local = endpoint("ollama", "local")
+    checked = []
+
+    async def listed(connection, model):
+        checked.append((connection.id, model))
+
+    monkeypatch.setattr(config, "helper_follow_models", "other:latest, " + selected + " ")
+    monkeypatch.setattr(routes, "main_model", lambda: MAIN)
+    monkeypatch.setattr(routes.endpoints, "list", lambda: [local])
+    monkeypatch.setattr(routes.endpoints, "get", lambda name: local if name == local.id else None)
+    monkeypatch.setattr(routes, "_require_model", lambda model, connection: None)
+    monkeypatch.setattr(routes, "_require_listed_model", listed)
+    body = routes.QuickCompleteBody(endpoint_id=local.id, model=selected, prompt="title", helper=True)
+    target = asyncio.run(routes._quick_target(body))
+    assert target == (local, selected, helper_tasks.helper_options(selected), False)
+    assert checked == [(local.id, selected)]
+    body.model = "qwen3.8-27b-high-rpc:latest"
+    assert asyncio.run(routes._quick_target(body))[1] == MAIN
+    config.helper_follow_models += "," + body.model
+    assert asyncio.run(routes._quick_target(body)) == (local, body.model, helper_tasks.helper_options(body.model), False)
+    body.model = selected
+    body.helper = False
+    assert asyncio.run(routes._quick_target(body)) == (local, selected, None, None)
+
+
+def test_selected_helpers_still_require_a_listed_model(monkeypatch):
+    import asyncio
+    import pytest
+    import routes
+    from config import config
+
+    selected = "qwen3-dual-gpu:latest"
+    local = endpoint("ollama", "local")
+
+    async def missing(connection, model):
+        raise routes.HTTPException(404, "model not listed")
+
+    monkeypatch.setattr(config, "helper_follow_models", selected)
+    monkeypatch.setattr(routes, "main_model", lambda: MAIN)
+    monkeypatch.setattr(routes.endpoints, "list", lambda: [local])
+    monkeypatch.setattr(routes.endpoints, "get", lambda name: local if name == local.id else None)
+    monkeypatch.setattr(routes, "_require_model", lambda model, connection: None)
+    monkeypatch.setattr(routes, "_require_listed_model", missing)
+    body = routes.QuickCompleteBody(endpoint_id=local.id, model=selected, prompt="title", helper=True)
+    with pytest.raises(routes.HTTPException, match="model not listed"):
+        asyncio.run(routes._quick_target(body))
+    body.endpoint_id = "missing"
+    with pytest.raises(routes.HTTPException, match="endpoint not found"):
+        asyncio.run(routes._quick_target(body))
