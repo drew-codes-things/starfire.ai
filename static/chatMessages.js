@@ -430,9 +430,11 @@ function addRatingButtons(actions, idx) {
 
 function rateMessage(idx, value) {
   if (!messages[idx] || busy) return;
-  messages[idx].rating = messages[idx].rating === value ? 0 : value;
+  const message = messages[idx];
+  message.rating = message.rating === value ? 0 : value;
   rerenderInPlace();
   persistSession();
+  syncArtyRating(message);
 }
 
 function toggleMessageInfo(row, idx) {

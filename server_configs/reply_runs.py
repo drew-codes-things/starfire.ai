@@ -59,9 +59,9 @@ def _events(chunks: list[bytes]):
             yield event
 
 
-def finished_reply(chunks: list[bytes], model: str) -> dict | None:
+def finished_reply(chunks: list[bytes], model: str, endpoint_id: str = "") -> dict | None:
     parts: list[str] = []
-    reply = {"role": "assistant", "model": model}
+    reply = {"role": "assistant", "model": model, **({"endpointId": endpoint_id} if endpoint_id else {})}
     for event in _events(chunks):
         if event.get("error"):
             return None
@@ -70,6 +70,8 @@ def finished_reply(chunks: list[bytes], model: str) -> dict | None:
         choice = event.get("model_choice")
         if isinstance(choice, dict) and isinstance(choice.get("model"), str):
             reply["model"] = choice["model"]
+            if isinstance(choice.get("endpoint_id"), str) and choice["endpoint_id"]:
+                reply["endpointId"] = choice["endpoint_id"]
             reply["auto"] = choice.get("role")
         if event.get("untrusted_read"):
             reply["untrustedRead"] = True

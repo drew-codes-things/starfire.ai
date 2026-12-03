@@ -112,7 +112,7 @@ def _now_iso() -> str:
 ADMIN_ONLY_PREFIXES = ("/api/model-endpoints", "/api/mcp/servers", "/api/comfyui", "/api/piper",
                        "/api/custom-workflows", "/api/hardware", "/api/restore", "/api/auth/users")
 ADMIN_ONLY_PATHS = frozenset({"/api/backup"})
-ADMIN_ONLY_FOR_EVERY_METHOD = ("/api/app-keys", "/api/arty-devices", "/api/arty-cli", "/api/arty-memory", "/api/browse-dir", "/api/discover",
+ADMIN_ONLY_FOR_EVERY_METHOD = ("/api/app-keys", "/api/arty-devices", "/api/arty-cli", "/api/arty-memory", "/api/arty-live", "/api/browse-dir", "/api/discover",
                                "/api/hardware", "/api/model-endpoints", "/api/comfyui/config", "/api/piper/config")
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 admin_only_addon_prefixes: list[str] = []

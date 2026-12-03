@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 import arty_devices
+import arty_live
 import auth
 import auth_routes
 import auto_model
@@ -536,10 +537,15 @@ async def list_models():
     usable = _usable_from(listed)
     labels = _connection_labels()
     remote = _remote_connections()
-    online = [{**m, "own_tools": _brings_own_tools(m["id"]), "offline": False,
+    arty = _arty_connection()
+
+    def is_arty(model: dict) -> bool:
+        return arty is not None and model.get("endpoint_id") == arty.id
+
+    online = [{**m, "own_tools": _brings_own_tools(m["id"]), "is_arty": is_arty(m), "offline": False,
                "connection": labels.get(m.get("endpoint_id"), ""), "remote": remote.get(m.get("endpoint_id"), False)}
               for m in usable + _models_behind_unreadable_lists(failures)]
-    offline = [{**m, "own_tools": _brings_own_tools(m["id"]), "remote": remote.get(m.get("endpoint_id"), False)}
+    offline = [{**m, "own_tools": _brings_own_tools(m["id"]), "is_arty": is_arty(m), "remote": remote.get(m.get("endpoint_id"), False)}
                for m in _offline_models(failures)]
     return {"models": _for_the_picker(online + offline), "auto_everyday": _everyday_pick(usable)}
 
@@ -552,6 +558,10 @@ RENAMED_TO_ARTY_WITHOUT_ARTY = ("{old} now runs as {new}, but starfire has no Ar
 def _arty_connection():
     address = arty_devices.brain_address()
     return endpoints.find_by_url(address) if address else None
+
+def _arty_chat_id(endpoint, session_id: str) -> str:
+    arty = _arty_connection()
+    return arty_live.chat_id_for(session_id) if arty and arty.id == endpoint.id else ""
 
 def _renamed_target(endpoint_id: str, model: str) -> tuple[str, str] | None:
     target = config.renamed(model)
@@ -1985,9 +1995,9 @@ async def _while_the_account_is_open(generator, user_id: str):
     finally:
         await generator.aclose()
 
-def _save_finished_reply(model: str, written_under_arty_s_rules: bool = False):
+def _save_finished_reply(model: str, written_under_arty_s_rules: bool = False, endpoint_id: str = ""):
     def save(run, completed: bool) -> None:
-        reply = finished_reply(run.chunks, model) if completed else None
+        reply = finished_reply(run.chunks, model, endpoint_id) if completed else None
         if not reply:
             return
         with user_data.run_as(run.user_id):
@@ -2024,6 +2034,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         else _system_with_private_note(body.system, model)
     if body.session_id and any(_carries_untrusted_content(m) for m in body.messages):
         _remember_untrusted_content(user_data.current_user_id.get(), body.session_id)
+    chat_id = _arty_chat_id(endpoint, body.session_id)
+    chat_id_argument = {"chat_id": chat_id} if chat_id else {}
     auto_chose_own_tools = bool(pick) and _brings_own_tools(model)
     screen_offered = body.desktop_screen and _current_user_is_active_admin()
     browser_offered = body.desktop_browser and _current_user_is_active_admin()
@@ -2069,11 +2081,11 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         generator = run_chat_with_tools(endpoint.base_url, api_key, model, messages,
                                           system, options, set(enabled_mcp_servers),
                                           offered_builtin_tools, ctx,
-                                          max_tools=model_capabilities.tool_cap_for_tier(tier), **rounds)
+                                          max_tools=model_capabilities.tool_cap_for_tier(tier), **rounds, **chat_id_argument)
         if body.session_id:
             generator = _marking_the_chat_untrusted(generator, ctx, body.session_id)
     else:
-        generator = stream_chat(endpoint.base_url, api_key, model, messages, system, options)
+        generator = stream_chat(endpoint.base_url, api_key, model, messages, system, options, **chat_id_argument)
 
     if ruled:
         hidden = remote_rules.rules_text(ruled, caller.everything(), remote_rules.earlier_replies(messages))
@@ -2090,7 +2102,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         return _event_stream(_while_the_account_is_open(generator, owner))
     try:
         run = reply_runs.start(owner, body.session_id, body.reply_index, _while_the_account_is_open(generator, owner),
-                               _save_finished_reply(model, written_under_arty_s_rules=ruled is not None))
+                               _save_finished_reply(model, written_under_arty_s_rules=ruled is not None,
+                                                      endpoint_id=endpoint.id))
     except TooManyReplies as error:
         await generator.aclose()
         raise HTTPException(429, str(error))

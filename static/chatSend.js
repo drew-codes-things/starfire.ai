@@ -156,7 +156,7 @@ async function loadModels({ quiet = false } = {}) {
 }
 
 function assistantMessage(text, model, readUntrusted, record) {
-  const message = { role: 'assistant', content: text, model: model.id, created: new Date().toISOString(), ...record };
+  const message = { role: 'assistant', content: text, model: model.id, endpointId: model.endpoint_id, created: new Date().toISOString(), ...record };
   if (readUntrusted) message.untrustedRead = true;
   return message;
 }
@@ -177,6 +177,7 @@ async function send(text, overrideModel, extra = {}) {
 
   busy = true;
   clearFollowUps();
+  showArtyWait(model);
   els.sendBtn.disabled = true;
   els.input.disabled   = true;
   els.stopBtn.hidden    = false;
@@ -340,7 +341,7 @@ async function streamReply({ model, aiIdx, startsNewChat, open, giveBack }) {
       setStatus('loading', replyLabel());
     } else if (obj.delta) {
       replyStarted = true;
-      if (!gotToken) { gotToken = true; setStatus('ready', replyLabel()); }
+      if (!gotToken) { gotToken = true; hideArtyWait(); setStatus('ready', replyLabel()); }
       if (!aiLine) {
         typing.remove();
         const created = appendMessageRow('ai', aiIdx, replyLabel(), null, [], new Date().toISOString());
@@ -452,6 +453,8 @@ async function streamReply({ model, aiIdx, startsNewChat, open, giveBack }) {
     els.sendBtn.disabled   = false;
     els.stopBtn.hidden      = true;
     els.input.focus();
+    hideArtyWait();
+    watchArtyHeld(replyModel);
   }
 }
 

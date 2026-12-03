@@ -30,7 +30,8 @@ LIVE_CUT_OFF_NOTES = (CUT_OFF_NOTE, THINKING_ONLY_NOTE)
 async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, messages: list[dict],
                                system: str | None, options: dict | None, enabled_server_ids: set[str],
                                enabled_builtin_tools: set[str], ctx: "builtin_tools.ToolContext",
-                               max_tools: int | None = None, max_rounds: int = MAX_TOOL_ROUNDS):
+                               max_tools: int | None = None, max_rounds: int = MAX_TOOL_ROUNDS, chat_id: str = ""):
+    chat_id_argument = {"chat_id": chat_id} if chat_id else {}
     usable_server_ids = frozenset(enabled_server_ids) if ctx.may_use_host_tools else frozenset()
     tools = builtin_tools.schemas_for(enabled_builtin_tools) + mcp_manager.get_all_openai_schemas(usable_server_ids)
     if max_tools is not None:
@@ -47,7 +48,7 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
         cut_off = None
 
         async for kind, payload in stream_chat_once(base_url, api_key, model, working_messages,
-                                                      system, options, tools):
+                                                      system, options, tools, **chat_id_argument):
             if kind == "delta":
                 text += payload
                 yield _sse_line({"delta": payload})

@@ -179,6 +179,8 @@
       <div class="offline-banner" id="offlineBanner" role="status" hidden>You are offline, or starfire cannot be reached. Messages will not send until the connection is back.</div>
       <div class="capability-warning" id="capabilityWarning" role="status" hidden></div>
       <div class="temp-banner" id="tempBanner" hidden>Temporary chat: nothing here is saved to history</div>
+      <div class="capability-warning" id="artyWaitNote" role="status" hidden></div>
+      <div class="temp-banner arty-held-bar" id="artyHeldBar" role="status" aria-live="polite" hidden></div>
       <div class="temp-banner side-banner" id="sideBanner" hidden><span>Side chat: it sees the chat so far, and nothing here is saved or added to it</span><button class="btn ghost" id="sideChatCloseBtn" type="button">Back to chat</button></div>
 
       <div class="chat-area">
@@ -290,6 +292,7 @@
           <button class="settings-tab admin-only" type="button" data-tab="data">Data</button>
           <button class="settings-tab admin-only" type="button" data-tab="accounts">Accounts</button>
           <button class="settings-tab admin-only" type="button" data-tab="artymemory">Arty memory</button>
+          <button class="settings-tab admin-only" type="button" data-tab="artylater">Arty later</button>
           <template data-addon-slot="settings-tabs"></template>
         </nav>
         <div class="settings-panels">
@@ -686,6 +689,27 @@
               </div>
               <p class="settings-hint" id="artyMemoryStatus" role="status"></p>
               <ul class="endpoint-list" id="artyMemoryList"></ul>
+            </div>
+            <div class="settings-card">
+              <h3>Recently learned</h3>
+              <p class="settings-hint">Facts Arty picked up in chats, with its memory tools or from an app, newest first. To undo a bad chat, type how many minutes back to forget.</p>
+              <div class="settings-row">
+                <input id="artyForgetMinutes" type="text" inputmode="numeric" maxlength="4" value="10" aria-label="Minutes back to forget, 1 to 1440" placeholder="Minutes back (1 to 1440)" autocomplete="off" />
+                <button type="button" class="btn ghost" id="artyForgetBtn">Forget these minutes</button>
+              </div>
+              <p class="settings-hint" id="artyForgetResult" role="status"></p>
+              <ul class="endpoint-list" id="artyRecentList"></ul>
+              <div class="settings-row"><button type="button" class="btn ghost" id="artyRecentMoreBtn" hidden>Show more</button></div>
+            </div>
+          </div>
+
+          <div class="settings-panel admin-only" data-panel="artylater" hidden>
+            <div class="settings-card">
+              <h3>Answers for later</h3>
+              <p class="settings-hint">When the GPU is busy Arty can offer to answer later. Questions waiting for it and the answers it got back with are listed here, newest first. A waiting question can be cancelled.</p>
+              <div class="settings-row"><button type="button" class="btn ghost" id="refreshArtyLaterBtn">Reload</button></div>
+              <p class="settings-hint" id="artyLaterStatus" role="status"></p>
+              <ul class="endpoint-list" id="artyLaterList"></ul>
             </div>
           </div>
 
@@ -1265,6 +1289,8 @@
   <script src="desktopControl.js"></script>
   <script src="sideChat.js"></script>
   <script src="appState.js"></script>
+  <script src="artyLiveLogic.js"></script>
+  <script src="artyLive.js"></script>
   <script src="chatMessages.js"></script>
   <script src="codeBlocks.js"></script>
   <script src="chatCards.js"></script>
@@ -1273,6 +1299,7 @@
   <script src="settings.js"></script>
   <script src="settingsMemoryTasks.js"></script>
   <script src="settingsArtyMemory.js"></script>
+  <script src="settingsArtyLater.js"></script>
   <template data-addon-slot="scripts"></template>
   <script src="settingsAppKeys.js"></script>
   <script src="settingsEmail.js"></script>

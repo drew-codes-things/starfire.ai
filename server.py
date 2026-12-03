@@ -47,6 +47,7 @@ import addons
 import app_key_api
 import arty_cli_remote
 import arty_devices
+import arty_live
 import arty_memory
 import auth
 import auth_routes
@@ -170,6 +171,8 @@ app.include_router(routes.router)
 app.include_router(arty_devices.router)
 app.include_router(arty_cli_remote.router)
 app.include_router(arty_memory.router)
+app.include_router(arty_live.router)
+app.include_router(arty_live.wait_router)
 app.include_router(desktop_updates.router)
 addons.install(app)
 app.include_router(app_key_api.admin_router)

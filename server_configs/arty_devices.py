@@ -90,7 +90,8 @@ def brain_message(response: httpx.Response) -> str:
 
 
 async def ask_brain(method: str, path: str, json_body: dict | None = None, params: dict | None = None,
-                    timeout: float = BRAIN_TIMEOUT_SECONDS, passed_on: frozenset[int] = frozenset(PASSED_ON)) -> dict:
+                    timeout: float = BRAIN_TIMEOUT_SECONDS, passed_on: frozenset[int] = frozenset(PASSED_ON),
+                    without_message: str = CODE_RAN_OUT) -> dict:
     key = brain_key()
     address = brain_address()
     try:
@@ -100,10 +101,11 @@ async def ask_brain(method: str, path: str, json_body: dict | None = None, param
     except httpx.HTTPError as error:
         logger.warning("Arty didn't answer %s %s at %s: %s", method, path, address, error)
         raise HTTPException(502, ARTY_NOT_ANSWERING) from error
+    said = brain_message(response)
+    if response.status_code in passed_on and (said or response.status_code not in REFUSED):
+        raise HTTPException(response.status_code, said or without_message)
     if response.status_code in REFUSED:
         raise HTTPException(502, f"Arty refused starfire's key. {NO_KEY}")
-    if response.status_code in passed_on:
-        raise HTTPException(response.status_code, brain_message(response) or CODE_RAN_OUT)
     if response.status_code >= 400:
         raise HTTPException(502, f"Arty answered {response.status_code}: {brain_message(response) or 'no details'}")
     try:

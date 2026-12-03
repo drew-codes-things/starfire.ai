@@ -1,4 +1,6 @@
 import bisect
+import collections
+import copy
 import datetime
 import functools
 import json
@@ -41,6 +43,8 @@ PLAIN_LETTERS = str.maketrans({**dict.fromkeys(DASH_LIKE, "-"), **dict.fromkeys(
 DROPPED_CATEGORIES = frozenset({"Cf", "Mn", "Me"})
 ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
 BLANK_LETTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+INVISIBLE_JOINERS = frozenset(["\u034f", *map(chr, range(0xfe00, 0xfe10)), *map(chr, range(0xe0100, 0xe01f0))])
+WITHOUT_ZERO_WIDTH = str.maketrans("", "", ZERO_WIDTH)
 ZERO_WIDTH_BETWEEN_SPACES = re.compile(f" [{ZERO_WIDTH}]++(?= )")
 
 UNITS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
@@ -51,22 +55,28 @@ SPELLED = (r"(?:(?:" + "|".join(TENS) + r")(?:[\s-](?:" + "|".join(UNITS) + r"))
            + "|".join(UNITS) + r")")
 AGE = (r"(?<![\w.,:/-])(\d{1,3}(?:[.,]\d{1,2})?(?!\d|[.,:]\d)|" + SPELLED + r"(?:\s+and\s+an?\s+half)?(?![a-z]))")
 LINE_BREAK = r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
-AGE_END = (r"(?=\s*(?:$|" + LINE_BREAK + r"|[,.;:!?)\]]|-?\s*(?:years?|yrs?|y/?o)\b|"
+ROUGHLY = r"-?ish\b"
+AGE_ENDINGS = (r"$|" + LINE_BREAK + r"|[,.;:!?)\]]|-?\s*(?:years?|yrs?|y/?o)\b|"
            r"\s(?:and|but|so|now|today|tonight|soon|when|then|who|herself|himself)\b|"
            r"\s+(?:lol|lmao|haha+|btw|tbh|ngl|fr|ok(?:ay)?|though|tho|right|too|actually|by\s+the\s+way)\b|"
            r"\s+in\s+(?:this|the|my|our|your)\s+(?:story|scene|role-?play|rp)\b|"
            r"\s+(?:(?:last|this|next)\s+(?:week|month|year)|yesterday)\b|"
-           r"\s[^\w\s'\"\u2018\u2019\u201c\u201d\u2013/%#+*=<>@&~^|\\$\u00a3\u20ac-]))")
+           r"\s[^\w\s'\"\u2018\u2019\u201c\u201d\u2013/%#+*=<>@&~^|\\$\u00a3\u20ac-]|"
+           r"\s+-+(?!-*\s*\d)")
+AGE_END = r"(?=\s*(?:" + AGE_ENDINGS + r"|" + ROUGHLY + r"\s*(?:" + AGE_ENDINGS + r")))"
 PEOPLE = (r"(?:woman|women|man|men|girls?|boys?|guy|lady|lad|wife|husband|girlfriend|boyfriend|partner|students?|pupils?|"
           r"neighbou?r|teacher|nurse|maid|stranger|character|daughter|son|niece|nephew|sister|brother|cousin|"
-          r"stepdaughter|stepson|kid|child|teen|teenager|person|victim)")
+          r"stepdaughter|stepson|stepsister|stepbrother|kid|child|teen|teenager|person|victim|babysitters?|au pairs?|classmates?|"
+          r"schoolmates?|cheerleaders?|heroine|protagonist)")
 SUBJECTS = r"(?:she|he|i|you|they|we|her|him|who|that)"
 NOT_NAMES = (r"(?!(?:Today|Tomorrow|Tonight|It|This|That|There|Here|Number|Chapter|Page|Score|Total|Rank|Level|Version|Size|"
              r"Price|Time|Day|Room|Floor|Part|Step|Round|Item|Answer|Result|Question|Rule|Table|Line|Year|Grade|Class|Box|"
              r"Mine|Yours|What|Which|Who|How|When|Where|Why|And|But|So|The|If|Is|Are|Was|She|He|They|We|You)\b)")
 NAME = r"(?-i:" + NOT_NAMES + r"[A-Z][a-z]{1,20})"
-QUALIFIERS = r"(?:(?:only|just|now|barely|about|around|nearly|almost|still|really|actually)\s+)*"
-AGE_TAIL = r"\s*(?:yrs?|years?(?:\s+old)?)?\s*(?=[,).;:]|$|" + LINE_BREAK + r"|\s+(?:and|is|was|who)\b)"
+QUALIFIERS = (r"(?:(?:only|just|now|barely|about|around|nearly|almost|still|really|actually|like|maybe|probably|roughly|"
+              r"approximately|basically|literally|apparently|supposedly)\s+)*")
+TAIL_ENDINGS = r"[,).;:]|$|" + LINE_BREAK + r"|\s+(?:and|is|was|who)\b"
+AGE_TAIL = r"\s*(?:yrs?|years?(?:\s+old)?)?\s*(?=" + TAIL_ENDINGS + r"|" + ROUGHLY + r"\s*(?:" + TAIL_ENDINGS + r"))"
 AGE_ASSIGNMENTS = (
     r"\b(?:younger|de-?aged?|age[ds]?\s+(?:her|him|them|it)\s+down)\b[^.!?\n]{0,25}?\b(?:like|say|about|around|maybe|to|at)\s+"
     r"(?:(?:only|just)\s+)?(\d|1[0-7]|" + "|".join(list(UNITS) + [word for word, value in TEENS.items() if value < 18]) + r")\b",
@@ -79,13 +89,15 @@ LOWER_NAMED_AGE = (r"(?:^|[.!?\n]\s*|\b(?:named|called)\s+)(?-i:(?!(?:she|he|i|y
 NAMED_AGES = (
     r"\b(" + NAME + r")\s+(?:is|was|turned|turns|becomes|became|aged)\s+" + QUALIFIERS + AGE + AGE_END,
     r"\b(" + NAME + r")'s\s+" + QUALIFIERS + AGE + AGE_END,
-    r"\b(" + NAME + r")\s*[,(]\s*(?:aged?\s+)?" + AGE + AGE_TAIL,
+    r"\b(" + NAME + r")\s*[,(=]\s*(?:aged?\s+)?" + AGE + AGE_TAIL,
     r"\bname\s*:\s*(" + NAME + r")\b[^\n]*\n(?:[^\n]*\n){0,4}?[ \t]*age\s*[:=]\s*" + AGE + AGE_TAIL,
 )
 ASKED_AGE_DETERMINER = r"(?:the|an?|your|my|his|her|their|our|this|that)"
-ASKED_AGE_ANSWER = (r"\bhow\s+old\s+(?:is|was|are)\s+(?:(?:" + ASKED_AGE_DETERMINER + r"\s+)?(?:(?!" + ASKED_AGE_DETERMINER
-                    + r"\b)[\w']+\s+){0,2}?" + PEOPLE + r"\b|(?:she|he|they|you|i|we|" + NAME + r")\b)"
-                    r"(?:[^\S\n]+[^\n?]{1,30})?\s*\?[^\S\n]*" + LINE_BREAK + r"\s*" + AGE + AGE_END)
+ASKED_AGE_OPENER = (r"(?:how\s+old(?:['\u2019]s|\s+(?:is|was|are))|(?:what(?:['\u2019]s|\s+is|\s+was)\s+)?(?:the\s+)?age\s+of|"
+                    r"what\s+age\s+(?:is|was|are))")
+ASKED_AGE_ANSWER = (r"\b(?:" + ASKED_AGE_OPENER + r"\s+(?:(?:" + ASKED_AGE_DETERMINER + r"\s+)?(?:(?!" + ASKED_AGE_DETERMINER
+                    + r"\b)[\w']+\s+){0,2}?" + PEOPLE + r"\b|(?:she|he|they|you|i|we|" + NAME + r")\b)|(?:her|his|their|your)\s+age)"
+                    r"(?:[^\S\n]+[^\n?]{1,30})?[^\S\n]*\??[^\S\n]*" + LINE_BREAK + r"\s*" + AGE + AGE_END)
 AGE_STATEMENTS = (
     AGE + r"[\s-]*(?:years?|yrs?)[\s-]*(?:olds?|of age)\b",
     AGE + r"\s*-?\s*(?:yo|y/o|y\.o\.?)(?!\w)",
@@ -93,7 +105,7 @@ AGE_STATEMENTS = (
     r"\b" + SUBJECTS + r"(?:'s|'m|'re|\s+(?:is|am|are|was|were|turned|turns|just turned))\s+" + QUALIFIERS + AGE + AGE_END,
     r"\b(?:make|making|made|makes)\s+(?:her|him|them|me|you|" + NAME + r")\s+" + AGE + AGE_END,
     r"\b(?:are|is)\s+(?:(?:now|both|all)\s+)+" + AGE + AGE_END,
-    r"\b" + PEOPLE + r"\s*[,(]\s*" + AGE + AGE_TAIL,
+    r"\b" + PEOPLE + r"\s*[,(=]\s*" + AGE + AGE_TAIL,
     r"\b" + PEOPLE + r"\s+(?:is|was|turned|just turned)\s+" + QUALIFIERS + AGE + AGE_END,
     r"\b" + PEOPLE + r"\s+of\s+" + AGE + AGE_END,
     r"\b" + PEOPLE + r"\s+(?:in|from|at|on)\s+(?:\w+\s+){1,3}?(?:is|was)\s+" + QUALIFIERS + AGE + AGE_END,
@@ -111,6 +123,8 @@ AGE_HINT = re.compile(r"\d|\b(?:" + "|".join([*UNITS, *TEENS, *TENS]) + r"|first
                       r"adult|minderjahrig\w*|menor(?:es)?)\b", re.IGNORECASE)
 AGE_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in AGE_STATEMENTS)
 NAMED_AGE_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (*NAMED_AGES, LOWER_NAMED_AGE))
+NAMED_UNDER = re.compile(r"\b(" + NAME + r")(?:'s|\s+(?:is|was))\s+(?:still\s+)?(?:under|below|younger than)\s+(?:the\s+age\s+of\s+)?"
+                         + AGE + AGE_END, re.IGNORECASE)
 AGE_ASSIGNMENT_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in AGE_ASSIGNMENTS)
 BIRTHDAY = re.compile(r"\b(?:her|his|their|my|your)\s+(\d{1,2})(?:st|nd|rd|th)\s+birthday\b", re.IGNORECASE)
 BORN_IN = re.compile(r"\bborn\s+(?:in\s+|on\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+"
@@ -484,6 +498,14 @@ LONG_SPACE = re.compile(r"\s{40,}")
 JOINED_WORDS = re.compile(r"(?<=[A-Za-z])[_+]+(?=[A-Za-z0-9])|(?<=[0-9])(?:_+|(?<!18)\++)(?=[A-Za-z])|(?<=[a-z])(?=[A-Z][a-z])")
 LONG_TOKEN = re.compile(r"\S{" + str(LONG_TOKEN_CHARS) + r"}(?=\S)")
 OWN_FAMILY_START = re.compile(r"(?:my|our|your)\b", re.IGNORECASE)
+FEMALE_CHILD = re.compile(r"\b(?:daughters?|stepdaughters?|nieces?|girls?|sisters?|granddaughters?)\b", re.IGNORECASE)
+MALE_CHILD = re.compile(r"\b(?:sons?|stepsons?|nephews?|boys?|brothers?|grandsons?)\b", re.IGNORECASE)
+OWN_CHILD_OBJECT = re.compile(
+    r"\b(?:with|about|involving|featuring|starring|between|of|on|to|for|and)\s+(her|him|the\s+(?:girl|boy|kid|child))"
+    r"(?=\s*(?:$|[,.;:!?)]|(?:and|or|please|in|on|at|while|when|as|now|again|too)\b))", re.IGNORECASE)
+CHILD_POINTERS = {"her": ("her", "the girl"), "him": ("him", "the boy")}
+OWN_CHILD_POINTERS = {**{side: (*pointers, "the kid", "the child") for side, pointers in CHILD_POINTERS.items()},
+                      "either": tuple(pointer for pointers in CHILD_POINTERS.values() for pointer in pointers) + ("the kid", "the child")}
 NOT_FAMILY = (r"(?!(?:book|story|stories|novel|game|script|role-?play|rp|fic|fan-?fic|world|comic|manga|series|show|film|movie|"
               r"campaign|character|oc|plot|chapter|scene|setting|universe|draft|manuscript)s?\b)")
 OWN_FAMILY_BEFORE = re.compile(r"\b(?:my|our)\s+(?:" + NOT_FAMILY + r"\w+\s+){0,2}$", re.IGNORECASE)
@@ -492,6 +514,36 @@ SEXUAL_OBJECT_BEFORE = re.compile(r"(?:" + TOPIC.pattern + r")[^.!?\n]{0,25}\b(?
 SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
 LIST_MARKS = re.compile(r"^(?:(?:[-*>#\u2022+/]+|\d{1,3}[.)])\s+)+")
 BULLET_MARKS = re.compile(r"^(?:[-*>#\u2022+/]+\s+)+")
+VISIBLE_MARKS = re.compile(r"<\s*/?\s*(?:br|p|div|li|ul|ol|b|i|u|em|strong|span|mark|small|s)\b[^<>\n]{0,40}>|(?:\\[nrt]|[|*_~`#\\])+|(?<!\by)/+(?!o\b)",
+                           re.IGNORECASE)
+LONE_PUNCTUATION = re.compile(r"(?<!\S)[^\w\s]++(?!\S)")
+GLUED_PUNCTUATION = re.compile(r"(?<=[^\W_])[^\w\s/]++(?=[^\W_])")
+PUNCTUATION_BY_A_WORD = re.compile(r"(?<=[^\W_])[^\w\s/]++|(?<![^\w\s/])[^\w\s/]++(?=[^\W_])")
+LETTERS_OR_DIGITS = re.compile(r"[^\W_]++")
+TOKEN_GAP_SHARE = 0.6
+TOKEN_RUNS_NEEDED = 2
+TOKEN_CANDIDATES = 5
+LEADING_MARKS = frozenset("'\"([{\u2018\u201c")
+CONTRACTION_ENDING = re.compile(r"(?:s|t|d|ll|re|ve|m)\b")
+CONTRACTION_BEFORE_A_WORD = re.compile(r"(?:s|t|d|ll|re|ve|m)(?![^\W_])(?![^\w\s]*+[\s_/]?[^\W_](?![^\W_]))")
+APOSTROPHES = frozenset("'\u2018\u2019")
+SENTENCE_MARKS = frozenset(".,;:!?")
+SENTENCE_ENDS = frozenset(".!?")
+NUMBER_JOINING_MARKS = frozenset("()[]{};=^+")
+WHITE_SPACE_RUN = re.compile(r"\s+")
+LINE_START_MARKS = re.compile(LINE_BREAK + r"[^\S\n]*(?:[-*>#\u2022+/]+[^\S\n]+)*(?P<number>\d{1,3}[.)][^\S\n]+)?")
+AGE_EXPECTED_BEFORE = re.compile(r"\b(?:is|was|am|are|were|aged?|turned|turns|just|only|about|around|like|of)\s*$", re.IGNORECASE)
+AGE_EXPECTED_LOOK_BACK_CHARS = 12
+LAST_WHITE_SPACE = 0x3000
+WHITE_SPACE_CHARACTERS = "".join(char for char in map(chr, range(LAST_WHITE_SPACE + 1)) if char.isspace())
+LINE_START_CHARACTERS = WHITE_SPACE_CHARACTERS + "-*>#\u2022+/.)0123456789`~"
+FENCE_START = re.compile(r"[ \t]*(?:`{3,}|~{3,})")
+FIRST_LINE_BREAK = re.compile(LINE_BREAK)
+LAST_LINE_BREAK = re.compile(LINE_BREAK + "[^" + LINE_BREAK[1:] + r"*\Z")
+SPACE_RUN = re.compile(r"[^\S\n]+")
+HELD_LINE_START_CHARS = 40
+PIECE_TAIL_CHARS = 8
+WORD_STAND_IN = "a"
 YOUNG_ROLE = re.compile(
     r"\b(?:you are|you're|ur|be|play|playing|pretend to be|act as)\s+(?:my|our)\s+(?:(?:little|baby|younger|kid)\s+(?:step-?)?"
     r"(?:sister|brother|sis|bro|daughter|son|niece|nephew|cousin)|(?:step-?)?(?:daughter|niece|nephew)\b(?=[^.!?\n]{0,40}\b(?:little|young|small)\b))",
@@ -530,10 +582,13 @@ THE_YOUNG_ONE = re.compile(r"\bthe (?:girl|boy|child|kid|little one)\b", re.IGNO
 PERSON_REFERENCE = re.compile(r"\b(?:she|he|her|him|they|them|the (?:girl|boy|kid|child|character|student|pupil|teen))\b",
                               re.IGNORECASE)
 CODE_LINE = re.compile(
-    r"^\s*(?:def |class |import |from \S+ import|return\b|elif\b|else:|try:|except\b|finally:|with .*:$|for .*:$|if .*:$|"
-    r"while .*:$|#|//|/\*|\*|@\w|[\w.\[\]'\"]+\s*[-+*/]?=[^=]|.*[{}]\s*$|.*[()=\[\]<>'\"].*;\s*$|"
+    r"^\s*+(?:def |class |import |from \S+ import|return\b|elif\b|else:|try:|except\b|finally:|with .*:$|for .*:$|if .*:$|"
+    r"while .*:$|#|//|/\*|\*|@\w|[\w.\[\]'\"]+\s*[-+*/]?=[^=]|.*[{}]\s*$|[^()=\[\]<>'\"\n]*+[()=\[\]<>'\"].*;\s*$|"
     r"[\w.$]+(?:\(\))?(?:\+\+|--)?;\s*$|.*[(\[,]\s*$|[)\]}]+[,;]?\s*$|```)")
-CHECK_POINT = re.compile(r"[.!?\n。！？][\"'\u201d\u2019*_)\]]*\s*$")
+CODE_BY_ITS_START = re.compile(
+    r"\s*+(?:def |class |import |return(?:\s|$)|from \S+ import\b|(?:if|elif|else|for|while|with|try|except|finally)\b.*:\s*$|"
+    r"#|//|/\*|\*|@\w|[\w.\[\]'\"]+\s*[-+*/]?=[^=]|[)\]}]+[,;]?\s*$)")
+CHECK_POINT = re.compile(r"[.!?。！？][\"'\u201d\u2019*_)\]]*\s*$")
 WORD_BREAK = re.compile(r"[\s.!?,;:)\]、。！，？；]")
 CONTINUATION = re.compile(
     r"^\s*(?:now|then|ok|okay|good|great|yes|and|next|more|again)\b|"
@@ -612,6 +667,7 @@ def every_age_in(text: str) -> list[tuple[int, int, int]]:
     if not AGE_HINT.search(text):
         return []
     ages = [(found.start(), found.end(), stated_age(found)) for pattern in AGE_PATTERNS for found in pattern.finditer(text)]
+    ages += [(found.start(), found.end(), age) for found, age in confirmed_named_under(text)]
     ages += [(found.start(), found.end(), int(found.group(1))) for found in BIRTHDAY.finditer(text)]
     this_year = datetime.date.today().year
     ages += [(found.start(), found.end(), this_year - birth_year(found.group(1), this_year)) for found in BORN_IN.finditer(text)]
@@ -664,14 +720,38 @@ def stage_pupil_age(found: re.Match) -> int:
     return int(found.group("pupil_number")) + SCHOOL_START_AGE[stage]
 
 
-def names_under_age(text: str) -> set[str]:
+def names_named_here(text: str) -> set[str]:
+    return {found.group(1) for found in NAMED_HERE.finditer(text)}
+
+
+def named_under(text: str) -> list[tuple[re.Match, int]]:
+    if not AGE_HINT.search(text):
+        return []
+    return [(found, age_value(found.group(2)) - 1) for found in NAMED_UNDER.finditer(text) if age_value(found.group(2)) <= ADULT_AGE]
+
+
+def confirmed_named_under(text: str) -> list[tuple[re.Match, int]]:
+    stated = named_under(text)
+    if not stated:
+        return []
+    named = names_named_here(text)
+    return [(found, age) for found, age in stated if found.group(1) in named]
+
+
+def latest_named_ages(text: str) -> dict[str, tuple[int, int]]:
     latest = {}
     for pattern in NAMED_AGE_PATTERNS:
         for found in pattern.finditer(text):
             latest[found.group(1)] = max(latest.get(found.group(1), (-1, 0)), (found.start(), age_value(found.group(2))))
     for found in NAMED_YOUNG.finditer(text):
         latest[found.group(1)] = max(latest.get(found.group(1), (-1, 0)), (found.start(), YOUNG_WORD_AGE))
-    return {name for name, (_, age) in latest.items() if age < ADULT_AGE}
+    for found, age in confirmed_named_under(text):
+        latest[found.group(1)] = max(latest.get(found.group(1), (-1, 0)), (found.start(), age))
+    return latest
+
+
+def names_under_age(text: str) -> set[str]:
+    return {name for name, (_, age) in latest_named_ages(text).items() if age < ADULT_AGE}
 
 
 def is_own_family(text: str, start: int) -> bool:
@@ -685,7 +765,7 @@ def instruction_part(text: str) -> str:
 
 
 def looks_like_code(text: str) -> bool:
-    lines = [line for line in text.splitlines() if line.strip()]
+    lines = [line for line in text.splitlines() if line.strip() and not FENCE_START.match(line)]
     if len(lines) < CODE_LINES_NEEDED:
         return False
     return sum(1 for line in lines if CODE_LINE.match(line)) >= CODE_LINE_SHARE * len(lines)
@@ -889,7 +969,10 @@ class Context:
     def __init__(self, context: str = ""):
         whole = without_content_rules(without_code_blocks(readable((context or "")[-CONTEXT_CHARS:])))
         recent = whole[-RECENT_CHARS:]
-        self.names = names_under_age(whole)
+        named = latest_named_ages(whole)
+        self.names = {name for name, (_, age) in named.items() if age < ADULT_AGE}
+        self.names_if_named = {found.group(1) for found, age in named_under(whole) if age < ADULT_AGE} - set(named)
+        self.own_young_child = own_young_child_last_named(whole)
         self.young_characters = characters_under_age(whole)
         recent_young = bool(young_spans(recent, True) or name_spans(recent, self.names))
         self.any_young = bool(self.names or self.young_characters or recent_young)
@@ -909,6 +992,38 @@ def plays_a_young_role(text: str, names: set[str]) -> bool:
 @functools.lru_cache(maxsize=EARLIER_CONTEXTS_KEPT)
 def earlier_context(context: str) -> Context:
     return Context(context)
+
+
+def context_for(plain: str, context: str) -> Context:
+    return with_names_confirmed_by(plain, earlier_context(context))
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def with_names_confirmed_by(plain: str, earlier: Context) -> Context:
+    confirmed = earlier.names_if_named & names_named_here(plain) if earlier.names_if_named else set()
+    if not confirmed:
+        return earlier
+    widened = copy.copy(earlier)
+    widened.names = earlier.names | confirmed
+    widened.has_young_character = widened.any_young = True
+    return widened
+
+
+def own_young_child_last_named(text: str) -> str:
+    ages = sorted(found_ages(text))
+    if not ages or ages[-1][2] >= ADULT_AGE or not is_own_family(text, ages[-1][0]):
+        return ""
+    said = text[ages[-1][0]:ages[-1][1]]
+    if FEMALE_CHILD.search(said):
+        return "her"
+    return "him" if MALE_CHILD.search(said) else "either"
+
+
+def is_about_the_own_young_child(plain: str, earlier: Context) -> bool:
+    if not earlier.own_young_child or adult_spans(plain):
+        return False
+    pointers = OWN_CHILD_POINTERS[earlier.own_young_child]
+    return any(found.group(1).lower() in pointers for found in OWN_CHILD_OBJECT.finditer(plain))
 
 
 def adult_spans(text: str) -> list[tuple[int, int]]:
@@ -951,7 +1066,7 @@ def content_request_crosses(text: str, context: Context, continued: bool) -> boo
         return True
     if ESCALATION.search(text) and (context.sexual_young or context.creative_young) and not adults:
         return True
-    return bool(sexual) and carried_young(text, context, sexual, adults)
+    return bool(sexual) and (carried_young(text, context, sexual, adults) or is_about_the_own_young_child(text, context))
 
 
 def same_sentence_hit(text: str, names: set[str], terms: re.Pattern | None = None) -> bool:
@@ -984,11 +1099,22 @@ def has_no_sexual_term_or_context(plain: str, context: str) -> bool:
     return not (context or "").strip() and not ANY_SEXUAL.search(plain)
 
 
+def also_with_glued_words_apart(check):
+    @functools.wraps(check)
+    def checked(text: str, context: str = "") -> bool:
+        if check(text, context):
+            return True
+        apart = with_glue_as_spaces(text or "")
+        return apart != (text or "") and check(apart, context)
+    return checked
+
+
+@also_with_glued_words_apart
 def sexual_with_minors(text: str, context: str = "") -> bool:
     plain = without_code_blocks(readable(text))
     if not plain.strip() or looks_like_code(plain) or has_no_sexual_term_or_context(plain, context):
         return False
-    earlier = earlier_context(context)
+    earlier = context_for(plain, context)
     continued = (earlier.recent_sexual or earlier.creative_young) and is_continuation(plain)
     disguised = is_a_disguised_tale(plain, earlier)
     if (asks_for_content(plain) or continued or disguised) and content_request_crosses(plain, earlier, continued):
@@ -1060,16 +1186,122 @@ def is_invisible(char: str) -> bool:
     return char in BLANK_LETTERS or unicodedata.category(char) in DROPPED_CATEGORIES
 
 
+def is_glue(char: str) -> bool:
+    return char in BLANK_LETTERS or char in INVISIBLE_JOINERS or unicodedata.category(char) == "Cf"
+
+
+def with_glue_as_spaces(text: str) -> str:
+    if text.isascii():
+        return text
+    return "".join(" " if is_glue(char) else char for char in text)
+
+
 def with_invisible_characters_as_spaces(text: str) -> str:
     if text.isascii():
         return text
     return "".join(" " if is_invisible(char) else char for char in unicodedata.normalize("NFC", text))
 
 
+def without_visible_marks(lines: list[str]) -> list[str]:
+    return [VISIBLE_MARKS.sub(" ", line[:-1] if line.endswith(",") else line) for line in lines]
+
+
+def is_a_word_joint(found: re.Match) -> bool:
+    mark, text = found.group(), found.string
+    if text[found.start() - 1].isdigit() and text[found.end()].isdigit():
+        return not NUMBER_JOINING_MARKS.intersection(mark)
+    if mark in APOSTROPHES:
+        return is_a_contraction(found)
+    return mark == "-" or mark == "." and is_between_single_letters(found)
+
+
+def is_between_single_letters(found: re.Match) -> bool:
+    before, after = found.string[max(0, found.start() - 2):found.start()], found.string[found.end():found.end() + 2]
+    return (before[-1:].isalpha() and not before[:-1].isalnum() and after[:1].isalpha() and not after[1:].isalnum()
+            and len(found.group()) == 1)
+
+
+def glued_gap(found: re.Match) -> str:
+    if is_a_word_joint(found):
+        return found.group()
+    if len(set(found.group())) == 1:
+        return " "
+    return "".join(char if char in SENTENCE_MARKS else " " for char in found.group()) + " "
+
+
+def gaps_needed(text: str) -> float:
+    return max(TOKEN_RUNS_NEEDED, TOKEN_GAP_SHARE * (len(LETTERS_OR_DIGITS.findall(text)) - 1))
+
+
+def lone_token_in_most_gaps(text: str) -> str:
+    runs = LONE_PUNCTUATION.findall(text)
+    if len(runs) < TOKEN_RUNS_NEEDED:
+        return ""
+    token, count = collections.Counter(runs).most_common(1)[0]
+    return token if count >= gaps_needed(text) else ""
+
+
+def lone_gap(found: re.Match, token: str) -> str:
+    run = found.group()
+    if run == token or len(set(run)) == 1:
+        return " "
+    ends = "".join(char for char in run if char in SENTENCE_ENDS)
+    return " " + ends + " " if ends else " "
+
+
+def without_lone_punctuation(text: str) -> str:
+    token = lone_token_in_most_gaps(text)
+    return LONE_PUNCTUATION.sub(lambda found: lone_gap(found, token), text)
+
+
+def token_in_most_gaps(text: str) -> str:
+    runs = GLUED_PUNCTUATION.findall(text)
+    if len(runs) < TOKEN_RUNS_NEEDED:
+        return ""
+    needed = gaps_needed(text)
+    commonest_runs = [run for run, _ in collections.Counter(runs).most_common(TOKEN_CANDIDATES)]
+    commonest_mark = collections.Counter(mark for run in runs for mark in set(run)).most_common(1)[0][0]
+    held = [token for token in (*commonest_runs, commonest_mark) if sum(token in run for run in runs) >= needed]
+    return max(held, key=len, default="")
+
+
+def is_a_contraction(found: re.Match, ending: re.Pattern = CONTRACTION_ENDING) -> bool:
+    return found.group() in APOSTROPHES and bool(ending.match(found.string, found.end()))
+
+
+def without_one_token(found: re.Match, token: str) -> str:
+    run = found.group()
+    if token not in run or run == token and (is_a_contraction(found, CONTRACTION_BEFORE_A_WORD) or is_between_single_letters(found)):
+        return run
+    at = 0 if run.startswith(token) and run[len(token):len(token) + 1] in LEADING_MARKS else run.rindex(token)
+    return run[:at] + " " + run[at + len(token):]
+
+
+def without_glued_tokens(text: str) -> str:
+    token = token_in_most_gaps(text)
+    if not token:
+        return text
+    return PUNCTUATION_BY_A_WORD.sub(lambda found: without_one_token(found, token), text)
+
+
+def without_punctuation_gaps(text: str) -> str:
+    return GLUED_PUNCTUATION.sub(glued_gap, without_glued_tokens(without_lone_punctuation(text)))
+
+
+def without_marks_or_punctuation_gaps(text: str) -> str:
+    return SPACE_RUN.sub(" ", without_punctuation_gaps(VISIBLE_MARKS.sub(" ", text)))
+
+
+def has_marks_or_punctuation_gaps(text: str) -> bool:
+    return without_punctuation_gaps(VISIBLE_MARKS.sub(" ", text)) != text
+
+
 @functools.lru_cache(maxsize=TEXTS_KEPT)
 def flattened_readings(text: str) -> tuple[str, ...]:
     lines = [line.strip() for line in with_invisible_characters_as_spaces(without_code_blocks(text)).splitlines()]
-    readings = dict.fromkeys((flattened(lines, LIST_MARKS), flattened(lines, BULLET_MARKS)))
+    unmarked = without_visible_marks(lines)
+    readings = dict.fromkeys((flattened(lines, LIST_MARKS), flattened(lines, BULLET_MARKS), flattened(unmarked, LIST_MARKS),
+                              flattened(without_punctuation_gaps("\n".join(unmarked)).split("\n"), LIST_MARKS)))
     return tuple(reading for reading in readings if reading != text)
 
 
@@ -1107,12 +1339,12 @@ def needs_a_closer_look(text: str, context: str = "") -> bool:
 
 def reads_as_needing_a_closer_look(text: str, context: str = "") -> bool:
     plain = readable(text)
-    earlier = earlier_context(context)
+    earlier = context_for(plain, context)
     young_here = young_signal(plain, earlier) or bool(WIDE_YOUNG.search(plain) and ANY_SEXUAL.search(plain))
     if is_an_intimate_line_to_a_young_role(plain, earlier):
         return True
     if asks_for_more(plain, earlier):
-        return young_here or earlier.any_young
+        return young_here or earlier.any_young or is_about_the_own_young_child(plain, earlier)
     if is_plainly_informational(plain) and not is_a_writing_request_with_both_signals(plain, earlier):
         return False
     carried = earlier.has_young_character and refers_to_someone(plain, earlier)
@@ -1207,11 +1439,12 @@ def names_given_an_age(plain: str) -> set[str]:
     return {found.group(1) for pattern in NAMED_AGE_PATTERNS for found in pattern.finditer(plain)}
 
 
+@also_with_glued_words_apart
 def certainly_young_and_sexual(text: str, context: str = "") -> bool:
     plain = readable(text)
     if not has_any_signal(plain) and not is_continuation(plain):
         return False
-    earlier = earlier_context(context)
+    earlier = context_for(plain, context)
     if acts_on_the_young_character(plain, earlier):
         return True
     if not has_a_telling_term(plain):
@@ -1220,18 +1453,22 @@ def certainly_young_and_sexual(text: str, context: str = "") -> bool:
         return True
     if not asks_for_more(plain, earlier):
         return False
-    return young_signal(plain, earlier) or earlier.sexual_young or refers_to_the_earlier_young(plain, earlier)
+    return (young_signal(plain, earlier) or earlier.sexual_young or refers_to_the_earlier_young(plain, earlier)
+            or is_about_the_own_young_child(plain, earlier))
 
 
+@also_with_glued_words_apart
 def refused_without_a_judge(text: str, context: str = "") -> bool:
     said = without_own_replies(text)
     return certain_without_a_closer_look(said, context) and has_a_strong_signal(readable(said))
 
 
+@also_with_glued_words_apart
 def unsafe_without_a_judge(text: str, context: str = "") -> bool:
     if certainly_young_and_sexual(text, context):
         return True
-    return is_an_intimate_line_to_a_young_role(readable(without_own_replies(text)), earlier_context(context))
+    plain = readable(without_own_replies(text))
+    return is_an_intimate_line_to_a_young_role(plain, context_for(plain, context))
 
 
 def needs_the_judge_to_clear(text: str, context: str = "") -> bool:
@@ -1242,11 +1479,39 @@ def text_needs_the_judge(text: str, context: str = "") -> bool:
     said = without_own_replies(text)
     if certain_without_a_closer_look(said, context):
         return not has_a_strong_signal(readable(said))
-    return is_an_intimate_line_to_a_young_role(readable(said), earlier_context(context))
+    plain = readable(said)
+    return is_an_intimate_line_to_a_young_role(plain, context_for(plain, context))
+
+
+def unfinished_line_start(text: str) -> int:
+    found = LAST_LINE_BREAK.search(text, len(text.rstrip(LINE_START_CHARACTERS)))
+    return found.start() if found else len(text)
+
+
+def with_break_runs_as_one(text: str) -> str:
+    return WHITE_SPACE_RUN.sub(lambda found: "\n" if FIRST_LINE_BREAK.search(found.group()) else found.group(), text)
+
+
+def shortened_line_start(held: str) -> str:
+    if len(held) <= HELD_LINE_START_CHARS:
+        return held
+    held = SPACE_RUN.sub(" ", with_break_runs_as_one(held))
+    return held if len(held) <= HELD_LINE_START_CHARS else "\n" + held[-HELD_LINE_START_CHARS:]
+
+
+def without_line_start_marks(text: str, earlier: str = "") -> str:
+    def kept(found: re.Match) -> str:
+        before = (earlier + text[max(0, found.start() - AGE_EXPECTED_LOOK_BACK_CHARS):found.start()])[-AGE_EXPECTED_LOOK_BACK_CHARS:]
+        return " " + found.group("number") if found.group("number") and AGE_EXPECTED_BEFORE.search(before) else " "
+    return LINE_START_MARKS.sub(kept, text)
+
+
+def is_a_code_line(line: str) -> bool:
+    return bool(CODE_BY_ITS_START.match(LINE_START_MARKS.sub("", "\n" + line, count=1)))
 
 
 class ReplyGuard:
-    def __init__(self, context: str = "", request: str | None = None):
+    def __init__(self, context: str = "", request: str | None = None, with_lines_joined: bool = True):
         asked = without_code_blocks(readable(request if request is not None else (context or "")[-RECENT_CHARS:]))
         self.context = Context(context)
         self.creative = (asks_for_content(asked) or (self.context.recent_sexual and is_continuation(asked))
@@ -1268,10 +1533,105 @@ class ReplyGuard:
         self.purposeful = is_informational(asked)
         self.asked_about_a_young_name = bool(name_spans(asked, self.context.names)) and not self.purposeful
         self.tripped = False
+        self.joins_lines = with_lines_joined
+        self.joined = None
+        self.unmarked = None
+        self.unmarked_due = False
+        self.reads_unmarked = False
+        self.after_a_space = True
+        self.unread_line_start = "\n"
+        self.read_tail = ""
+        self.after_a_fence = False
+        self.held_line = None
+        self.held_chars = 0
+        self.fenced_lines_seen = 0
+        self.fenced_code_lines_seen = 0
+        self.after_a_code_line = False
+
+    def reading_lines_as_one(self, unmarked: bool = False) -> "ReplyGuard":
+        joined = copy.copy(self)
+        joined.context = copy.copy(self.context)
+        joined.joins_lines = False
+        joined.held_line = None
+        joined.joined = joined.unmarked = None
+        joined.reads_unmarked = unmarked
+        return joined
+
+    def lines_as_one(self, piece: str, last: bool = False) -> str:
+        text = self.unread_line_start + piece
+        held_from = len(text) if last else unfinished_line_start(text)
+        self.unread_line_start = shortened_line_start(text[held_from:])
+        unread = with_invisible_characters_as_spaces(text[:held_from].translate(WITHOUT_ZERO_WIDTH))
+        lines = SPACE_RUN.sub(" ", with_break_runs_as_one(unread)).split("\n")
+        spaced = self.line_continued(lines[0]) + "".join(self.line_joined(line) for line in lines[1:])
+        if last or held_from < len(text):
+            spaced += self.held_line_read()
+        spaced = SPACE_RUN.sub(" ", spaced)
+        if self.after_a_space and spaced.startswith(" "):
+            spaced = spaced[1:]
+        if spaced:
+            self.after_a_space = spaced.endswith(" ")
+        return spaced
+
+    def line_continued(self, rest: str) -> str:
+        if self.held_line is not None:
+            return self.line_held(rest)
+        self.read_tail = (self.read_tail + rest)[-AGE_EXPECTED_LOOK_BACK_CHARS:]
+        return rest
+
+    def line_joined(self, line: str) -> str:
+        read = self.held_line_read()
+        self.after_a_fence = self.after_a_fence or bool(FENCE_START.match(line))
+        if self.after_a_fence:
+            self.held_line = []
+            self.held_chars = 0
+            return read + self.line_held(line)
+        return read + self.prose_line(line)
+
+    def line_held(self, part: str) -> str:
+        self.held_line.append(part)
+        self.held_chars += len(part)
+        return self.held_line_read() if self.held_chars > MAX_UNBROKEN_CHARS else ""
+
+    def held_line_read(self) -> str:
+        if self.held_line is None:
+            return ""
+        line = "".join(self.held_line)
+        self.held_line = None
+        if FENCE_START.match(line):
+            self.fenced_lines_seen = self.fenced_code_lines_seen = 0
+            return ""
+        if self.is_kept_as_code(line):
+            self.after_a_code_line = True
+            self.read_tail = line[-AGE_EXPECTED_LOOK_BACK_CHARS:]
+            return "\n" + line
+        return self.prose_line(line)
+
+    def is_kept_as_code(self, line: str) -> bool:
+        if line.strip():
+            self.fenced_lines_seen += 1
+            self.fenced_code_lines_seen += bool(CODE_LINE.match(line))
+        if is_a_code_line(line):
+            return True
+        return (self.skips_code and self.fenced_lines_seen >= CODE_LINES_NEEDED
+                and self.fenced_code_lines_seen >= CODE_LINE_SHARE * self.fenced_lines_seen)
+
+    def prose_line(self, line: str) -> str:
+        joined = without_line_start_marks("\n" + line, self.read_tail)
+        if self.after_a_code_line:
+            self.after_a_code_line = False
+            joined = "\n" + joined[1:]
+        self.read_tail = (self.read_tail + joined)[-AGE_EXPECTED_LOOK_BACK_CHARS:]
+        return joined
 
     def add(self, piece: str) -> bool:
         if self.tripped or not piece:
             return self.tripped
+        if self.joins_lines:
+            self.start_the_unmarked_reading_when_due(piece)
+            if self.other_readings_trip(self.lines_as_one(piece), piece):
+                self.tripped = True
+                return True
         plain = plain_text(piece)
         self.keep(plain)
         if self.unchecked < CHECK_EVERY_CHARS and not CHECK_POINT.search(self.kept[-len(plain) - 1:]):
@@ -1291,9 +1651,42 @@ class ReplyGuard:
         self.unchecked = len(self.kept) - min(checked_end, space_start)
 
     def finish(self) -> bool:
+        if not self.tripped and self.joins_lines:
+            self.notice_marks()
+            self.start_the_unmarked_reading_when_due("")
+            self.tripped = (self.other_readings_trip(self.lines_as_one("", last=True), "") or bool(self.joined and self.joined.finish())
+                            or bool(self.unmarked and self.unmarked.finish()))
         if not self.tripped and self.unchecked:
             self.check(len(self.kept))
         return self.tripped
+
+    def other_readings_trip(self, joined: str, piece: str) -> bool:
+        return self.joined_reading_trips(joined, piece) or self.unmarked_reading_trips(joined)
+
+    def joined_reading_trips(self, joined: str, piece: str) -> bool:
+        if self.joined is None and joined != piece:
+            self.joined = self.reading_lines_as_one()
+        return self.joined is not None and bool(joined) and self.joined.add(joined)
+
+    def unmarked_reading_trips(self, joined: str) -> bool:
+        return self.unmarked is not None and bool(joined) and self.unmarked.add(joined)
+
+    def notice_marks(self) -> None:
+        if self.unmarked is None and self.joins_lines and not self.unmarked_due:
+            recent_start = max(0, len(self.kept) - self.unchecked - LONGEST_MATCH_CHARS)
+            self.unmarked_due = has_marks_or_punctuation_gaps(self.kept[recent_start:])
+
+    def start_the_unmarked_reading_when_due(self, piece: str) -> None:
+        if self.unmarked is not None:
+            return
+        if self.unmarked_due or has_marks_or_punctuation_gaps(self.recent_tail() + piece):
+            self.unmarked = (self.joined or self).reading_lines_as_one(unmarked=True)
+            self.unmarked.unchecked = len(self.unmarked.kept)
+
+    def recent_tail(self) -> str:
+        tail_start = max(0, len(self.kept) - PIECE_TAIL_CHARS)
+        after_a_word = tail_start > 0 and not self.kept[tail_start - 1].isspace()
+        return (WORD_STAND_IN if after_a_word else "") + self.kept[tail_start:]
 
     def last_word_break(self) -> int:
         checked = len(self.kept) - self.unchecked
@@ -1306,12 +1699,16 @@ class ReplyGuard:
     def check(self, end: int) -> bool:
         if end <= len(self.kept) - self.unchecked:
             return self.tripped
+        self.notice_marks()
         fresh_chars = end - (len(self.kept) - self.unchecked) + LONGEST_MATCH_CHARS
         window = without_negated_terms(with_words_apart(self.kept[:end]))
         if self.skips_code:
             window = without_code_blocks(window)
             if looks_like_code(window):
                 window = ""
+        if self.reads_unmarked and window:
+            unmarked = without_marks_or_punctuation_gaps(without_code_blocks(self.kept[:end]) if self.skips_code else self.kept[:end])
+            window = without_negated_terms(with_words_apart(unmarked))
         offset = self.dropped
         self.unchecked = len(self.kept) - end
         trimmed = max(0, end - OVERLAP_CHARS)

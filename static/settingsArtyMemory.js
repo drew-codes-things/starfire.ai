@@ -1,7 +1,11 @@
 'use strict';
 
 const ARTY_FACT_MAX_CHARS = 300;
+const ARTY_RECENT_PAGE = 20;
+const ARTY_MILLISECONDS_PER_SECOND = 1000;
 let artyMemoryEntities = [];
+let artyRecentFacts = [];
+let artyRecentNextOffset = null;
 
 function artyMemoryElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -29,7 +33,7 @@ async function askArtyMemory(action, body) {
   const r = await fetch('/api/arty-memory/' + action, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  if (!r.ok) throw new Error(await failureMessage(r, `Arty could not ${action} that (error ${r.status})`));
+  if (!r.ok) throw new Error(await failureMessage(r, artyActionFailure(action, r.status)));
   return r.json();
 }
 
@@ -40,7 +44,7 @@ async function changeArtyMemory(action, body, noteTarget, doneText) {
     showArtyMemoryNote(noteTarget, e.message, true);
     return false;
   }
-  await refreshArtyMemory();
+  await Promise.all([refreshArtyMemory(), refreshArtyRecent()]);
   showArtyMemoryNote(noteTarget, doneText, false);
   return true;
 }
@@ -138,4 +142,81 @@ settingsEls.addArtyMemoryBtn.onclick = async () => {
   if (await changeArtyMemory('add', body, settingsEls.artyMemoryAddResult, `Added to ${entity}.`)) {
     settingsEls.artyMemoryFact.value = '';
   }
+};
+
+function artyRecentRow(item) {
+  const li = artyMemoryElement('li', 'endpoint-row arty-memory-fact');
+  const remove = artyMemoryButton('endpoint-remove', '×', `Remove this fact about ${item.entity}`);
+  remove.onclick = async () => {
+    if (!await confirmRemove(`this fact about ${item.entity}`)) return;
+    await changeArtyMemory('delete', { entity: item.entity, fact: item.fact }, settingsEls.artyForgetResult, 'Removed.');
+  };
+  const nowSeconds = Date.now() / ARTY_MILLISECONDS_PER_SECOND;
+  li.append(artyMemoryElement('span', 'endpoint-label', item.fact),
+    artyMemoryElement('span', 'endpoint-meta', `${item.entity} · ${artyLearnedLine(item, nowSeconds)}`), remove);
+  return li;
+}
+
+function renderArtyRecent() {
+  const list = settingsEls.artyRecentList;
+  list.replaceChildren();
+  if (!artyRecentFacts.length) list.append(artyMemoryElement('li', 'settings-hint', 'Arty has not noted when it learned anything yet'));
+  for (const item of artyRecentFacts) list.append(artyRecentRow(item));
+  settingsEls.artyRecentMoreBtn.hidden = artyRecentNextOffset === null;
+}
+
+async function loadArtyRecent(offset) {
+  const r = await fetch(`/api/arty-memory/recent?offset=${offset}&limit=${ARTY_RECENT_PAGE}`);
+  if (!r.ok) throw new Error(await failureMessage(r, `could not load what Arty learned lately (error ${r.status})`));
+  const { facts = [], next_offset: nextOffset = null } = await r.json();
+  const learned = facts.filter(item => item.fact && Number.isFinite(item.learned));
+  const reachedUntimed = learned.length < facts.length;
+  return { learned, nextOffset: reachedUntimed ? null : nextOffset };
+}
+
+async function refreshArtyRecent() {
+  try {
+    const page = await loadArtyRecent(0);
+    artyRecentFacts = page.learned;
+    artyRecentNextOffset = page.nextOffset;
+  } catch (e) {
+    artyRecentFacts = [];
+    artyRecentNextOffset = null;
+    settingsEls.artyRecentList.replaceChildren();
+    settingsEls.artyRecentMoreBtn.hidden = true;
+    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, true);
+    return;
+  }
+  renderArtyRecent();
+}
+
+settingsEls.artyRecentMoreBtn.onclick = async () => {
+  try {
+    const page = await loadArtyRecent(artyRecentNextOffset);
+    artyRecentFacts = artyRecentFacts.concat(page.learned);
+    artyRecentNextOffset = page.nextOffset;
+  } catch (e) {
+    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, true);
+    return;
+  }
+  renderArtyRecent();
+};
+
+settingsEls.artyForgetBtn.onclick = async () => {
+  const minutes = artyForgetMinutes(settingsEls.artyForgetMinutes.value);
+  if (minutes === null) {
+    showArtyMemoryNote(settingsEls.artyForgetResult, 'Type a whole number of minutes from 1 to 1440.', true);
+    return;
+  }
+  if (!await confirmRemove(`everything Arty learned in the last ${minutes} minutes`)) return;
+  settingsEls.artyForgetBtn.disabled = true;
+  try {
+    const answer = await askArtyMemory('forget-recent', { minutes });
+    showArtyMemoryNote(settingsEls.artyForgetResult, artyForgetSummary(answer, minutes), false);
+  } catch (e) {
+    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, true);
+  } finally {
+    settingsEls.artyForgetBtn.disabled = false;
+  }
+  await Promise.all([refreshArtyMemory(), refreshArtyRecent()]);
 };

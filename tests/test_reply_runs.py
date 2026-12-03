@@ -167,3 +167,15 @@ def test_a_reply_is_only_placed_right_after_the_question_it_answers(tmp_path):
     assert store.place_reply(asked.id, 1, reply) is True
     assert [m["content"] for m in store.get(answered.id).messages] == ["q", "a"]
     assert [m["content"] for m in store.get(asked.id).messages] == ["q", "late"]
+
+
+def test_a_reply_the_server_saves_names_the_connection_it_came_from():
+    saved = finished_reply([line({"delta": "hello"})], MODEL, "endpoint-1")
+    assert saved["endpointId"] == "endpoint-1" and saved["model"] == MODEL
+    assert "endpointId" not in finished_reply([line({"delta": "hello"})], MODEL)
+
+
+def test_a_model_the_auto_pick_chose_names_its_own_connection():
+    chosen = {"model": "coder:7b", "role": "code", "endpoint_id": "endpoint-2"}
+    saved = finished_reply([line({"model_choice": chosen}), line({"delta": "x"})], MODEL, "endpoint-1")
+    assert saved["model"] == "coder:7b" and saved["endpointId"] == "endpoint-2"

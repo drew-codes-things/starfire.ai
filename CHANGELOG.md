@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Arty undo bar**: an admin chatting with an Arty model sees "Sending held: ... in 7 s" with an **Undo** button
+  while Arty holds an email send or a delete in its 10 second window. Saved chats now send their id to the Arty
+  connection (`X-Arty-Chat-Id`), so saying "undo" in the chat only stops that chat's holds.
+- **Wait note**: when Arty says the GPU is busy, a note above the chat gives the reason and the estimate.
+- **Settings > Arty later** (admins): questions Arty is holding for a free GPU, the answers it got back with, and
+  Cancel for a waiting one.
+- **Recently learned** and **Forget these minutes** on **Settings > Arty memory**.
+- A thumb on an Arty reply (admin, saved chat) is also sent to Arty and removed when taken back; temporary and side
+  chats and other accounts' thumbs never are.
+
 ## 1.3.0 - 2026-11-27
 
 ### Removed

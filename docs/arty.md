@@ -31,9 +31,33 @@ How to link them:
   and shows Arty's answer as it comes (a fact already saved, a name that isn't there, text that is too long, the
   memory store being down). Every chat reads the same memory, so the next chat anywhere sees the change. Other
   accounts get a 403 from `/api/arty-memory` and no tab.
+  The same page lists **Recently learned**: the facts Arty picked up in chats, with its own memory tools or from an
+  app, newest first, with how long ago and how (from Arty's `GET /v1/memory/facts`), and **Forget these minutes**,
+  which asks Arty (`POST /v1/memory/forget-recent`, 1 to 1440 minutes, after a confirm) to forget everything it learned
+  in that window and says how many facts and names went.
+- **Undoing a send or a delete**: when Arty holds an email send or a delete for its 10 second undo window, an
+  admin chatting with an Arty model sees a bar above the chat, "Sending held: ... in 7 s" with **Undo**, which stops
+  just that item (`POST /v1/held/{id}/undo`). Saying "undo" in the chat works too, and now only for that chat, because
+  starfire sends the saved chat's id to Arty (an `X-Arty-Chat-Id` header, to the Arty connection only, never for a
+  temporary or side chat and never to another provider). The bar is admin-only: Arty's list of held items is not
+  split by chat or by account, and shows what an email says.
+- **A slow Arty**: when Arty reports (`GET /v1/wait`) that the GPU is busy, a note above the chat says why replies are
+  slow and roughly how long one would take, for every signed-in account, and goes away when the reply starts. For an
+  admin the note adds that Arty may offer to answer later in its own reply: say yes and the answer is kept under
+  **Settings > Arty later** instead of waiting. The note appears only for models on the Arty connection, and a wait
+  check that fails shows nothing.
+- **Answers for later**: **Settings > Arty later** (admins only) lists the questions waiting for the GPU and the
+  answers Arty got back with (`GET /v1/later`), and cancels one that is still waiting (`DELETE /v1/later/{id}`). The
+  answer is also in Arty's Updates and its own chat history.
+- **Rating replies**: the thumbs under a reply still mark it in the chat. For an admin, on a reply from an Arty model in
+  a saved chat on the Arty connection, a thumb also goes to Arty (`POST /v1/ratings`, with the reply and the question before it), and taking
+  the thumb back removes it (`DELETE /v1/ratings/{id}`). Arty keeps rated replies for the owner and can export the
+  up-rated ones as training data, so other accounts' thumbs, temporary chats and side chats never go to Arty (starfire
+  refuses a `private` rating itself with a 403 before asking). If Arty can't find the reply in its history it says
+  so in the chat.
 
 Arty works without the other two. Arty CLI needs Arty. starfire.ai works with other models on its own, but its
-**Arty devices**, **Arty CLI** and **Arty memory** pages need Arty.
+**Arty devices**, **Arty CLI**, **Arty memory** and **Arty later** pages need Arty.
 
 ## Looking at your screen
 

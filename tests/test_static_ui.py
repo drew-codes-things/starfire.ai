@@ -8,8 +8,8 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(ROOT, "static")
 PAGES = ["index.html", "login.html", "setup.html"]
-APP_JS_PARTS = ["appState.js", "chatMessages.js", "codeBlocks.js", "chatCards.js", "chatSend.js", "helperTasks.js",
-                "settings.js", "settingsMemoryTasks.js", "settingsArtyMemory.js", "settingsAppKeys.js",
+APP_JS_PARTS = ["appState.js", "artyLiveLogic.js", "artyLive.js", "chatMessages.js", "codeBlocks.js", "chatCards.js", "chatSend.js", "helperTasks.js",
+                "settings.js", "settingsMemoryTasks.js", "settingsArtyMemory.js", "settingsArtyLater.js", "settingsAppKeys.js",
                 "settingsEmail.js", "settingsNotes.js", "settingsModelAccess.js",
                 "settingsSystem.js", "compare.js", "palette.js", "app.js"]
 WORKSPACE_JS_PARTS = ["workspaceCore.js", "sidebar.js", "sidebarMenus.js", "chatManagement.js", "prompts.js",

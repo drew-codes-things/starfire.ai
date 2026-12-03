@@ -19,6 +19,7 @@ STREAM_OPTIONS_FIELD = "stream_options"
 USAGE_IN_STREAM = {"include_usage": True}
 REPLY_TOO_LONG = "too_long"
 IDENTITY_ENCODING = "identity"
+ARTY_CHAT_ID_HEADER = "X-Arty-Chat-Id"
 CONNECT_PHASE_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 class BrokenOffAfterSending(str):
@@ -609,12 +610,12 @@ async def wait_for_a_busy_card(seconds: float) -> None:
 
 async def _stream_waiting_out_a_busy_card(base_url: str, api_key: str | None, model: str, messages: list[dict],
                                           system: str | None, options: dict | None, tools: list[dict] | None,
-                                          think: bool | None, max_bytes: int | None):
+                                          think: bool | None, max_bytes: int | None, chat_id: str = ""):
     for attempt in range(BUSY_CARD_RETRIES + 1):
         heard_output = False
         busy = None
         async for kind, payload in _stream_from(base_url, api_key, model, messages, system, options, tools, think,
-                                                max_bytes):
+                                                max_bytes, chat_id):
             if kind == "error" and not heard_output and is_a_busy_card(payload) and attempt < BUSY_CARD_RETRIES:
                 busy = payload
                 break
@@ -627,12 +628,12 @@ async def _stream_waiting_out_a_busy_card(base_url: str, api_key: str | None, mo
 
 async def stream_chat_once(base_url: str, api_key: str | None, model: str, messages: list[dict],
                            system: str | None, options: dict | None, tools: list[dict] | None = None,
-                           think: bool | None = None, max_bytes: int | None = None):
+                           think: bool | None = None, max_bytes: int | None = None, chat_id: str = ""):
     messages = without_length_limit_notes(messages)
     is_the_main = is_the_main_on_its_engine(base_url, model)
     heard_output = False
     async for kind, payload in _stream_waiting_out_a_busy_card(base_url, api_key, model, messages, system, options,
-                                                               tools, think, max_bytes):
+                                                               tools, think, max_bytes, chat_id):
         if kind == "error" and is_the_main and not heard_output and is_a_model_failure(payload):
             logger.warning("%s failed before writing anything (%s); no other model answers in its place", model, payload)
             yield (kind, main_down_text(payload))
@@ -642,10 +643,12 @@ async def stream_chat_once(base_url: str, api_key: str | None, model: str, messa
 
 async def _stream_from(base_url: str, api_key: str | None, model: str, messages: list[dict],
                        system: str | None, options: dict | None, tools: list[dict] | None = None,
-                       think: bool | None = None, max_bytes: int | None = None):
+                       think: bool | None = None, max_bytes: int | None = None, chat_id: str = ""):
     provider = _detect_provider(base_url)
     url = build_chat_url(base_url)
     headers = build_headers(api_key, base_url)
+    if chat_id:
+        headers = {**headers, ARTY_CHAT_ID_HEADER: chat_id}
     if max_bytes is not None:
         headers = {**headers, "Accept-Encoding": IDENTITY_ENCODING}
     tools_param = build_tools_param(tools or [], base_url)
@@ -692,9 +695,9 @@ async def _stream_from(base_url: str, api_key: str | None, model: str, messages:
             yield ("error", BrokenOffAfterSending(e))
 
 async def stream_chat(base_url: str, api_key: str | None, model: str, messages: list[dict],
-                       system: str | None, options: dict | None):
+                       system: str | None, options: dict | None, chat_id: str = ""):
     wrote_an_answer = False
-    async for kind, payload in stream_chat_once(base_url, api_key, model, messages, system, options):
+    async for kind, payload in stream_chat_once(base_url, api_key, model, messages, system, options, chat_id=chat_id):
         if kind == "delta":
             wrote_an_answer = wrote_an_answer or bool(payload.strip())
             yield _sse_line({"delta": payload})
