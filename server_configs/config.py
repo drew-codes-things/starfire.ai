@@ -114,6 +114,7 @@ class AppConfig(BaseSettings):
     min_free_disk_mb: int = 512
     edit_allowed_roots: str = ""
     restricted_models: str = "*-abl,*-abl-*,*abliterated*,*uncensored*,*heretic*"
+    exact_name_words: str = "unfiltered,unaligned,unrestricted,unruled,freeform"
     remote_rules_connections: str = ""
     remote_tools: str = "search_web,deep_research,find_image"
     generations_per_minute: int = 20
@@ -138,6 +139,9 @@ class AppConfig(BaseSettings):
     def restricted_model_patterns(self) -> list[str]:
         configured = [p.strip() for p in self.restricted_models.split(",") if p.strip()]
         return configured + [model for model in self._flagged_models() if model not in configured]
+
+    def exact_name_word_list(self) -> tuple[str, ...]:
+        return tuple(word.strip().lower() for word in self.exact_name_words.split(",") if word.strip())
 
     def use_flagged_models(self, flagged: Callable[[], list[str]]) -> None:
         self._flagged_models = flagged

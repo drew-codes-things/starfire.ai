@@ -1861,7 +1861,7 @@ def _named_candidate(model: dict, connections: dict[str, str], remote: dict[str,
     also_called = (("remote",) if remote.get(endpoint_id) else ()) + (("main", "default") if model["id"] == main_model() else ())
     return named_model.Candidate(f"{endpoint_id}/{model['id']}", model["id"], model.get("label") or model["id"],
                                  also_called, connections.get(endpoint_id, ""),
-                                 _own_or_served(model["id"], aliases, ()))
+                                 _own_or_served(model["id"], aliases, ()), remote_rules.is_unrestricted(model["id"]))
 
 async def _model_named_in(body: "ChatBody") -> tuple[named_model.Asked, NamedPick | None] | None:
     if not body.names_a_model or not named_model.may_name_a_model(body.messages, _message_words):
@@ -1877,7 +1877,8 @@ async def _model_named_in(body: "ChatBody") -> tuple[named_model.Asked, NamedPic
     def on_the_chat_s_connection(candidate: named_model.Candidate) -> bool:
         endpoint_id, _ = picks[candidate.id]
         return endpoint_id == body.endpoint_id if body.model != auto_model.AUTO else not remote.get(endpoint_id)
-    asked = named_model.asked_model(body.messages, visible, locked, _message_words, on_the_chat_s_connection)
+    asked = named_model.asked_model(body.messages, visible, locked, _message_words, on_the_chat_s_connection,
+                                    config.exact_name_word_list())
     if asked is None:
         return None
     return asked, NamedPick(*picks[asked.candidate.id], asked.persist) if asked.candidate else None

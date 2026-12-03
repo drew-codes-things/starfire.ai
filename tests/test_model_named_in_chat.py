@@ -104,6 +104,100 @@ def test_the_answer_to_which_one_runs_on_that_model(app, listings, replies):  # 
     assert replies == [FAR_27B]
 
 
+UNFILTERED_QUESTION = "Which one did you mean: Qwen3.6 35B Unfiltered or Qwen3.8 27B Unfiltered?"
+
+
+def test_a_close_answer_picks_the_only_model_it_fits(app, listings, replies):  # noqa: F811
+    local, _ = listings
+    ask(login(app, "admin@example.com"), local, "use the remote model for this: hello", REMOTE_QUESTION, "the qwen3.8 one")
+    assert replies == [FAR_27B]
+
+
+def test_a_close_answer_several_models_fit_asks_again_and_the_next_answer_picks(app, listings, replies):  # noqa: F811
+    local, _ = listings
+    admin = login(app, "admin@example.com")
+    said = ("use the remote model for this: hello", REMOTE_QUESTION, "unfiltred")
+    assert answer_of(ask(admin, local, *said)) == UNFILTERED_QUESTION and replies == []
+    ask(admin, local, *said, UNFILTERED_QUESTION, "the 27b one")
+    assert replies == [FAR_27B]
+
+
+@pytest.mark.parametrize("words, said, asks_again", [
+    ("unfiltered,unaligned,unrestricted,unruled,freeform", "aggresive", True),
+    ("", "aggresive", False),
+    ("Aggressive", "aggresive", True),
+    ("sideowner", "the sideownr one", True),
+    (" Unfiltered , aggressive ", "aggresive", True),
+    (" , ", "aggresive", False),
+])
+def test_the_words_that_need_an_exact_name_come_from_the_settings(app, listings, replies, monkeypatch, words, said,  # noqa: F811
+                                                                  asks_again):
+    monkeypatch.setattr(config, "exact_name_words", words)
+    local, _ = listings
+    answer = answer_of(ask(login(app, "admin@example.com"), local, "use the remote model for this: hello", REMOTE_QUESTION,
+                           said))
+    assert (answer, replies) == ((REMOTE_QUESTION, []) if asks_again else (f"answer from {FAR_SIDE}", [FAR_SIDE]))
+
+
+def test_the_default_words_are_the_neutral_ones():
+    assert config.exact_name_word_list() == ("unfiltered", "unaligned", "unrestricted", "unruled", "freeform")
+
+
+@pytest.mark.parametrize("words, listed", [(" Unfiltered , Zesty ", ("unfiltered", "zesty")), (" , ,", ()), ("", ()),
+                                           ("zesty,,  ,mellow", ("zesty", "mellow"))])
+def test_the_words_are_trimmed_and_blank_ones_are_left_out(monkeypatch, words, listed):
+    monkeypatch.setattr(config, "exact_name_words", words)
+    assert config.exact_name_word_list() == listed
+
+
+@pytest.mark.parametrize("said", ["either", "you pick", "not the unfiltered one"])
+def test_an_answer_that_names_no_model_never_guesses(app, listings, replies, said):  # noqa: F811
+    local, _ = listings
+    ask(login(app, "admin@example.com"), local, "use the remote model for this: hello", REMOTE_QUESTION, said)
+    assert replies == [GENERAL]
+
+
+EXACT_NAME_WORDS = ("zestful", "unfiltered", "freeform")
+MEANINGS = [named_model.Candidate(f"far/{word}", f"nova-{word}", f"Nova {word.title()}", ("remote",), "Far", ("nova",))
+            for word in ("zestful", "unfiltered", "freeform", "unsafe", "balanced")]
+
+
+def asked_after(*said, exact_name_words=EXACT_NAME_WORDS):
+    messages = [{"role": "user" if index % 2 == 0 else "assistant", "content": text} for index, text in enumerate(said)]
+    return named_model.asked_model(messages, MEANINGS, [], routes._message_words, exact_name_words=exact_name_words)
+
+
+@pytest.mark.parametrize("said", ["filtered", "the filtered one", "form", "free", "unfreeform", "zest", "safe",
+                                  "the unaltered one", "the alternate one", "the unlicensed one"])
+def test_a_word_that_means_the_opposite_or_another_word_never_picks(said):
+    asked = asked_after("switch to nova", asked_after("switch to nova").reply, said)
+    assert not (asked and asked.candidate)
+
+
+@pytest.mark.parametrize("said, label", [("the balancd one", "Nova Balanced"), ("unsfe", "Nova Unsafe")])
+def test_a_typo_of_an_ordinary_model_still_picks(said, label):
+    assert asked_after("switch to nova", asked_after("switch to nova").reply, said).candidate.label == label
+
+
+@pytest.mark.parametrize("said", ["zestfull", "unfiltred", "freefrom"])
+def test_a_typo_of_an_unfiltered_model_asks_again_instead_of_picking(said):
+    question = asked_after("switch to nova").reply
+    assert asked_after("switch to nova", question, said) == named_model.Asked(reply=question)
+
+
+@pytest.mark.parametrize("said, label", [("zestfull", "Nova Zestful"), ("unfiltred", "Nova Unfiltered")])
+def test_with_no_words_given_a_typo_picks_the_one_model_it_fits(said, label):
+    question = asked_after("switch to nova", exact_name_words=()).reply
+    assert asked_after("switch to nova", question, said, exact_name_words=()).candidate.label == label
+
+
+def test_a_restricted_model_is_marked_for_its_exact_name_only(monkeypatch):
+    monkeypatch.setattr(config, "restricted_models", "*mellow*")
+    marked = {name: routes._named_candidate({"id": name, "endpoint_id": "e"}, {}, {}, {}).exact_names_only
+              for name in ("mellow:7b", "merry:7b")}
+    assert marked == {"mellow:7b": True, "merry:7b": False}
+
+
 def test_a_hidden_picture_helper_cannot_be_named_and_the_message_is_answered(app, listings, replies):  # noqa: F811
     local, _ = listings
     response = ask(login(app, "admin@example.com"), local, f"use {VISION} to describe this")
@@ -336,6 +430,23 @@ def test_a_short_name_two_models_share_asks_and_the_answer_picks(app, live_names
     assert ran_on(app, live_names, "switch to 27b") == (WHICH_27B, None, None) and replies == []
     answer, model, persist = ran_on(app, live_names, "the heretic", "switch to 27b", WHICH_27B)
     assert (model, persist, replies) == (HERETIC, True, [HERETIC])
+
+
+@pytest.mark.parametrize("said", ["the heretic", "heretc", "the hertic one", "rvn", "the server only one"])
+def test_a_close_answer_from_an_ordinary_account_never_reaches_a_model_it_may_not_use(app, live_names, replies,  # noqa: F811
+                                                                                      said):
+    _, model, _ = ran_on(app, live_names, said, "switch to 27b", WHICH_27B, email="sam@example.com")
+    assert model != HERETIC and HERETIC not in replies
+
+
+@pytest.mark.parametrize("said", ["rvn", "the heretic rvn one"])
+def test_the_same_close_answer_from_an_admin_picks_that_model(app, live_names, replies, said):  # noqa: F811
+    assert ran_on(app, live_names, said, "switch to 27b", WHICH_27B)[1] == HERETIC
+
+
+@pytest.mark.parametrize("said", ["heretc", "the hertic one"])
+def test_a_typo_of_a_restricted_model_from_an_admin_asks_again(app, live_names, replies, said):  # noqa: F811
+    assert ran_on(app, live_names, said, "switch to 27b", WHICH_27B) == (WHICH_27B, None, None) and replies == []
 
 
 def test_a_restricted_short_name_is_refused_and_a_shared_one_means_the_usable_model(app, live_names, replies):  # noqa: F811

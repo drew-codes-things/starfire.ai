@@ -85,6 +85,15 @@ TAGGED_SIZE = re.compile(r"^[\w.-]+:(\d+(?:\.\d+)?b)$", re.IGNORECASE)
 WHOLE_ID, LABEL, ALIAS = 3, 2, 1
 WHICH_ONE = "Which one did you mean: {options}?"
 WHICH_ONE_OPENING = WHICH_ONE.split("{", 1)[0]
+MOST_ASKS_AGAIN = 3
+NAME_PART = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)*")
+ANSWER_FILLER = ARTICLES | MODEL_WORDS | frozenset("i mean meant please thanks thank you just ok okay oh sorry yes on".split())
+NAME_FILLER = frozenset("latest only required".split())
+MOST_EDITS = 1
+MOST_EDITS_IN_A_LONG_WORD = 2
+LONG_WORD_LETTERS = 10
+SHORTEST_RESPELT_WORD = 4
+LONGEST_RESPELT_WORD = 40
 NO_ACCESS = "That model isn't available to you."
 
 
@@ -96,6 +105,7 @@ class Candidate:
     also_called: tuple = ()
     where: str = ""
     aliases: tuple = ()
+    exact_names_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -351,19 +361,94 @@ def exact_names_of(candidate: Candidate) -> set[str]:
             plain_answer(f"{candidate.label} on {candidate.where}")}
 
 
-def picked_from(reply: str, offered: list[Candidate]) -> list[Candidate]:
+def name_parts_of(candidate: Candidate) -> set[str]:
+    named = (candidate.model, candidate.label, candidate.where, *candidate.aliases)
+    return {part for name in named for part in NAME_PART.findall(name.translate(APOSTROPHES).lower())
+            if part not in NAME_FILLER}
+
+
+def answer_words(reply: str) -> list[str]:
+    words = [word for word in NAME_PART.findall(plain_answer(reply)) if word not in ANSWER_FILLER]
+    return words if len(words) <= MOST_NAME_WORDS else []
+
+
+def may_be_respelt(word: str) -> bool:
+    return word.isalpha() and SHORTEST_RESPELT_WORD <= len(word) <= LONGEST_RESPELT_WORD
+
+
+def edits_between(said: str, name: str) -> int:
+    before, previous = None, list(range(len(name) + 1))
+    for row, said_letter in enumerate(said, 1):
+        current = [row]
+        for column, name_letter in enumerate(name, 1):
+            cost = min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + (said_letter != name_letter))
+            if before and row > 1 and column > 1 and said_letter == name[column - 2] and said[row - 2] == name_letter:
+                cost = min(cost, before[column - 2] + 1)
+            current.append(cost)
+        before, previous = previous, current
+    return previous[-1]
+
+
+def most_edits_for(word: str) -> int:
+    return MOST_EDITS_IN_A_LONG_WORD if len(word) >= LONG_WORD_LETTERS else MOST_EDITS
+
+
+def is_respelling_of(word: str, part: str) -> bool:
+    allowed = most_edits_for(word)
+    return (may_be_respelt(word) and may_be_respelt(part) and part[0] == word[0]
+            and abs(len(part) - len(word)) <= allowed and edits_between(word, part) <= allowed)
+
+
+def needs_an_exact_name(candidate: Candidate, parts: set[str], exact_name_words=()) -> bool:
+    return candidate.exact_names_only or not parts.isdisjoint(str(word).lower() for word in exact_name_words)
+
+
+def is_close_spelling(word: str, parts: set[str]) -> bool:
+    return may_be_respelt(word) and any(is_respelling_of(word, part) for part in parts)
+
+
+def close_to(reply: str, offered: list[Candidate], exact_name_words=()) -> list[Candidate]:
+    if not (words := answer_words(reply)):
+        return []
+    parts = [(candidate, name_parts_of(candidate)) for candidate in offered]
+    holding_every_word = [candidate for candidate, names in parts if set(words) <= names]
+    if holding_every_word:
+        return holding_every_word
+    respelt = [(candidate, names) for candidate, names in parts
+               if all(word in names or is_close_spelling(word, names) for word in words)]
+    if len(respelt) == 1 and needs_an_exact_name(*respelt[0], exact_name_words):
+        return offered
+    return [candidate for candidate, _ in respelt]
+
+
+def picked_from(reply: str, offered: list[Candidate], exact_name_words=()) -> list[Candidate]:
     said = " ".join(without_trailing_marks(typed_part(reply).strip()).lower().split())
     exact = plain_answer(reply)
     by_name = [candidate for candidate in offered if exact in exact_names_of(candidate)]
-    return by_name or best_of(*key_of(said), offered, answering=True)
+    return (by_name or best_of(*key_of(said), offered, answering=True)
+            or close_to(reply, offered, exact_name_words))
+
+
+def user_and_assistant(messages: list[dict]) -> list[dict]:
+    return [message for message in messages if message.get("role") in ("user", "assistant")]
+
+
+def answers_which_one(said: list[dict], at: int, text_of) -> bool:
+    return (at >= 2 and [message.get("role") for message in said[at - 2:at + 1]] == ["user", "assistant", "user"]
+            and text_of(said[at - 1]).startswith(WHICH_ONE_OPENING))
 
 
 def which_one_question(messages: list[dict], text_of) -> str:
-    said = [message for message in messages if message.get("role") in ("user", "assistant")]
-    if len(said) < 3 or [message.get("role") for message in said[-3:]] != ["user", "assistant", "user"]:
-        return ""
-    question = text_of(said[-2])
-    return question if question.startswith(WHICH_ONE_OPENING) else ""
+    said = user_and_assistant(messages)
+    return text_of(said[-2]) if answers_which_one(said, len(said) - 1, text_of) else ""
+
+
+def which_one_rounds(said: list[dict], text_of) -> list[tuple[dict, list[dict]]]:
+    rounds, at = [], len(said) - 1
+    while len(rounds) <= MOST_ASKS_AGAIN and answers_which_one(said, at, text_of):
+        at -= 2
+        rounds.append((said[at], said[at + 2::2]))
+    return rounds
 
 
 def is_a_tool_step(message: dict) -> bool:
@@ -414,22 +499,41 @@ def may_name_a_model(messages: list[dict], text_of) -> bool:
                 or which_one_question(messages, text_of))
 
 
-def answered_choice(messages: list[dict], visible: list[Candidate], text_of, prefer=None) -> Asked | None:
-    if not which_one_question(messages, text_of):
+def narrowed_by(answers: list[dict], tied: list[Candidate], text_of, exact_name_words=()) -> list[Candidate]:
+    offered = tied
+    for answer in answers:
+        if len(offered) < 2:
+            return []
+        offered = picked_from(text_of(answer), offered, exact_name_words)
+    return offered
+
+
+def choice_after(instruction: Instruction, answers: list[dict], visible: list[Candidate], text_of, prefer,
+                 exact_name_words=()) -> Asked | None:
+    tied, _ = matches_for(instruction, visible, [], prefer)
+    if len(tied) < 2 or not (found := narrowed_by(answers, tied, text_of, exact_name_words)):
         return None
-    said = [message for message in messages if message.get("role") in ("user", "assistant")]
-    for instruction in instructions_in(text_of(said[-3])):
-        tied, _ = matches_for(instruction, visible, [], prefer)
-        if len(tied) > 1 and len(found := picked_from(text_of(said[-1]), tied)) == 1:
-            return Asked(found[0], persist=instruction.persist)
+    if len(found) == 1:
+        return Asked(found[0], persist=instruction.persist)
+    if len(answers) > MOST_ASKS_AGAIN:
+        return None
+    return Asked(reply=WHICH_ONE.format(options=listed(shown_names(found))))
+
+
+def answered_choice(messages: list[dict], visible: list[Candidate], text_of, prefer=None,
+                    exact_name_words=()) -> Asked | None:
+    for request, answers in which_one_rounds(user_and_assistant(messages), text_of):
+        for instruction in instructions_in(text_of(request)):
+            if chosen := choice_after(instruction, answers, visible, text_of, prefer, exact_name_words):
+                return chosen
     return None
 
 
 def asked_model(messages: list[dict], visible: list[Candidate], locked: list[Candidate], text_of,
-                prefer=None) -> Asked | None:
+                prefer=None, exact_name_words=()) -> Asked | None:
     if not (request := latest_request(messages)):
         return None
-    if chosen := answered_choice(messages, visible, text_of, prefer):
+    if chosen := answered_choice(messages, visible, text_of, prefer, exact_name_words):
         return chosen
     for instruction in instructions_in(text_of(request), is_answering_arty(messages, text_of)):
         if asked := answer_for(instruction, visible, locked, prefer):
