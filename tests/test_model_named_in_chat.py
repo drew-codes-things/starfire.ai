@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import time
 
 import httpx
 import pytest
@@ -144,12 +145,143 @@ def test_from_now_on_moves_the_picker_and_a_later_hand_pick_wins(app, listings, 
     "help me with my essay, please",
     "use the remote to turn the TV on",
     "use the remote one to turn the TV on",
-    "switch to the main one",
+    "use the remote one to turn the lights off",
+    "use the main one to turn up the volume",
 ])
 def test_ordinary_sentences_are_answered_on_the_chat_model(app, listings, replies, said):  # noqa: F811
     local, _ = listings
     response = ask(login(app, "admin@example.com"), local, said)
     assert answer_of(response) == f"answer from {GENERAL}" and replies == [GENERAL]
+
+
+REMOTE_NEAR_MISSES = [
+    "use the remote one to pause the film", "use the remote one to mute it", "use the remote one for the Xbox",
+    "use the remote one for the TVs", "The TV is too loud. Use the remote one", "Use the remote one. The TV is too loud",
+    "use the remote one, the local copy is stale", "use the remote one to deploy", "switch to the remote one and pull",
+    "ask the remote one to restart nginx", "use the remote one for a light summary",
+]
+MAIN_NEAR_MISSES = [
+    "use the default one for the port", "switch to the main one and rebase", "use the main one for dinner",
+    "ask the main one to call me back", "with the main one, add a side salad", "use the main one, the fan is too loud",
+    "use the main one for light tasks", "I can't find the TV remote. Use the main one instead",
+]
+
+
+@pytest.mark.parametrize("said", REMOTE_NEAR_MISSES)
+def test_the_remote_one_in_passing_stays_on_the_chat_model(app, listings, replies, said):  # noqa: F811
+    local, _ = listings
+    response = ask(login(app, "admin@example.com"), local, said)
+    assert answer_of(response) == f"answer from {GENERAL}" and replies == [GENERAL]
+
+
+@pytest.mark.parametrize("said", MAIN_NEAR_MISSES)
+def test_the_main_or_default_one_in_passing_keeps_a_picked_model(app, listings, replies, said):  # noqa: F811
+    local, _ = listings
+    response = ask(login(app, "admin@example.com"), local, said, model=FOURTEEN)
+    assert answer_of(response) == f"answer from {FOURTEEN}" and replies == [FOURTEEN]
+
+
+@pytest.mark.parametrize("said", ["use the default one", "switch to the main one", "use the remote one"])
+def test_an_answer_to_artys_own_question_keeps_the_picked_model(app, listings, replies, said):  # noqa: F811
+    local, _ = listings
+    ask(login(app, "admin@example.com"), local, "set up the server", "Which port should I use, 8080 or the default one?",
+        said, model=FOURTEEN)
+    assert replies == [FOURTEEN]
+
+
+@pytest.mark.parametrize("said", ["use the remote one", "use the remote one to answer this", "switch to the remote one"])
+def test_the_remote_one_names_a_remote_model(app, listings, replies, said):  # noqa: F811
+    local, _ = listings
+    admin = login(app, "admin@example.com")
+    assert answer_of(ask(admin, local, said)) == REMOTE_QUESTION and replies == []
+    ask(admin, local, said, REMOTE_QUESTION, "Qwen3.8 27B Unfiltered")
+    assert replies == [FAR_27B]
+
+
+@pytest.mark.parametrize("said", [
+    "use the remote one to answer the call", "use the remote one to review the footage",
+    "use the remote one to write to the SD card", "ask the remote one to reply when she's back",
+    "use the remote one: the batteries are fine",
+])
+def test_the_remote_one_for_people_devices_or_after_a_bare_colon_stays_on_the_chat_model(app, listings, replies,  # noqa: F811
+                                                                                          said):
+    local, _ = listings
+    response = ask(login(app, "admin@example.com"), local, said)
+    assert answer_of(response) == f"answer from {GENERAL}" and replies == [GENERAL]
+
+
+@pytest.mark.parametrize("said", [
+    "use the main one to answer the phone", "use the main one to reply to the landlord", "with the main one: nothing happens",
+    "use the default one: 8080",
+])
+def test_the_main_one_for_people_or_after_a_bare_colon_keeps_a_picked_model(app, listings, replies, said):  # noqa: F811
+    local, _ = listings
+    response = ask(login(app, "admin@example.com"), local, said, model=FOURTEEN)
+    assert answer_of(response) == f"answer from {FOURTEEN}" and replies == [FOURTEEN]
+
+
+@pytest.mark.parametrize("earlier, said", [
+    (("hi", "Hi! How can I help you today?"), "use the remote one"),
+    (("what is the capital of France?", "Paris. Anything else you'd like to know?"), "switch to the remote one"),
+    ((), "use the remote one. What is the capital of France?"),
+    ((), "Thanks. Use the remote one"),
+    ((), "use the remote one and tell me a joke"),
+    ((), "with the remote one, summarise this"),
+    ((), "use the remote one for this question"),
+    ((), "use the remote one again"),
+    ((), "use the remote one to fix this code"),
+    ((), "use the remote one to debug this socket code"),
+])
+def test_the_remote_one_said_plainly_asks_which_remote_model(app, listings, replies, earlier, said):  # noqa: F811
+    local, _ = listings
+    assert answer_of(ask(login(app, "admin@example.com"), local, *earlier, said)) == REMOTE_QUESTION and replies == []
+
+
+@pytest.mark.parametrize("said", [
+    "use the remote one to help me turn the TV on", "use the remote one to check that the TV is off",
+    "use the remote one to do that on the TV", "use the remote one, check it has batteries",
+    "use the remote one to tell me if the garage is open", "use the remote one now: the TV is on",
+])
+def test_small_words_that_lead_into_device_talk_stay_on_the_chat_model(app, listings, replies, said):  # noqa: F811
+    local, _ = listings
+    response = ask(login(app, "admin@example.com"), local, said)
+    assert answer_of(response) == f"answer from {GENERAL}" and replies == [GENERAL]
+
+
+@pytest.mark.parametrize("earlier, said", [
+    ((), "use the remote one to fix it"), ((), "use the remote one to help me with this"),
+    ((), "use the remote one now: summarise this"), (("explain DNS", "Shall I carry on or stop here?"), "use the remote one"),
+])
+def test_small_words_that_end_the_order_still_ask_which_remote_model(app, listings, replies, earlier, said):  # noqa: F811
+    local, _ = listings
+    assert answer_of(ask(login(app, "admin@example.com"), local, *earlier, said)) == REMOTE_QUESTION and replies == []
+
+
+@pytest.mark.parametrize("asked", ["What port should I use?", "Where should I restore from?"])
+def test_a_what_or_where_should_i_question_blocks_the_order(app, listings, replies, asked):  # noqa: F811
+    local, _ = listings
+    ask(login(app, "admin@example.com"), local, "set up the server", asked, "use the remote one", model=FOURTEEN)
+    assert replies == [FOURTEEN]
+
+
+LONG_REPEAT_SECONDS = 0.5
+LONG_REPEATS = ["use the remote one" + f"{separator}{word}" * 40 + ending
+                for word in ("please", "thanks", "now", "again", "for this", "from now on")
+                for separator in (" ", ", ") for ending in ("", " x", "!")]
+LONG_REPEATS += ["use the remote one" + " " * 30000 + "x", "use the remote one" + "," * 20000 + "x",
+                 "ok use it" + " now" * 40 + " ok", "please " * 40 + "x"]
+LONG_REPEATS += ["\u201c" * 32000, "\u2018" * 32000, "hello " + "\u2018" * 32000, "hello " + "<file " * 40000,
+                 "hello " + "<context " * 40000, "hello " + "<screen " * 40000]
+
+
+@pytest.mark.parametrize("said", LONG_REPEATS)
+def test_long_repeats_are_read_quickly(said):
+    messages = [{"role": "user", "content": said}]
+    candidates = [named_model.Candidate("far", "remote/far/x", "Far X", ("remote",))]
+    started = time.process_time()
+    named_model.may_name_a_model(messages, routes._message_words)
+    named_model.asked_model(messages, candidates, [], routes._message_words)
+    assert time.process_time() - started < LONG_REPEAT_SECONDS
 
 
 Q2 = "hf.co/owner/Qwen3.8-27B-GGUF:UD-Q2_K_XL"
@@ -231,6 +363,21 @@ def test_an_alias_setting_that_is_not_json_or_has_no_usable_names_is_ignored(mon
     monkeypatch.setattr(config, "model_aliases", json.dumps({FOURTEEN: ["the 14b", "remote", "14B"], MOE: "35b"}),
                         raising=False)
     assert config.aliases() == {FOURTEEN: ("14b",)}
+
+
+@pytest.mark.parametrize("said", ["switch to the main one", "use the default one for now", "use the default one from now on"])
+def test_the_main_or_default_one_names_the_main_model(app, live_names, replies, said):  # noqa: F811
+    assert ran_on(app, live_names, said)[1] == Q2 and replies == [Q2]
+
+
+@pytest.mark.parametrize("answer", [HERETIC, f"`{HERETIC}`", LIVE_LABELS[HERETIC], LIVE_LABELS[HERETIC].upper() + "."])
+def test_the_exact_id_or_label_answers_which_one(app, live_names, replies, answer):  # noqa: F811
+    assert ran_on(app, live_names, answer, "switch to 27b", WHICH_27B)[1:] == (HERETIC, True) and replies == [HERETIC]
+
+
+def test_the_last_line_of_pasted_text_can_switch_with_a_longer_name(app, live_names, replies):  # noqa: F811
+    pasted = "Summarise this email for me.\nHi team, the migration is done.\nSwitch to qwen3 14b."
+    assert ran_on(app, live_names, pasted)[1:] == (FOURTEEN, True)
 
 
 @pytest.mark.parametrize("answer", ["the main one", "the default one", "main", "the main model"])

@@ -389,6 +389,19 @@ def test_warming_an_ollama_model_asks_for_the_brains_window_without_context_shif
                                         "options": {"num_ctx": 24576}, "shift": False})]
 
 
+def test_warming_the_main_model_asks_for_its_own_window_from_the_map(client, monkeypatch):
+    class Endpoint:
+        id, provider, base_url = "local", "ollama", "http://ollama:11435"
+    FakeOllamaClient.calls = []
+    monkeypatch.setattr(routes.endpoints, "get", lambda endpoint_id: Endpoint() if endpoint_id == "local" else None)
+    monkeypatch.setattr(routes.httpx, "AsyncClient", FakeOllamaClient)
+    monkeypatch.setattr(routes.config, "task_num_ctx", 24576)
+    monkeypatch.setattr(routes.config, "task_model", "qwen3:14b")
+    monkeypatch.setattr(routes.config, "task_num_ctx_by_model", '{"qwen3:14b": 65536}')
+    client.post("/api/warm", json={"endpoint_id": "local", "model": "qwen3:14b"})
+    assert FakeOllamaClient.calls[0][1]["options"] == {"num_ctx": 65536}
+
+
 def test_a_helper_task_asks_for_the_brains_window_without_context_shift(client, monkeypatch):
     from types import SimpleNamespace
 

@@ -165,6 +165,16 @@ def test_the_main_model_on_the_engine_is_listed_with_its_fixed_context(app, list
     assert "fixed_context" not in models[(brain.id, f"arty/{BIG}")]
 
 
+def test_the_main_model_is_listed_with_its_own_fixed_context_from_the_map(app, listed, monkeypatch):  # noqa: F811
+    engine, _ = listed
+    monkeypatch.setattr(config, "task_model", BIG)
+    monkeypatch.setattr(config, "task_num_ctx", 24576)
+    monkeypatch.setattr(config, "task_num_ctx_by_model", json.dumps({BIG: 65536}))
+    models = shown(login(app, "admin@example.com"))
+    assert models[(engine.id, BIG)]["fixed_context"] == 65536
+    assert "fixed_context" not in models[(engine.id, SMALL)]
+
+
 def test_no_fixed_context_when_the_window_is_left_to_the_engine(app, listed, monkeypatch):  # noqa: F811
     engine, _ = listed
     monkeypatch.setattr(config, "task_model", BIG)

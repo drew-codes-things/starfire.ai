@@ -49,10 +49,11 @@ told "That model isn't available to you." Only what was typed counts: quoted tex
 switch the model, and API callers (app keys, Arty's apps) never do. A name has to be the model's whole id, its label
 (`MODEL_LABELS`), one of its short names (`MODEL_ALIASES`) or a short form of the label: the size when it is a word of
 its own ("the 14B"), the size with the rest of the label, or the rest of the label with "model" or "one". "Main",
-"default" and "remote" need the word "model" ("the remote one" is ordinary speech), except as the answer to "Which one
-did you mean?", where "the main one" or "main" is enough. A short name given to two models asks which one was meant.
-In a message longer than one short line, a one-word short name only counts in the first sentence, so pasted text that
-ends "Switch to heretic." changes nothing. "From now on use X", "switch to X" or "go back to X" also moves the model picker
+"default" and "remote" need the word "model" or "one"; "the main one", "the default one" and "the remote one" count only as a plain order. It starts the message (or follows a short "Thanks." or "OK."), and what follows is nothing more; "please", "thanks", "now", "again", "instead", "for this" (question, one, chat), "for now" or "from now on"; "for this" and a colon with something after it ("for this: ..."), or another of those words and a colon followed by a job; one question sentence of any length ("use the remote one. What is DNS?"); or "to", "and" or a comma with a job: a writing verb ("write", "summarise", "explain", "translate"), "answer", "reply" or "respond" with this or me (or that or it at the end), "review" with this, my or the code, or "help", "fix", "check", "tell", "do", "read", "debug" or "continue" with this (or that or it at the end); "help me" counts at the end, before "with this", "with that" or "with it", or before one of these jobs ("help me fix this" does, "help me fix the TV" does not), and "tell me" not before "if", "when" or "whether". "use the remote one to pause the film", "use the main one to answer the phone", "use the remote one: the batteries are fine", "use the main one for dinner" and "The TV is too loud. Use the remote one" change nothing, and neither does an answer to a choice the assistant just offered (a question whose last sentence holds "which", asks "What ... should I" or "Where ... should I", or holds the same main, default or remote word). As
+the answer to "Which one did you mean?", "the main one" or "main" is enough, and a model's exact id or label counts
+even in quotes, brackets or bold. A short name given to two models asks which one was meant.
+In a message longer than one short line, a one-word name below the whole id only counts in the first sentence, so pasted
+text that ends "Switch to heretic." changes nothing. "From now on use X", "switch to X" or "go back to X" also moves the model picker
 to X, so it stays until another model is picked. When two models match, one on the chat's own connection is taken,
 otherwise the reply asks "Which one did you mean: A or B?". Anything else is answered normally, and hidden models
 (`HIDDEN_MODELS`) can't be named. The reply is labelled and saved as the model that wrote it.
@@ -120,8 +121,8 @@ streams, for example `3 turns 10 steps · 27 tok/s | 108K tok · Cache hit 99% |
   `usage.prompt_tokens_details.cached_tokens`, llama.cpp `timings.cache_n`, Anthropic
   `cache_read_input_tokens`); stock Ollama and Arty's brain do not, so it stays hidden there.
 - **ring**: how much of the context window those tokens fill. Shown only when the window is known,
-  which today means requests starfire sends straight to Ollama or ArtyEngine (`TASK_NUM_CTX` or the
-  chat's own context length).
+  which today means requests starfire sends straight to Ollama or ArtyEngine (the model's entry in
+  `TASK_NUM_CTX_BY_MODEL`, else `TASK_NUM_CTX`, or the chat's own context length).
 
 Anything the server did not report is left out rather than guessed. On a narrow screen the
 items drop off in this order: cache, steps, turns, speed, tokens; the ring stays. The figures are
@@ -143,10 +144,12 @@ follow-up questions you can click to send (all three can be switched off in Sett
 These small jobs go to the chat's own model unless `TASK_MODEL` is set, in which case they go
 straight to that Ollama model instead. That keeps them out of an assistant's history and tool
 loop (Arty's brain, for example): point it at the model the assistant already has loaded, with
-`TASK_NUM_CTX` matching its context size, so Ollama doesn't load a second copy. Qwen3 models
+`TASK_NUM_CTX` (or that model's entry in `TASK_NUM_CTX_BY_MODEL`) matching its context size, so
+Ollama doesn't load a second copy. Qwen3 models
 are asked not to think for these (Ollama's `think: false`). Every request starfire sends
-straight to Ollama (chats, these small jobs and the model warm-up) asks for `TASK_NUM_CTX` as
-its context size, unless the chat sets its own context length, and turns context shift off
+straight to Ollama (chats, these small jobs and the model warm-up) asks for the model's own size
+in `TASK_NUM_CTX_BY_MODEL`, else `TASK_NUM_CTX`, as its context size, unless the chat sets its own
+context length, and turns context shift off
 (`shift: false`), as Arty's brain does, so Ollama keeps the model it already has loaded.
 
 ## Saved chats

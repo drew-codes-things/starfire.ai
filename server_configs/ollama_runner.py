@@ -7,11 +7,13 @@ SHIFTS_CONTEXT = False
 def fixed_context(model: str) -> int:
     main = main_model()
     is_the_main = bool(main) and model == main
-    return config.task_num_ctx if is_the_main and config.task_num_ctx > 0 else 0
+    own = config.num_ctx_for(model)
+    return own if is_the_main and own > 0 else 0
 
 
 def runner_options(model: str, options: dict | None) -> dict:
-    window = {"num_ctx": config.task_num_ctx} if config.task_num_ctx else {}
+    own_window = config.num_ctx_for(model)
+    window = {"num_ctx": own_window} if own_window else {}
     chosen = {**window, **(options or {})}
     fixed = fixed_context(model)
     return {**chosen, "num_ctx": fixed} if fixed else chosen

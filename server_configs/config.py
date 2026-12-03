@@ -1,3 +1,4 @@
+import functools
 import json
 import logging
 import os
@@ -27,6 +28,43 @@ def _names_map(setting: str, raw: str) -> dict[str, str]:
             if isinstance(key, str) and isinstance(value, str) and value.strip()}
 
 
+LATEST_TAG = ":latest"
+
+
+def _untagged(name: str) -> str:
+    return name.removesuffix(LATEST_TAG)
+
+
+def _is_context_size(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+@functools.lru_cache(maxsize=8)
+def _parse_num_ctx_map(raw: str) -> dict[str, int]:
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError as error:
+        logger.warning("TASK_NUM_CTX_BY_MODEL is not JSON, so it is ignored: %s", error)
+        return {}
+    if not isinstance(parsed, dict):
+        logger.warning("TASK_NUM_CTX_BY_MODEL must be a JSON object of model to context size, so it is ignored")
+        return {}
+    sizes: dict[str, int] = {}
+    left_out = []
+    for name, size in parsed.items():
+        untagged = _untagged(name)
+        if not _is_context_size(size) or untagged in sizes:
+            left_out.append(name)
+            continue
+        sizes[untagged] = size
+    if left_out:
+        logger.warning("TASK_NUM_CTX_BY_MODEL leaves out %s: each entry needs a whole number above 0, and a model "
+                       "can be named once (a name with and without :latest is one model)", left_out)
+    return sizes
+
+
 _alias_warning = {"refused": None}
 
 
@@ -49,6 +87,7 @@ class AppConfig(BaseSettings):
     cookie_secure: bool = True
     task_model: str = ""
     task_num_ctx: int = 24576
+    task_num_ctx_by_model: str = ""
     helper_follow_models: str = ""
     model_labels: str = ""
     model_aliases: str = ""
@@ -117,6 +156,12 @@ class AppConfig(BaseSettings):
     def with_side_model(self, text: str) -> str:
         side = self.side_model_id()
         return text.replace(self.SIDE_MODEL_PLACEHOLDER, side) if side else text
+
+    def num_ctx_by_model(self) -> dict[str, int]:
+        return dict(_parse_num_ctx_map(self.task_num_ctx_by_model))
+
+    def num_ctx_for(self, model: str) -> int:
+        return self.num_ctx_by_model().get(_untagged(model), self.task_num_ctx)
 
     def labels(self) -> dict[str, str]:
         side, side_label = self.side_model_id(), self.side_model_label.strip()

@@ -191,6 +191,6 @@ LITERAL_FLOODS = {"quote and backslash": '"\\', "empty character literals": "''"
 def test_the_literal_aware_filter_takes_time_in_step_with_the_snippet_length(label):
     unit = LITERAL_FLOODS[label]
     code = unit * (code_check.MAX_CODE_CHARS // len(unit))
-    started = time.perf_counter()
+    started = time.process_time()
     code_check._reads_files_outside_system_headers(code)
-    assert time.perf_counter() - started < SECONDS_FOR_THE_LITERAL_SCAN
+    assert time.process_time() - started < SECONDS_FOR_THE_LITERAL_SCAN

@@ -33,7 +33,8 @@ def reply_context(messages: list[dict]) -> str:
 
 
 def refused_without_arty(said: str, context: str, refuses_when_unsure: bool = False) -> str | None:
-    if refuses_when_unsure or content_screen.unsafe_without_a_judge(said, context):
+    if (refuses_when_unsure or content_screen.unsafe_without_a_judge(said, context)
+            or content_screen.refused_or_unsafe_when_flattened(said, context)):
         return content_screen.CANT_CHECK_REPLY
     return None
 

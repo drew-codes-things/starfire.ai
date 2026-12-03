@@ -184,6 +184,25 @@ def test_a_chat_context_length_never_reaches_the_main_model(app, engine, monkeyp
     assert sum(m["content"] == "x" * 4000 for m in payload["messages"]) == len(history)
 
 
+def test_the_main_models_own_window_sets_its_history_budget_and_its_request(app, engine, monkeypatch):  # noqa: F811
+    sent = []
+
+    async def capture(client, url, headers, payload, max_bytes=None):
+        sent.append(payload)
+        yield ("delta", "ok")
+
+    monkeypatch.setattr(chat_stream, "_iter_ollama", capture)
+    monkeypatch.setattr(config, "task_num_ctx", 4096)
+    monkeypatch.setattr(config, "task_num_ctx_by_model", json.dumps({MAIN: 24576}))
+    endpoint = routes.endpoints.add(ENGINE, kind="ollama")
+    admin = login(app, "admin@example.com")
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 4000} for i in range(9)]
+    admin.post("/api/chat_stream", json={"endpoint_id": endpoint.id, "model": MAIN, "messages": history})
+    [payload] = sent
+    assert payload["options"]["num_ctx"] == 24576
+    assert sum(m["content"] == "x" * 4000 for m in payload["messages"]) == len(history)
+
+
 @pytest.mark.parametrize("error", [httpx.ConnectTimeout("connect timed out"), httpx.PoolTimeout("pool timed out")])
 def test_a_timeout_while_connecting_is_shown_as_a_timeout(engine, error):
     asked, answers = engine

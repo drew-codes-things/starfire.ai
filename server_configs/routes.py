@@ -1173,7 +1173,8 @@ async def _ruled_collected(endpoint, api_key, model, messages, checked: str | No
                                     system=remote_rules.system_with_rules(ruled, PRIVATE_INSTRUCTIONS_NOTE),
                                     enabled_server_ids=set(), **settings)
     text = await remote_rules.off_the_loop(remote_rules.without_rules_text, text,
-                                           remote_rules.rules_text(ruled, caller.everything()))
+                                           remote_rules.rules_text(ruled, caller.everything(),
+                                                                   remote_rules.earlier_replies(messages)))
     return remote_rules.checked_reply(text, messages)
 
 def _active_account_ids() -> list[str]:
@@ -2074,7 +2075,7 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         generator = stream_chat(endpoint.base_url, api_key, model, messages, system, options)
 
     if ruled:
-        hidden = remote_rules.rules_text(ruled, caller.everything())
+        hidden = remote_rules.rules_text(ruled, caller.everything(), remote_rules.earlier_replies(messages))
         generator = remote_rules.without_rules_text_in_stream(generator, hidden)
         generator = remote_rules.without_em_dashes_in_stream(generator)
     generator = content_screen.guarded_stream(generator, screen_checks.reply_context(_with_system(body.system, body.messages)),

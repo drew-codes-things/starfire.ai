@@ -854,7 +854,8 @@ async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey,
     else:
         events = content_screen.guarded_events(remote_rules.without_em_dashes_in_events(
             remote_rules.without_rules_text_in_events(translated_events(endpoint, api_key, under_arty_rules(sent, rules), model),
-                                                      remote_rules.rules_text(rules, caller_of(sent).everything()))),
+                                                      remote_rules.rules_text(rules, caller_of(sent).everything(),
+                                                                              remote_rules.earlier_replies(sent["messages"])))),
             screen_checks.reply_context(said), screen_checks.request_of(said))
     if body.get("stream"):
         give_back = functools.partial(auth_routes.app_keys.give_back_reply, key.id)

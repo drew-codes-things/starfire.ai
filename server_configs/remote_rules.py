@@ -30,6 +30,8 @@ REMOTE_MODEL_PREFIX = "remote/"
 SYSTEM_ROLES = frozenset({"system", "developer"})
 CALLER_ROLES = frozenset({"user", "tool"})
 ASSISTANT_ROLE = "assistant"
+EARLIER_REPLIES = 8
+CALL_ENDS = "tool_calls"
 RULED_ROLES = SYSTEM_ROLES | CALLER_ROLES | {ASSISTANT_ROLE}
 TEXT_PART = "text"
 MAX_ROLE_SHOWN = 40
@@ -980,9 +982,14 @@ class DashlessText:
         return False
 
 
-def rules_text(rules: ArtyRules, known: str = "") -> private_text.HiddenText:
+def rules_text(rules: ArtyRules, known: str = "", earlier: tuple[str, ...] = ()) -> private_text.HiddenText:
     return private_text.hidden_text(((RULES_TEXT_LABEL, rules.system),),
-                                    known=private_text.KnownText((known,) if known.strip() else ()))
+                                    known=private_text.KnownText((known,) if known.strip() else ()), earlier=earlier)
+
+
+def earlier_replies(messages: list[dict]) -> tuple[str, ...]:
+    said = [message["content"] for message in ruled_messages(messages) if message["role"] == ASSISTANT_ROLE]
+    return tuple(text for text in said[-EARLIER_REPLIES:] if text.strip())
 
 
 def without_rules_text(text: str, hidden: private_text.HiddenText) -> str:
@@ -1015,28 +1022,37 @@ class RulesTextGuard(private_text.StreamGuard):
 
 
 class TimedRulesGuard:
-    def __init__(self, hidden: private_text.HiddenText):
-        self.guard = RulesTextGuard(hidden)
+    def __init__(self, guard: RulesTextGuard | None):
+        self.guard = guard
         self.ran_out = False
+
+    @classmethod
+    async def started(cls, hidden: private_text.HiddenText) -> "TimedRulesGuard":
+        try:
+            return cls(await asyncio.wait_for(off_the_loop(RulesTextGuard, hidden), GUARD_CALL_SECONDS))
+        except asyncio.TimeoutError:
+            return cls(None)
 
     @property
     def cut(self) -> bool:
-        return self.ran_out or self.guard.cut
+        return self.ran_out or (self.guard is not None and self.guard.cut)
 
     async def within_time(self, function, *args):
+        if self.guard is None:
+            raise asyncio.TimeoutError
         return await asyncio.wait_for(off_the_loop(function, *args), GUARD_CALL_SECONDS)
 
     def run_out(self) -> str:
         logger.warning("the rules check on a ruled reply took over %g seconds, so the rest of it was held back",
                        GUARD_CALL_SECONDS)
         self.ran_out = True
-        return decline_after(self.guard.sent)
+        return decline_after(self.guard.sent if self.guard else "")
 
     async def read(self, piece: str) -> str:
         if self.ran_out:
             return ""
         try:
-            return await self.within_time(self.guard.read, piece)
+            return await self.within_time(lambda: self.guard.read(piece))
         except asyncio.TimeoutError:
             return self.run_out()
 
@@ -1044,7 +1060,7 @@ class TimedRulesGuard:
         if self.ran_out:
             return ""
         try:
-            return await self.within_time(self.guard.release, finished)
+            return await self.within_time(lambda: self.guard.release(finished))
         except asyncio.TimeoutError:
             return self.run_out()
 
@@ -1052,21 +1068,21 @@ class TimedRulesGuard:
         if self.cut:
             return ""
         try:
-            repeated = await self.within_time(self.guard.calls_repeat, calls)
+            repeated = await self.within_time(lambda: self.guard.calls_repeat(calls))
         except asyncio.TimeoutError:
             return self.run_out()
         return self.guard.cut_off() if repeated else ""
 
 
 async def without_rules_text_in_events(events, hidden: private_text.HiddenText):
-    guard = TimedRulesGuard(hidden)
+    guard = await TimedRulesGuard.started(hidden)
     try:
         async for kind, item in events:
             if kind == "delta":
                 if ready := await guard.read(item):
                     yield kind, ready
                 continue
-            if kind in TEXT_ENDS and (ready := await guard.release()):
+            if kind in TEXT_ENDS and (ready := await guard.release(finished=kind != CALL_ENDS)):
                 yield "delta", ready
             if kind == "tool_calls" and (declined := await guard.declined_calls(item)):
                 yield "delta", declined
@@ -1080,13 +1096,13 @@ async def without_rules_text_in_events(events, hidden: private_text.HiddenText):
 
 
 async def without_rules_text_in_stream(generator, hidden: private_text.HiddenText):
-    guard = TimedRulesGuard(hidden)
+    guard = await TimedRulesGuard.started(hidden)
     try:
         async for chunk in generator:
             for event in sse_events(chunk):
                 payload = sse_payload(event)
                 if payload is None or not isinstance(payload.get("delta"), str):
-                    if ends_the_text(event, payload) and (ready := await guard.release()):
+                    if ends_the_text(event, payload) and (ready := await guard.release(finished=not ends_with_calls(payload))):
                         yield sse_line({"delta": ready})
                     yield event
                     continue
@@ -1120,6 +1136,10 @@ def sse_line(payload: dict) -> bytes:
 def sse_events(chunk: bytes) -> list[bytes]:
     parts = [part for part in chunk.split(SSE_EVENT_END) if part.strip()]
     return [part + SSE_EVENT_END for part in parts] if len(parts) > 1 else [chunk]
+
+
+def ends_with_calls(payload: dict | None) -> bool:
+    return payload is not None and CALL_ENDS in payload
 
 
 def ends_the_text(chunk: bytes, payload: dict | None) -> bool:

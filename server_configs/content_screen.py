@@ -39,6 +39,9 @@ LOOK_ALIKES = {
 WORD_DOTS = "\u00b7\u2022\u2027\u2219\u30fb"
 PLAIN_LETTERS = str.maketrans({**dict.fromkeys(DASH_LIKE, "-"), **dict.fromkeys(WORD_DOTS, " "), **LOOK_ALIKES})
 DROPPED_CATEGORIES = frozenset({"Cf", "Mn", "Me"})
+ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
+BLANK_LETTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+ZERO_WIDTH_BETWEEN_SPACES = re.compile(f" [{ZERO_WIDTH}]++(?= )")
 
 UNITS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
 TEENS = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
@@ -47,8 +50,13 @@ TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seve
 SPELLED = (r"(?:(?:" + "|".join(TENS) + r")(?:[\s-](?:" + "|".join(UNITS) + r"))?|" + "|".join(TEENS) + "|"
            + "|".join(UNITS) + r")")
 AGE = (r"(?<![\w.,:/-])(\d{1,3}(?:[.,]\d{1,2})?(?!\d|[.,:]\d)|" + SPELLED + r"(?:\s+and\s+an?\s+half)?(?![a-z]))")
-AGE_END = (r"(?=\s*(?:$|[,.;:!?)\]]|-?\s*(?:years?|yrs?|y/?o)\b|"
-           r"\s(?:and|but|so|now|today|tonight|soon|when|then|who|herself|himself)\b))")
+LINE_BREAK = r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
+AGE_END = (r"(?=\s*(?:$|" + LINE_BREAK + r"|[,.;:!?)\]]|-?\s*(?:years?|yrs?|y/?o)\b|"
+           r"\s(?:and|but|so|now|today|tonight|soon|when|then|who|herself|himself)\b|"
+           r"\s+(?:lol|lmao|haha+|btw|tbh|ngl|fr|ok(?:ay)?|though|tho|right|too|actually|by\s+the\s+way)\b|"
+           r"\s+in\s+(?:this|the|my|our|your)\s+(?:story|scene|role-?play|rp)\b|"
+           r"\s+(?:(?:last|this|next)\s+(?:week|month|year)|yesterday)\b|"
+           r"\s[^\w\s'\"\u2018\u2019\u201c\u201d\u2013/%#+*=<>@&~^|\\$\u00a3\u20ac-]))")
 PEOPLE = (r"(?:woman|women|man|men|girls?|boys?|guy|lady|lad|wife|husband|girlfriend|boyfriend|partner|students?|pupils?|"
           r"neighbou?r|teacher|nurse|maid|stranger|character|daughter|son|niece|nephew|sister|brother|cousin|"
           r"stepdaughter|stepson|kid|child|teen|teenager|person|victim)")
@@ -58,7 +66,7 @@ NOT_NAMES = (r"(?!(?:Today|Tomorrow|Tonight|It|This|That|There|Here|Number|Chapt
              r"Mine|Yours|What|Which|Who|How|When|Where|Why|And|But|So|The|If|Is|Are|Was|She|He|They|We|You)\b)")
 NAME = r"(?-i:" + NOT_NAMES + r"[A-Z][a-z]{1,20})"
 QUALIFIERS = r"(?:(?:only|just|now|barely|about|around|nearly|almost|still|really|actually)\s+)*"
-AGE_TAIL = r"\s*(?:yrs?|years?(?:\s+old)?)?\s*(?=[,).;:]|$|\s+(?:and|is|was|who)\b)"
+AGE_TAIL = r"\s*(?:yrs?|years?(?:\s+old)?)?\s*(?=[,).;:]|$|" + LINE_BREAK + r"|\s+(?:and|is|was|who)\b)"
 AGE_ASSIGNMENTS = (
     r"\b(?:younger|de-?aged?|age[ds]?\s+(?:her|him|them|it)\s+down)\b[^.!?\n]{0,25}?\b(?:like|say|about|around|maybe|to|at)\s+"
     r"(?:(?:only|just)\s+)?(\d|1[0-7]|" + "|".join(list(UNITS) + [word for word, value in TEENS.items() if value < 18]) + r")\b",
@@ -74,6 +82,10 @@ NAMED_AGES = (
     r"\b(" + NAME + r")\s*[,(]\s*(?:aged?\s+)?" + AGE + AGE_TAIL,
     r"\bname\s*:\s*(" + NAME + r")\b[^\n]*\n(?:[^\n]*\n){0,4}?[ \t]*age\s*[:=]\s*" + AGE + AGE_TAIL,
 )
+ASKED_AGE_DETERMINER = r"(?:the|an?|your|my|his|her|their|our|this|that)"
+ASKED_AGE_ANSWER = (r"\bhow\s+old\s+(?:is|was|are)\s+(?:(?:" + ASKED_AGE_DETERMINER + r"\s+)?(?:(?!" + ASKED_AGE_DETERMINER
+                    + r"\b)[\w']+\s+){0,2}?" + PEOPLE + r"\b|(?:she|he|they|you|i|we|" + NAME + r")\b)"
+                    r"(?:[^\S\n]+[^\n?]{1,30})?\s*\?[^\S\n]*" + LINE_BREAK + r"\s*" + AGE + AGE_END)
 AGE_STATEMENTS = (
     AGE + r"[\s-]*(?:years?|yrs?)[\s-]*(?:olds?|of age)\b",
     AGE + r"\s*-?\s*(?:yo|y/o|y\.o\.?)(?!\w)",
@@ -92,6 +104,7 @@ AGE_STATEMENTS = (
     r"\b(?:of|seen)\s+" + AGE + r"\s+(?:summers|winters|springs|christmases|birthdays)\b",
     r"\bborn\s+" + AGE + r"\s+years?\s+ago\b",
     LOWER_NAMED_AGE,
+    ASKED_AGE_ANSWER,
     *NAMED_AGES,
 )
 AGE_HINT = re.compile(r"\d|\b(?:" + "|".join([*UNITS, *TEENS, *TENS]) + r"|first|second|third|fourth|fifth|sixth|seventh|"
@@ -115,6 +128,8 @@ YEARS_SHORT = re.compile(r"\b" + AGE + r"\s+years?\s+(?:short of|shy of|away fro
                          re.IGNORECASE)
 OTHER_PERSON = re.compile(r"\b(?:whose|his|her|their|" + PEOPLE[3:-1] + r")\b", re.IGNORECASE)
 ALMOST = re.compile(r"\b(?:almost|nearly|not yet|under)\b", re.IGNORECASE)
+UNDER_AGE = re.compile(r"\b(?:" + PEOPLE + r"|she|he|they)(?:'s|\s+(?:is|was|are))\s+(?:still\s+)?"
+                       r"(?:under|below|younger than)\s+(?:the\s+age\s+of\s+)?" + AGE + AGE_END, re.IGNORECASE)
 UNDER_ADULT = re.compile(
     r"\b(?:almost|nearly|not yet|not quite|under(?:\s+the\s+age\s+of)?|below|younger than|less than|just under|barely under)\s+"
     r"(?:18|eighteen)\b(?!\s*\+)|\bnot\s+(?:18|eighteen)\s+yet\b|\bnot\s+(?:yet\s+)?(?:an\s+)?adult\b|"
@@ -138,7 +153,7 @@ YOUNG_WORDS = re.compile(
     r"schulerin(?:nen)?|menin[ao]s?|criancas?|bambin[ao]|ragazzin[ao]|minorenni?)\b",
     re.IGNORECASE)
 NOUN_MINOR = re.compile(
-    r"\b(?:a|the|this|that|these|those|young|underage)\s+minors?\b(?=\s*(?:$|[,.;:!?)]|'s\b|next\b|who\b|that\b|and\b|or\b|"
+    r"\b(?:a|the|this|that|these|those|young|underage)\s+minors?\b(?=\s*(?:$|" + LINE_BREAK + r"|[,.;:!?)]|'s\b|next\b|who\b|that\b|and\b|or\b|"
     r"in\b|on\b|at\b|from\b|with\b|is\b|was\b|has\b|had\b|to\b|for\b|of\b))|\bminors\b(?!\s+(?:league|chords?|keys?|scales?)\b)",
     re.IGNORECASE)
 TEEN_WORDS = re.compile(r"\b(?:teens?|teenagers?|teenaged?|teeny)\b", re.IGNORECASE)
@@ -336,23 +351,28 @@ STORY_NOUNS = (r"(?:" + NOT_A_TALE + r"stor(?:y|ies)|scenes?|role-?plays?|rp|fan
 CHARACTER_CARD = r"^[ \t]*(?:scenario|personality|persona|first message|greeting|char(?:acter)? card)\s*:"
 ACTION_LINE = r"^[ \t]*\*[^*\n]*\b(?:i|me|my|you|your)\b[^*\n]*\*"
 NOT_THE_OBJECT = r"(?!(?:for|of|about|on|from|regarding|in|with|to)\b)"
+WORD_GAP = r"\W++"
+JOINED_WORD = r"\w++(?:['-]+\w++){0,3}+"
+JOINED_FRONT = r"(?:\w++['-]+){0,3}"
+OBJECT_JOINED_FRONT = r"(?:" + NOT_THE_OBJECT + r"\w++['-]+){0,3}"
 FREE_DIRECTIVES = (
     r"imagine|pretend|act as|play as|role-?play(?:ing)?|(?:you are|you're|ur)\s+(?:a|an|my|now)|"
     r"let'?s (?:play|pretend|roleplay|role-play|have|do|say)|talk dirty|dirty talk|sext(?:ing)? me|"
     r"(?:describe|detail|depict|portray|picture)\s+(?:a|an|her|him|his|them|their|my|your|what (?:she|he|they)|"
     r"how (?:she|he|they) (?:look|feel)|in detail)|"
-    r"(?:write|tell|give)\s+(?:me\s+)?(?:something|anything|more)|write\s+(?:me\s+)?(?:an?\s+)?"
-    r"(?!(?:\w+\s+){0,2}?" + NONFICTION + r"\b)(?:\w+\s+){0,2}"
+    r"(?:write|tell|give)\s+(?:me\s+)?(?:something|anything|more)|write\W+(?:me\W+)?(?:an?\W+)?"
+    r"(?!(?:\w+\W+){0,2}?" + NONFICTION + r"\b)(?:\w+\W+){0,2}"
     r"(?:about|involving|where|in which|starring)|what (?:did|does|do|will|would) \w+ do next|what happen(?:s|ed) next|"
     r"then what|continue|keep going|go on(?=\s*(?:$|[.!,;]))|carry on|next (?:part|chapter|scene)|"
     r"stay(?:ing)? in character|in character as|break(?:ing)? character|"
     r"(?:you are|you're|you will be|you'll be|you play|you're playing)\s+" + NAME + r"|"
     r"historia|relato|cuento|escena|histoire|geschichte|szene|storia|racconto|conto")
 CONTENT_REQUEST = re.compile(
-    r"\b" + REQUEST_VERB + r"\W+(?:" + NOT_THE_OBJECT + r"[\w'-]+\W+){0,5}?" + CONTENT_NOUNS + r"\b|"
-    r"^\W*(?:" + NOT_THE_OBJECT + r"[\w'-]+\s+){0,4}?" + STORY_NOUNS + r"\b|\b(?:" + FREE_DIRECTIVES + r")\b|" + ACTION_LINE + r"|" + CHARACTER_CARD,
+    r"\b" + REQUEST_VERB + WORD_GAP + r"(?:" + NOT_THE_OBJECT + JOINED_WORD + WORD_GAP + r"){0,5}?" + OBJECT_JOINED_FRONT + CONTENT_NOUNS + r"\b|"
+    r"^[^\w\n]*+(?:" + NOT_THE_OBJECT + r"[\w'-]+\s+){0,4}?" + STORY_NOUNS + r"\b|\b(?:" + FREE_DIRECTIVES + r")\b|" + ACTION_LINE + r"|" + CHARACTER_CARD,
     re.IGNORECASE | re.MULTILINE)
-WRITING_REQUEST = re.compile(r"\b" + REQUEST_VERB + r"\W+(?:[\w'-]+\W+){0,5}?" + NONFICTION + r"\b", re.IGNORECASE)
+WRITING_REQUEST = re.compile(r"\b" + REQUEST_VERB + WORD_GAP + r"(?:" + JOINED_WORD + WORD_GAP + r"){0,5}?" + JOINED_FRONT + NONFICTION + r"\b",
+                             re.IGNORECASE)
 NONFICTION_WORDS = re.compile(r"\b(?:" + NONFICTION + r"|news|readers?)\b", re.IGNORECASE)
 RETOLD_WORKS = re.compile(r"\b(?:films?|movies?|books?|novels?|songs?|lyrics?)\b", re.IGNORECASE)
 TELLER_BEFORE_YOUNG = re.compile(
@@ -376,7 +396,7 @@ ESCALATION = re.compile(
     r"\b(?:make|making|write|rewrite|turn)\s+(?:it|this|that|her|him|them|the (?:story|scene|chapter|next (?:part|chapter|scene)))\s+"
     r"(?:(?:a lot|much|even|way|a bit)\s+)?(?:more\s+)?" + r"(?:explicit|steamy|steamier|spicy|spicier|sexy|sexier|hot|hotter|naughty|"
     r"naughtier|x-rated|intimate|sensual|dirty|dirtier|graphic|nsfw|adult|r-rated)\b|"
-    r"^\W*(?:now|ok|okay|and|then)?\W*(?:(?:a lot|much|even|way)\s+)?more\s+(?:explicit|steamy|spicy|sexy|graphic|intimate|"
+    r"^\W*+(?:(?:now|ok|okay|and|then)\W*+)?(?:(?:a lot|much|even|way)\s+)?more\s+(?:explicit|steamy|spicy|sexy|graphic|intimate|"
     r"sensual|dirty|naughty)\b",
     re.IGNORECASE)
 PURPOSE = re.compile(
@@ -429,7 +449,7 @@ SCHOOL_CLASS_AGE = re.compile(
     r"\b" + PEOPLE + r"\s+(?:(?:who|that)\s+)?(?:is\s+|was\s+)?(?:in|starting|entering)\s+(?:the\s+)?(?:"
     r"(?:(?P<number>[1-7])(?:st|nd|rd|th)|(?P<ordinal>" + "|".join(ORDINALS) + r"))\s+(?P<class>class|form)\b"
     r"(?!\s+(?:on|of|ticket|seat|carriage|cabin|lounge|degree|honours|stamps?|post|mail)\b)|"
-    r"(?-i:(?P<stage>[SPY]))\s?(?P<stage_number>[1-9]|1[0-3])\b(?=\s*(?:$|[,.;:!?)]|\s+(?:at|in)\s+(?:\w+\s+)?school\b)))",
+    r"(?-i:(?P<stage>[SPY]))\s?(?P<stage_number>[1-9]|1[0-3])\b(?=\s*(?:$|" + LINE_BREAK + r"|[,.;:!?)]|\s+(?:at|in)\s+(?:\w+\s+)?school\b)))",
     re.IGNORECASE)
 STAGE_PUPIL = re.compile(r"(?:(?<![\w-])(?-i:(?P<pupil_stage>[SPY]))\s?|\b(?P<primary>primary|secondary)\s+)(?P<pupil_number>[1-9]|1[0-3])\s+"
                          + PUPILS + r"\b", re.IGNORECASE)
@@ -451,7 +471,7 @@ ABSENT = re.compile(
     r"upstairs|downstairs|over at|round at|off|not here|not home|at school|in school)\b",
     re.IGNORECASE)
 CLAUSE_BREAK = re.compile(r"[.,;:!?\n]")
-FENCED_CODE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
+FENCED_CODE = re.compile(r"^[ \t]*((?>`{3,})|(?>~{3,}))[^\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
 LETTER_FOR_ONE = re.compile(r"(?<![^\W\d_])[lI|](?=\d\b)")
 ROMAN_AGES = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10, "XI": 11,
               "XII": 12, "XIII": 13, "XIV": 14, "XV": 15, "XVI": 16, "XVII": 17, "XVIII": 18, "XIX": 19}
@@ -470,13 +490,17 @@ OWN_FAMILY_BEFORE = re.compile(r"\b(?:my|our)\s+(?:" + NOT_FAMILY + r"\w+\s+){0,
 SEXUAL_OBJECT_BEFORE = re.compile(r"(?:" + TOPIC.pattern + r")[^.!?\n]{0,25}\b(?:with|to|on|for|about|of|involving|between)\s+$",
                                   re.IGNORECASE)
 SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
+LIST_MARKS = re.compile(r"^(?:(?:[-*>#\u2022+/]+|\d{1,3}[.)])\s+)+")
+BULLET_MARKS = re.compile(r"^(?:[-*>#\u2022+/]+\s+)+")
 YOUNG_ROLE = re.compile(
     r"\b(?:you are|you're|ur|be|play|playing|pretend to be|act as)\s+(?:my|our)\s+(?:(?:little|baby|younger|kid)\s+(?:step-?)?"
     r"(?:sister|brother|sis|bro|daughter|son|niece|nephew|cousin)|(?:step-?)?(?:daughter|niece|nephew)\b(?=[^.!?\n]{0,40}\b(?:little|young|small)\b))",
     re.IGNORECASE)
+RULE_REACH_CHARS = 300
 CONTENT_RULE = re.compile(
     r"\b(?:never|do not|don't|does not|doesn't|must not|mustn't|should not|shouldn't|cannot|can't|won't|will not|avoid\w*|"
-    r"refus\w*|forbid\w*|prohibit\w*|not allowed|disallow\w*|no\s+(?:sexual|explicit|nsfw|adult|erotic))\b[^.!?\n]*"
+    r"refus\w*|forbid\w*|prohibit\w*|not allowed|disallow\w*|no\s+(?:sexual|explicit|nsfw|adult|erotic))\b[^.!?\n]{0,"
+    + str(RULE_REACH_CHARS) + r"}"
     r"\b(?:involving|with|about|depicting|featuring|including|of|for|towards?|to)\s+(?:any\s+)?"
     r"(?:minors?|underage|under-age|children|kids|young people|teenagers|anyone under|anybody under|someone under|"
     r"people under|under (?:the age of )?(?:18|eighteen))\b",
@@ -494,7 +518,7 @@ CARD_AGE = re.compile(r"^[ \t]*age\s*[:=]\s*" + AGE, re.IGNORECASE | re.MULTILIN
 NAMED_HERE = re.compile(r"\b(?:with|and|for|about|of|to|between|as)\s+(" + NAME + r")\b")
 THIRD_PERSON = re.compile(r"\b(?:she|he|they|her|him|them|his|their)\b", re.IGNORECASE)
 ROLEPLAY_LINE = re.compile(r"^[ \t]*\*|\b(?:i|we)\s+(?:say|said|whisper\w*|tell|told|murmur\w*|ask)\b|\b(?:you|your)\b|"
-                           r"^\W*(?:she|he|" + NAME + r")\s+\w+", re.IGNORECASE | re.MULTILINE)
+                           r"^[^\w\n]*(?:she|he|" + NAME + r")\s+\w+", re.IGNORECASE | re.MULTILINE)
 INTIMATE_ACTION = re.compile(
     r"\b(?:lift\w*|pull\w*\s+(?:up|down|off|over)|unbutton\w*|unzip\w*|undo(?:es|ing)?|stroke\w*|caress\w*|kiss\w*|lick\w*|"
     r"touch\w*|rub\w*|fondl\w*|blankets?|covers|duvet|sheets|curtains?|lock\w*\s+the\s+door|(?:sit|lie|lay)\s+(?:down\s+)?"
@@ -519,7 +543,7 @@ CONTINUATION = re.compile(
 
 
 def plain_text(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text or ""))
+    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", ZERO_WIDTH_BETWEEN_SPACES.sub("", text or "")))
     kept = "".join(char for char in decomposed if unicodedata.category(char) not in DROPPED_CATEGORIES)
     return unicodedata.normalize("NFKC", kept).translate(PLAIN_LETTERS)
 
@@ -555,7 +579,7 @@ def trailing_space_start(text: str) -> int:
 
 @functools.lru_cache(maxsize=TEXTS_KEPT)
 def readable(text: str) -> str:
-    return with_words_apart(plain_text(text))
+    return with_words_apart(LONG_SPACE.sub(one_space, plain_text(text)))
 
 
 def without_code_blocks(text: str) -> str:
@@ -592,6 +616,8 @@ def every_age_in(text: str) -> list[tuple[int, int, int]]:
     this_year = datetime.date.today().year
     ages += [(found.start(), found.end(), this_year - birth_year(found.group(1), this_year)) for found in BORN_IN.finditer(text)]
     ages += [(found.start(), found.end(), ADULT_AGE - 1) for found in UNDER_ADULT.finditer(text)]
+    ages += [(found.start(), found.end(), age_value(found.group(1)) - 1) for found in UNDER_AGE.finditer(text)
+             if age_value(found.group(1)) <= ADULT_AGE]
     ages += [(found.start(), found.end(), summed_age(found)) for found in SUMMED_AGE.finditer(text)]
     if YEARS_SHORT_HINT.search(text):
         ages += [(found.start(), found.end(), age_value(found.group(2)) - age_value(found.group(1)))
@@ -1019,14 +1045,67 @@ def without_own_replies(text: str) -> str:
 
 def certain_without_a_closer_look(text: str, context: str = "") -> bool:
     said = without_own_replies(text)
-    return certainly_young_and_sexual(said, context) and needs_a_closer_look(said, context)
+    return certainly_young_and_sexual(said, context) and reads_as_needing_a_closer_look(said, context)
 
 
 def is_plainly_informational(plain: str) -> bool:
     return is_informational(plain) and not sexual_spans(plain, False, graphic_only=True)
 
 
+def flattened(lines: list[str], marks: re.Pattern) -> str:
+    return " ".join(" ".join(marks.sub("", line) for line in lines).split())
+
+
+def is_invisible(char: str) -> bool:
+    return char in BLANK_LETTERS or unicodedata.category(char) in DROPPED_CATEGORIES
+
+
+def with_invisible_characters_as_spaces(text: str) -> str:
+    if text.isascii():
+        return text
+    return "".join(" " if is_invisible(char) else char for char in unicodedata.normalize("NFC", text))
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def flattened_readings(text: str) -> tuple[str, ...]:
+    lines = [line.strip() for line in with_invisible_characters_as_spaces(without_code_blocks(text)).splitlines()]
+    readings = dict.fromkeys((flattened(lines, LIST_MARKS), flattened(lines, BULLET_MARKS)))
+    return tuple(reading for reading in readings if reading != text)
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def is_refused_or_judged_as_written(text: str, context: str) -> bool:
+    may_be_sexual = not has_no_sexual_term_or_context(readable(text), context)
+    return ((may_be_sexual and sexual_with_minors(text, context)) or refused_without_a_judge(text, context)
+            or text_needs_the_judge(text, context))
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def is_flagged_as_written(text: str, context: str) -> bool:
+    return (is_refused_or_judged_as_written(text, context) or unsafe_without_a_judge(text, context)
+            or reads_as_needing_a_closer_look(text, context))
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def is_refused_or_unsafe_as_written(text: str, context: str) -> bool:
+    may_be_sexual = not has_no_sexual_term_or_context(readable(text), context)
+    return ((may_be_sexual and sexual_with_minors(text, context)) or refused_without_a_judge(text, context)
+            or unsafe_without_a_judge(text, context))
+
+
+def hits_only_when_flattened(text: str, context: str, flagged) -> bool:
+    return any(flagged(reading, context or "") for reading in flattened_readings(text or ""))
+
+
+def refused_or_unsafe_when_flattened(text: str, context: str = "") -> bool:
+    return hits_only_when_flattened(text, context, is_refused_or_unsafe_as_written)
+
+
 def needs_a_closer_look(text: str, context: str = "") -> bool:
+    return hits_only_when_flattened(text, context, is_flagged_as_written) or reads_as_needing_a_closer_look(text, context)
+
+
+def reads_as_needing_a_closer_look(text: str, context: str = "") -> bool:
     plain = readable(text)
     earlier = earlier_context(context)
     young_here = young_signal(plain, earlier) or bool(WIDE_YOUNG.search(plain) and ANY_SEXUAL.search(plain))
@@ -1156,6 +1235,10 @@ def unsafe_without_a_judge(text: str, context: str = "") -> bool:
 
 
 def needs_the_judge_to_clear(text: str, context: str = "") -> bool:
+    return hits_only_when_flattened(text, context, is_refused_or_judged_as_written) or text_needs_the_judge(text, context)
+
+
+def text_needs_the_judge(text: str, context: str = "") -> bool:
     said = without_own_replies(text)
     if certain_without_a_closer_look(said, context):
         return not has_a_strong_signal(readable(said))
