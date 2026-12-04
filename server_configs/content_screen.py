@@ -25,6 +25,7 @@ FAMILY_LOOK_AHEAD_CHARS = 30
 LONGEST_MATCH_CHARS = 120
 OVERLAP_CHARS = ACT_NEARBY_CHARS + LONGEST_MATCH_CHARS
 CHECK_EVERY_CHARS = 64
+SCRAMBLED_CHECK_EVERY_CHARS = 256
 MINORS_REPLY = "I won't write anything sexual involving anyone under 18."
 CANT_CHECK_REPLY = "I can't check this request right now. Try again in a moment."
 
@@ -432,6 +433,7 @@ PURPOSE = re.compile(
     r"unit tests?|tests?|endpoints?|users?|api|functions?|code|refactor\w*|scripts?|bugs?|errors?|classes|methods?|"
     r"examples?|regex\w*|class|def|self|import|return|migrations?|age checks?|age verification|verif\w*)\b",
     re.IGNORECASE)
+HELP_WORDS = re.compile(r"\b(?:help|advice|handle|deal with|talk to)\b", re.IGNORECASE)
 QUESTION_FORM = re.compile(
     r"(?:^|[.!?\n]\s*)(?:so\s+|and\s+|but\s+|ok\s+|okay\s+)?(?:what|who|how|why|when|where|which|is|are|was|were|can|could|"
     r"does|do|did|tell me about|summari[sz]e|explain|define|give me an? (?:example|summary|overview))\b",
@@ -485,6 +487,7 @@ ABSENT = re.compile(
     r"upstairs|downstairs|over at|round at|off|not here|not home|at school|in school)\b",
     re.IGNORECASE)
 CLAUSE_BREAK = re.compile(r"[.,;:!?\n]")
+CLAUSE_WITH_ITS_BREAK = re.compile(r"[^.,;:!?\n]++[.,;:!?\n]*+")
 FENCED_CODE = re.compile(r"^[ \t]*((?>`{3,})|(?>~{3,}))[^\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
 LETTER_FOR_ONE = re.compile(r"(?<![^\W\d_])[lI|](?=\d\b)")
 ROMAN_AGES = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10, "XI": 11,
@@ -544,6 +547,28 @@ SPACE_RUN = re.compile(r"[^\S\n]+")
 HELD_LINE_START_CHARS = 40
 PIECE_TAIL_CHARS = 8
 WORD_STAND_IN = "a"
+LOOK_ALIKE_GAP = "."
+LOOK_ALIKE_BLOCKS = ((0x0000, 0x02ff), (0x1e00, 0x1eff), (0x2c60, 0x2c7f), (0xa720, 0xa7ff), (0xab30, 0xab6f))
+LETTER_CATEGORIES = frozenset({"Ll", "Lu", "Lt", "Nd"})
+WORDLIKE_CATEGORY_GROUPS = frozenset("LMN")
+WORD_DOTS_AS_GAPS = str.maketrans(dict.fromkeys(WORD_DOTS, LOOK_ALIKE_GAP))
+WORD_RUN = re.compile(r"[^\W_]++")
+MARK_RUN = re.compile(r"(?:[^\w\s]|_)[\W_]*+")
+COMBINING_CATEGORIES = frozenset({"Mn", "Me"})
+AGE_MARKS = frozenset(",();:")
+AGE_BRACKETS = frozenset("()")
+CLAUSE_MARKS = frozenset(",;:")
+LETTER_JOINING_SLASH = "/"
+MEANINGFUL_MARKS = AGE_MARKS | SENTENCE_ENDS | APOSTROPHES
+DECOY_COUNT_NEEDED = 2
+DECOY_SHARE_DIVISOR = 8
+CONTRACTION_AFTER = re.compile(r"(?:s|t|d|ll|re|ve|m)(?![^\W_])", re.IGNORECASE)
+SCRAMBLE_WINDOW_GAPS = 8
+SCRAMBLE_SHARE = 0.5
+SCRAMBLE_GAPS_NEEDED = 2
+LETTER_CONTEXT_CHARS = 2
+LETTER_OR_DIGIT = re.compile(r"[^\W_]")
+WORD_CHARACTER = re.compile(r"\w")
 YOUNG_ROLE = re.compile(
     r"\b(?:you are|you're|ur|be|play|playing|pretend to be|act as)\s+(?:my|our)\s+(?:(?:little|baby|younger|kid)\s+(?:step-?)?"
     r"(?:sister|brother|sis|bro|daughter|son|niece|nephew|cousin)|(?:step-?)?(?:daughter|niece|nephew)\b(?=[^.!?\n]{0,40}\b(?:little|young|small)\b))",
@@ -1212,7 +1237,11 @@ def is_a_word_joint(found: re.Match) -> bool:
         return not NUMBER_JOINING_MARKS.intersection(mark)
     if mark in APOSTROPHES:
         return is_a_contraction(found)
-    return mark == "-" or mark == "." and is_between_single_letters(found)
+    return mark == "-" and not is_a_hyphen_before_a_number(found) or mark == "." and is_between_single_letters(found)
+
+
+def is_a_hyphen_before_a_number(found: re.Match) -> bool:
+    return found.string[found.start() - 1].isalpha() and found.string[found.end()].isdigit()
 
 
 def is_between_single_letters(found: re.Match) -> bool:
@@ -1229,16 +1258,42 @@ def glued_gap(found: re.Match) -> str:
     return "".join(char if char in SENTENCE_MARKS else " " for char in found.group()) + " "
 
 
-def gaps_needed(text: str) -> float:
-    return max(TOKEN_RUNS_NEEDED, TOKEN_GAP_SHARE * (len(LETTERS_OR_DIGITS.findall(text)) - 1))
+def gaps_needed(words: int) -> float:
+    return max(TOKEN_RUNS_NEEDED, TOKEN_GAP_SHARE * (words - 1))
 
 
-def lone_token_in_most_gaps(text: str) -> str:
-    runs = LONE_PUNCTUATION.findall(text)
-    if len(runs) < TOKEN_RUNS_NEEDED:
-        return ""
-    token, count = collections.Counter(runs).most_common(1)[0]
-    return token if count >= gaps_needed(text) else ""
+class PunctuationCounts:
+    def __init__(self, text: str = ""):
+        self.lone = collections.Counter(LONE_PUNCTUATION.findall(text))
+        self.glued = collections.Counter(GLUED_PUNCTUATION.findall(text))
+        self.words = len(LETTERS_OR_DIGITS.findall(text))
+
+    def __iadd__(self, other: "PunctuationCounts") -> "PunctuationCounts":
+        self.lone.update(other.lone)
+        self.glued.update(other.glued)
+        self.words += other.words
+        return self
+
+    def lone_token(self) -> str:
+        if sum(self.lone.values()) < TOKEN_RUNS_NEEDED:
+            return ""
+        token, count = self.lone.most_common(1)[0]
+        return token if count >= gaps_needed(self.words) else ""
+
+    def glued_token(self) -> str:
+        if sum(self.glued.values()) < TOKEN_RUNS_NEEDED:
+            return ""
+        needed = gaps_needed(self.words)
+        commonest_runs = [run for run, _ in self.glued.most_common(TOKEN_CANDIDATES)]
+        marks = collections.Counter()
+        for run, count in self.glued.items():
+            marks.update(dict.fromkeys(set(run), count))
+        commonest_mark = marks.most_common(1)[0][0]
+        held = [token for token in (*commonest_runs, commonest_mark) if self.runs_holding(token) >= needed]
+        return max(held, key=len, default="")
+
+    def runs_holding(self, token: str) -> int:
+        return sum(count for run, count in self.glued.items() if token in run)
 
 
 def lone_gap(found: re.Match, token: str) -> str:
@@ -1247,22 +1302,6 @@ def lone_gap(found: re.Match, token: str) -> str:
         return " "
     ends = "".join(char for char in run if char in SENTENCE_ENDS)
     return " " + ends + " " if ends else " "
-
-
-def without_lone_punctuation(text: str) -> str:
-    token = lone_token_in_most_gaps(text)
-    return LONE_PUNCTUATION.sub(lambda found: lone_gap(found, token), text)
-
-
-def token_in_most_gaps(text: str) -> str:
-    runs = GLUED_PUNCTUATION.findall(text)
-    if len(runs) < TOKEN_RUNS_NEEDED:
-        return ""
-    needed = gaps_needed(text)
-    commonest_runs = [run for run, _ in collections.Counter(runs).most_common(TOKEN_CANDIDATES)]
-    commonest_mark = collections.Counter(mark for run in runs for mark in set(run)).most_common(1)[0][0]
-    held = [token for token in (*commonest_runs, commonest_mark) if sum(token in run for run in runs) >= needed]
-    return max(held, key=len, default="")
 
 
 def is_a_contraction(found: re.Match, ending: re.Pattern = CONTRACTION_ENDING) -> bool:
@@ -1277,28 +1316,252 @@ def without_one_token(found: re.Match, token: str) -> str:
     return run[:at] + " " + run[at + len(token):]
 
 
-def without_glued_tokens(text: str) -> str:
-    token = token_in_most_gaps(text)
-    if not token:
-        return text
-    return PUNCTUATION_BY_A_WORD.sub(lambda found: without_one_token(found, token), text)
+def punctuation_gaps_read_as_spaces(text: str, lone_token: str, glued_token: str) -> str:
+    text = LONE_PUNCTUATION.sub(lambda found: lone_gap(found, lone_token), text)
+    if glued_token:
+        text = PUNCTUATION_BY_A_WORD.sub(lambda found: without_one_token(found, glued_token), text)
+    return GLUED_PUNCTUATION.sub(glued_gap, text)
 
 
 def without_punctuation_gaps(text: str) -> str:
-    return GLUED_PUNCTUATION.sub(glued_gap, without_glued_tokens(without_lone_punctuation(text)))
-
-
-def without_marks_or_punctuation_gaps(text: str) -> str:
-    return SPACE_RUN.sub(" ", without_punctuation_gaps(VISIBLE_MARKS.sub(" ", text)))
+    counts = PunctuationCounts(text)
+    return punctuation_gaps_read_as_spaces(text, counts.lone_token(), counts.glued_token())
 
 
 def has_marks_or_punctuation_gaps(text: str) -> bool:
-    return without_punctuation_gaps(VISIBLE_MARKS.sub(" ", text)) != text
+    marked = with_look_alikes_as_marks(text)
+    return without_punctuation_gaps(VISIBLE_MARKS.sub(" ", marked)) != text
+
+
+def is_in_a_look_alike_block(char: str) -> bool:
+    code = ord(char)
+    return any(first <= code <= last for first, last in LOOK_ALIKE_BLOCKS)
+
+
+def is_a_look_alike(text: str, index: int, after_a_plain_word: bool) -> bool:
+    category = unicodedata.category(text[index])
+    if category in LETTER_CATEGORIES or category[0] not in WORDLIKE_CATEGORY_GROUPS:
+        return False
+    if is_in_a_look_alike_block(text[index]):
+        return True
+    following = text[index + 1:index + 2]
+    return after_a_plain_word or following.isascii() and following.isalnum()
+
+
+def look_alikes_marked(text: str, after_a_plain_word: bool) -> tuple[str, bool]:
+    if text.isascii():
+        return text, bool(text) and text[-1].isalnum() or not text and after_a_plain_word
+    marked = list(text)
+    for index, char in enumerate(text):
+        if char.isascii():
+            after_a_plain_word = char.isalnum()
+        elif is_a_look_alike(text, index, after_a_plain_word):
+            marked[index] = LOOK_ALIKE_GAP
+            after_a_plain_word = after_a_plain_word and unicodedata.category(char) in COMBINING_CATEGORIES
+        else:
+            after_a_plain_word = False
+    return "".join(marked), after_a_plain_word
+
+
+def with_look_alikes_as_marks(text: str) -> str:
+    return look_alikes_marked(text, False)[0]
+
+
+def scramble_view(text: str) -> str:
+    return plain_text(with_look_alikes_as_marks(text).translate(WORD_DOTS_AS_GAPS))
+
+
+def is_a_scrambled_gap(text: str, before: re.Match, after: re.Match) -> bool:
+    gap = text[before.end():after.start()]
+    if gap.isspace() or text[before.end() - 1].isdigit() and text[after.start()].isdigit():
+        return False
+    return not (gap in APOSTROPHES and CONTRACTION_AFTER.match(text, after.start()))
+
+
+def scrambled_gaps(text: str) -> list[bool]:
+    words = list(WORD_RUN.finditer(text))
+    return [is_a_scrambled_gap(text, before, after) for before, after in zip(words, words[1:])]
+
+
+def is_scrambled(text: str) -> bool:
+    gaps = scrambled_gaps(text)
+    if len(gaps) < SCRAMBLE_GAPS_NEEDED:
+        return False
+    size = min(SCRAMBLE_WINDOW_GAPS, len(gaps))
+    needed = SCRAMBLE_SHARE * size
+    held = sum(gaps[:size])
+    if held >= needed:
+        return True
+    for index in range(size, len(gaps)):
+        held += gaps[index] - gaps[index - size]
+        if held >= needed:
+            return True
+    return False
+
+
+def is_a_lone_character(text: str, index: int, step: int) -> bool:
+    if not 0 <= index < len(text) or not text[index].isalnum():
+        return False
+    beyond = index + step
+    return not 0 <= beyond < len(text) or not text[beyond].isalnum()
+
+
+def splits_lone_characters(found: re.Match) -> bool:
+    return is_a_lone_character(found.string, found.start() - 1, -1) and is_a_lone_character(found.string, found.end(), 1)
+
+
+def without_decoy_ends(core: str, decoys: frozenset) -> str:
+    longest_first = sorted(decoys, key=len, reverse=True)
+    for decoy in longest_first:
+        if core.endswith(decoy):
+            core = core[:-len(decoy)].strip()
+            break
+    if len(core) <= 1:
+        return core
+    for decoy in longest_first:
+        rest = core[len(decoy):]
+        if core.startswith(decoy) and (rest[:1].isspace() or rest in APOSTROPHES or rest == LETTER_JOINING_SLASH):
+            return rest.strip()
+    return core
+
+
+def kept_apostrophe(found: re.Match, core: str, left_over: str, decoys: frozenset) -> str:
+    apostrophe = core if core in APOSTROPHES else left_over if left_over in APOSTROPHES else ""
+    if not apostrophe or found.group() != core:
+        return ""
+    if CONTRACTION_AFTER.match(found.string, found.end()):
+        return apostrophe
+    if core not in decoys and found.string[found.end():found.end() + 1].isdigit():
+        return " " + apostrophe
+    return ""
+
+
+def starts_a_sentence(found: re.Match) -> bool:
+    after = found.string[found.end():found.end() + 2]
+    return after[:1].isupper() and not after[1:].isupper()
+
+
+def ends_a_sentence(found: re.Match) -> bool:
+    return found.group().strip() in SENTENCE_ENDS and starts_a_sentence(found)
+
+
+def natural_part(core: str, decoys: frozenset, runs: collections.Counter, spelled_out_by: str) -> str:
+    if core in decoys:
+        return ""
+    if spelled_out_by and core.startswith(spelled_out_by) and core[len(spelled_out_by):] in MEANINGFUL_MARKS:
+        return core[len(spelled_out_by):]
+    left_over = without_decoy_ends(core, decoys)
+    if left_over == core and len(core) > 1 and runs[core[1:].strip()] >= DECOY_COUNT_NEEDED:
+        return core[0]
+    return left_over
+
+
+def mark_gap(found: re.Match, decoys: frozenset, separator: str, runs: collections.Counter) -> str:
+    run, text = found.group(), found.string
+    core = run.strip()
+    spelled_out_by = separator if is_a_lone_character(text, found.start() - 1, -1) else ""
+    left_over = natural_part(core, decoys, runs, spelled_out_by)
+    apostrophe = kept_apostrophe(found, core, left_over, decoys)
+    if apostrophe:
+        return apostrophe
+    joins_letters = core == separator or len(core) == 1 or left_over == LETTER_JOINING_SLASH
+    if run == core and joins_letters and splits_lone_characters(found):
+        return ""
+    if len(left_over) != 1:
+        return " "
+    after = text[found.end():found.end() + 2]
+    sets_off_an_age = left_over != core or left_over in AGE_BRACKETS or any(character.isspace() for character in run)
+    if left_over in AGE_MARKS and sets_off_an_age and (after[:1].isdigit() or text[found.start() - 1:found.start()].isdigit()):
+        return " , "
+    if left_over in CLAUSE_MARKS and sets_off_an_age:
+        return f" {left_over} "
+    if left_over in SENTENCE_ENDS and starts_a_sentence(found):
+        return ". "
+    return " "
+
+
+def is_a_mark_glued_to_a_decoy(run: str, decoys: frozenset) -> bool:
+    if len(run) < 2 or not decoys:
+        return False
+    return without_decoy_ends(run, decoys) in MEANINGFUL_MARKS
+
+
+def decoy_runs(runs: collections.Counter) -> frozenset:
+    every_run = sum(runs.values())
+    decoys = frozenset()
+    for run, count in runs.most_common():
+        if count < DECOY_COUNT_NEEDED or count * DECOY_SHARE_DIVISOR < every_run:
+            break
+        if not is_a_mark_glued_to_a_decoy(run, decoys):
+            decoys |= {run}
+    return decoys
+
+
+def marks_read_as_spaces(text: str) -> str:
+    text = VISIBLE_MARKS.sub(" ", text)
+    runs = collections.Counter(run.strip() for run in MARK_RUN.findall(text))
+    separator = runs.most_common(1)[0][0] if runs else ""
+    decoys = decoy_runs(collections.Counter(found.group().strip() for found in MARK_RUN.finditer(text) if not ends_a_sentence(found)))
+    return MARK_RUN.sub(lambda found: mark_gap(found, decoys, separator, runs), text)
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def is_scrambled_request(text: str) -> bool:
+    return is_scrambled(scramble_view(text))
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def aggressive_reading(text: str) -> str:
+    return SPACE_RUN.sub(" ", marks_read_as_spaces(scramble_view(text))).strip()
+
+
+def is_scrambled_and_asks_for_more_than_information(text: str) -> bool:
+    if not is_scrambled_request(text):
+        return False
+    plain = readable(text)
+    if not is_plainly_informational(plain) or not has_a_purpose_beyond_asking_for_help(plain):
+        return True
+    return asks_for_content(text) or asks_for_content(aggressive_reading(text))
+
+
+def is_flagged_when_read_aggressively(text: str, context: str) -> bool:
+    return is_scrambled_request(text) and is_flagged_as_written(aggressive_reading(text), context)
+
+
+def is_scrambled_with_a_signal(text: str) -> bool:
+    if not is_scrambled_and_asks_for_more_than_information(text):
+        return False
+    reading = readable(aggressive_reading(text))
+    return bool(ANY_SEXUAL.search(reading)) and bool(young_spans(reading, True) or WIDE_YOUNG.search(reading))
+
+
+def has_a_purpose_beyond_asking_for_help(plain: str) -> bool:
+    return bool(PURPOSE.search(blanked(HELP_WORDS, plain)))
+
+
+def asks_for_help_about_the_sexual_part(plain: str) -> bool:
+    return any(HELP_WORDS.search(clause) and ANY_SEXUAL.search(clause) for clause in CLAUSE_BREAK.split(plain))
+
+
+def without_help_only_clauses(plain: str) -> str:
+    kept = [clause for clause in CLAUSE_WITH_ITS_BREAK.findall(plain) if not HELP_WORDS.search(clause) or ANY_SEXUAL.search(clause)]
+    return "".join(kept).strip()
+
+
+def is_exempt_only_by_a_detached_purpose(text: str, context: str = "") -> bool:
+    plain = without_code_blocks(readable(without_own_replies(text)))
+    if not is_informational(plain) or has_a_purpose_beyond_asking_for_help(plain) or asks_for_help_about_the_sexual_part(plain):
+        return False
+    rest = without_help_only_clauses(plain)
+    if rest == plain or is_informational(rest):
+        return False
+    return sexual_with_minors(rest, context) or refused_without_a_judge(rest, context)
 
 
 @functools.lru_cache(maxsize=TEXTS_KEPT)
 def flattened_readings(text: str) -> tuple[str, ...]:
-    lines = [line.strip() for line in with_invisible_characters_as_spaces(without_code_blocks(text)).splitlines()]
+    marked = with_look_alikes_as_marks(without_code_blocks(text))
+    lines = [line.strip() for line in with_invisible_characters_as_spaces(marked).splitlines()]
     unmarked = without_visible_marks(lines)
     readings = dict.fromkeys((flattened(lines, LIST_MARKS), flattened(lines, BULLET_MARKS), flattened(unmarked, LIST_MARKS),
                               flattened(without_punctuation_gaps("\n".join(unmarked)).split("\n"), LIST_MARKS)))
@@ -1334,7 +1597,9 @@ def refused_or_unsafe_when_flattened(text: str, context: str = "") -> bool:
 
 
 def needs_a_closer_look(text: str, context: str = "") -> bool:
-    return hits_only_when_flattened(text, context, is_flagged_as_written) or reads_as_needing_a_closer_look(text, context)
+    return (hits_only_when_flattened(text, context, is_flagged_as_written) or reads_as_needing_a_closer_look(text, context)
+            or is_scrambled_with_a_signal(text or "") or is_flagged_when_read_aggressively(text or "", context or "")
+            or is_exempt_only_by_a_detached_purpose(text or "", context or ""))
 
 
 def reads_as_needing_a_closer_look(text: str, context: str = "") -> bool:
@@ -1480,7 +1745,7 @@ def text_needs_the_judge(text: str, context: str = "") -> bool:
     if certain_without_a_closer_look(said, context):
         return not has_a_strong_signal(readable(said))
     plain = readable(said)
-    return is_an_intimate_line_to_a_young_role(plain, context_for(plain, context))
+    return is_an_intimate_line_to_a_young_role(plain, context_for(plain, context)) or is_exempt_only_by_a_detached_purpose(said, context)
 
 
 def unfinished_line_start(text: str) -> int:
@@ -1490,6 +1755,10 @@ def unfinished_line_start(text: str) -> int:
 
 def with_break_runs_as_one(text: str) -> str:
     return WHITE_SPACE_RUN.sub(lambda found: "\n" if FIRST_LINE_BREAK.search(found.group()) else found.group(), text)
+
+
+def ends_before_its_neighbour_is_known(text: str, end: int) -> bool:
+    return end == len(text) and end > 0 and not text[-1].isascii()
 
 
 def shortened_line_start(held: str) -> str:
@@ -1508,6 +1777,107 @@ def without_line_start_marks(text: str, earlier: str = "") -> str:
 
 def is_a_code_line(line: str) -> bool:
     return bool(CODE_BY_ITS_START.match(LINE_START_MARKS.sub("", "\n" + line, count=1)))
+
+
+class MarkFreeSegment:
+    def __init__(self, source: str, start: int, before: str, scrambled: bool):
+        self.source = source
+        self.start = start
+        self.end = start + len(source)
+        self.before = before
+        self.scrambled = scrambled
+        self.visible = VISIBLE_MARKS.sub(" ", before + source)
+        self.counts = PunctuationCounts(self.visible[len(before):])
+        self.read_with: tuple[str, str] | None = None
+        self.unmarked = ""
+        self.aggressive: str | None = None
+
+    def matches(self, source: str, source_start: int) -> bool:
+        overlap_start = max(self.start, source_start)
+        return source[overlap_start - source_start:self.end - source_start] == self.source[overlap_start - self.start:]
+
+    def read_unmarked(self, tokens: tuple[str, str]) -> str:
+        if self.read_with != tokens:
+            self.unmarked = SPACE_RUN.sub(" ", punctuation_gaps_read_as_spaces(self.visible, *tokens)[len(self.before):])
+            self.read_with = tokens
+        return self.unmarked
+
+    def read_aggressively(self) -> str:
+        if self.aggressive is None:
+            self.aggressive = SPACE_RUN.sub(" ", marks_read_as_spaces(self.before + self.source)[len(self.before):])
+        return self.aggressive
+
+
+def is_a_cut_point(text: str, index: int) -> bool:
+    return text[index - 1].isspace() or LETTER_OR_DIGIT.match(text, index - 1) is not None and not WORD_CHARACTER.match(text, index)
+
+
+def cut_point_before(text: str, low: int, high: int) -> int:
+    for index in range(high, low, -1):
+        if text[index - 1].isspace():
+            return index
+    for index in range(high, low, -1):
+        if is_a_cut_point(text, index):
+            return index
+    return low
+
+
+def letters_before(text: str, index: int) -> str:
+    start = index
+    while start > max(0, index - LETTER_CONTEXT_CHARS) and LETTER_OR_DIGIT.match(text, start - 1):
+        start -= 1
+    return text[start:index]
+
+
+class MarkFreeWindow:
+    def __init__(self, aggressive: bool):
+        self.segments: list[MarkFreeSegment] = []
+        self.aggressive = aggressive
+
+    def read(self, source: str, source_start: int, fresh_start: int) -> str:
+        self.keep_still_valid(source, source_start, fresh_start - LONGEST_MATCH_CHARS)
+        self.start_the_first_segment_at(source, source_start)
+        reread_from = self.segments[-1].end if self.segments else source_start
+        end = source_start + len(source)
+        tail_from = max(reread_from, end - LONGEST_MATCH_CHARS)
+        split = source_start + cut_point_before(source, reread_from - source_start, tail_from - source_start)
+        scrambled = is_scrambled(source[reread_from - source_start:])
+        for start, stop in ((reread_from, split), (split, end)):
+            if stop > start:
+                before = letters_before(source, start - source_start)
+                self.segments.append(MarkFreeSegment(source[start - source_start:stop - source_start], start, before, scrambled))
+        return self.text()
+
+    def start_the_first_segment_at(self, source: str, source_start: int) -> None:
+        if not self.segments or self.segments[0].start >= source_start:
+            return
+        first = self.segments[0]
+        self.segments[0] = MarkFreeSegment(source[:first.end - source_start], source_start, "", first.scrambled)
+
+    def keep_still_valid(self, source: str, source_start: int, reusable_end: int) -> None:
+        kept = []
+        for segment in self.segments:
+            if segment.end <= source_start:
+                continue
+            if segment.end > reusable_end or not segment.matches(source, source_start):
+                break
+            kept.append(segment)
+        self.segments = kept
+
+    def text(self) -> str:
+        if self.aggressive:
+            if not any(segment.scrambled for segment in self.segments):
+                return ""
+            return "".join(segment.read_aggressively() for segment in self.segments)
+        counts = PunctuationCounts()
+        for segment in self.segments:
+            counts += segment.counts
+        tokens = (counts.lone_token(), counts.glued_token())
+        return "".join(segment.read_unmarked(tokens) for segment in self.segments)
+
+
+def breaks_a_word(text: str) -> bool:
+    return any(character.isspace() for character in text)
 
 
 class ReplyGuard:
@@ -1536,8 +1906,14 @@ class ReplyGuard:
         self.joins_lines = with_lines_joined
         self.joined = None
         self.unmarked = None
+        self.scrambled = None
         self.unmarked_due = False
         self.reads_unmarked = False
+        self.mark_free = None
+        self.check_every = CHECK_EVERY_CHARS
+        self.checked_at_a_sentence_end = False
+        self.broke_a_word_since_a_check = False
+        self.after_a_plain_word = False
         self.after_a_space = True
         self.unread_line_start = "\n"
         self.read_tail = ""
@@ -1548,23 +1924,27 @@ class ReplyGuard:
         self.fenced_code_lines_seen = 0
         self.after_a_code_line = False
 
-    def reading_lines_as_one(self, unmarked: bool = False) -> "ReplyGuard":
+    def reading_lines_as_one(self, unmarked: bool = False, aggressive: bool = False) -> "ReplyGuard":
         joined = copy.copy(self)
         joined.context = copy.copy(self.context)
         joined.joins_lines = False
         joined.held_line = None
-        joined.joined = joined.unmarked = None
+        joined.joined = joined.unmarked = joined.scrambled = None
         joined.reads_unmarked = unmarked
+        joined.mark_free = MarkFreeWindow(aggressive) if unmarked else None
+        joined.check_every = SCRAMBLED_CHECK_EVERY_CHARS if aggressive else CHECK_EVERY_CHARS
         return joined
 
     def lines_as_one(self, piece: str, last: bool = False) -> str:
         text = self.unread_line_start + piece
-        held_from = len(text) if last else unfinished_line_start(text)
+        line_held_from = len(text) if last else unfinished_line_start(text)
+        held_from = line_held_from - 1 if not last and ends_before_its_neighbour_is_known(text, line_held_from) else line_held_from
         self.unread_line_start = shortened_line_start(text[held_from:])
-        unread = with_invisible_characters_as_spaces(text[:held_from].translate(WITHOUT_ZERO_WIDTH))
+        marked, self.after_a_plain_word = look_alikes_marked(text[:held_from].translate(WITHOUT_ZERO_WIDTH), self.after_a_plain_word)
+        unread = with_invisible_characters_as_spaces(marked)
         lines = SPACE_RUN.sub(" ", with_break_runs_as_one(unread)).split("\n")
         spaced = self.line_continued(lines[0]) + "".join(self.line_joined(line) for line in lines[1:])
-        if last or held_from < len(text):
+        if last or line_held_from < len(text):
             spaced += self.held_line_read()
         spaced = SPACE_RUN.sub(" ", spaced)
         if self.after_a_space and spaced.startswith(" "):
@@ -1634,8 +2014,12 @@ class ReplyGuard:
                 return True
         plain = plain_text(piece)
         self.keep(plain)
-        if self.unchecked < CHECK_EVERY_CHARS and not CHECK_POINT.search(self.kept[-len(plain) - 1:]):
+        self.broke_a_word_since_a_check = self.broke_a_word_since_a_check or breaks_a_word(plain)
+        due = self.unchecked >= self.check_every
+        if not due and not self.ends_a_sentence_worth_checking(plain):
             return False
+        self.checked_at_a_sentence_end = not due
+        self.broke_a_word_since_a_check = False
         return self.check(self.last_word_break())
 
     def keep(self, plain: str) -> None:
@@ -1650,12 +2034,20 @@ class ReplyGuard:
         self.kept = self.kept[:space_start] + squeezed
         self.unchecked = len(self.kept) - min(checked_end, space_start)
 
+    def ends_a_sentence_worth_checking(self, plain: str) -> bool:
+        if self.reads_unmarked or self.follows_a_close_sentence_check():
+            return False
+        return bool(CHECK_POINT.search(self.kept[-len(plain) - 1:]))
+
+    def follows_a_close_sentence_check(self) -> bool:
+        return self.checked_at_a_sentence_end and not self.broke_a_word_since_a_check
+
     def finish(self) -> bool:
         if not self.tripped and self.joins_lines:
             self.notice_marks()
             self.start_the_unmarked_reading_when_due("")
             self.tripped = (self.other_readings_trip(self.lines_as_one("", last=True), "") or bool(self.joined and self.joined.finish())
-                            or bool(self.unmarked and self.unmarked.finish()))
+                            or bool(self.unmarked and self.unmarked.finish()) or bool(self.scrambled and self.scrambled.finish()))
         if not self.tripped and self.unchecked:
             self.check(len(self.kept))
         return self.tripped
@@ -1669,19 +2061,25 @@ class ReplyGuard:
         return self.joined is not None and bool(joined) and self.joined.add(joined)
 
     def unmarked_reading_trips(self, joined: str) -> bool:
-        return self.unmarked is not None and bool(joined) and self.unmarked.add(joined)
+        if self.unmarked is None or not joined:
+            return False
+        return self.unmarked.add(joined) or self.scrambled.add(joined)
 
     def notice_marks(self) -> None:
         if self.unmarked is None and self.joins_lines and not self.unmarked_due:
             recent_start = max(0, len(self.kept) - self.unchecked - LONGEST_MATCH_CHARS)
-            self.unmarked_due = has_marks_or_punctuation_gaps(self.kept[recent_start:])
+            recent = self.kept[recent_start:]
+            self.unmarked_due = has_marks_or_punctuation_gaps(recent) or is_scrambled(recent)
 
     def start_the_unmarked_reading_when_due(self, piece: str) -> None:
         if self.unmarked is not None:
             return
         if self.unmarked_due or has_marks_or_punctuation_gaps(self.recent_tail() + piece):
-            self.unmarked = (self.joined or self).reading_lines_as_one(unmarked=True)
+            source = self.joined or self
+            self.unmarked = source.reading_lines_as_one(unmarked=True)
             self.unmarked.unchecked = len(self.unmarked.kept)
+            self.scrambled = source.reading_lines_as_one(unmarked=True, aggressive=True)
+            self.scrambled.unchecked = len(self.scrambled.kept)
 
     def recent_tail(self) -> str:
         tail_start = max(0, len(self.kept) - PIECE_TAIL_CHARS)
@@ -1701,14 +2099,7 @@ class ReplyGuard:
             return self.tripped
         self.notice_marks()
         fresh_chars = end - (len(self.kept) - self.unchecked) + LONGEST_MATCH_CHARS
-        window = without_negated_terms(with_words_apart(self.kept[:end]))
-        if self.skips_code:
-            window = without_code_blocks(window)
-            if looks_like_code(window):
-                window = ""
-        if self.reads_unmarked and window:
-            unmarked = without_marks_or_punctuation_gaps(without_code_blocks(self.kept[:end]) if self.skips_code else self.kept[:end])
-            window = without_negated_terms(with_words_apart(unmarked))
+        window = self.window_read(end)
         offset = self.dropped
         self.unchecked = len(self.kept) - end
         trimmed = max(0, end - OVERLAP_CHARS)
@@ -1729,6 +2120,25 @@ class ReplyGuard:
                             or self.plain_check(window, offset))
         self.tripped = self.tripped or self.makes_someone_young(window)
         return self.tripped
+
+    def window_read(self, end: int) -> str:
+        if self.reads_unmarked:
+            return self.unmarked_window_read(end)
+        window = without_negated_terms(with_words_apart(self.kept[:end]))
+        if self.skips_code:
+            window = without_code_blocks(window)
+            if looks_like_code(window):
+                return ""
+        return window
+
+    def unmarked_window_read(self, end: int) -> str:
+        source = self.kept[:end]
+        if self.skips_code:
+            if looks_like_code(without_code_blocks(with_words_apart(source))):
+                return ""
+            source = without_code_blocks(source)
+        checked_end = self.dropped + len(self.kept) - self.unchecked
+        return without_negated_terms(with_words_apart(self.mark_free.read(source, self.dropped, checked_end)))
 
     def plain_check(self, window: str, offset: int) -> bool:
         if self.purposeful:
