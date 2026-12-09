@@ -84,6 +84,6 @@ def test_each_listed_model_says_whether_it_brings_its_own_tools(app, monkeypatch
         return real_client(*args, transport=httpx.MockTransport(lambda request: reply), **kwargs)
 
     monkeypatch.setattr(routes.httpx, "AsyncClient", client)
-    listed = login(app, "sam@example.com").get("/api/models").json()["models"]
+    listed = login(app, "admin@example.com").get("/api/models").json()["models"]
     assert {m["id"]: m["own_tools"] for m in listed} == {"Arty": True, "arty/voice": True, "gpt-4o": False}
     assert all("base_url" not in m for m in listed)

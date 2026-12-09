@@ -191,6 +191,20 @@ def _remembered_entry(raw, endpoint_id: str) -> dict | None:
     return {"models": [model for model in models if model], "saved_at": saved_at}
 
 
+def remembered_model_ids(data_dir: str, endpoint_id: str) -> list[str]:
+    path = os.path.join(data_dir, REMEMBERED_FILE)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as error:
+        logger.warning("couldn't read the last known model lists in %s: %s", path, type(error).__name__)
+        return []
+    entry = _remembered_entry(raw.get(endpoint_id), endpoint_id) if isinstance(raw, dict) else None
+    return [model["id"] for model in entry["models"]] if entry else []
+
+
 class ConnectionHealth:
 
     def __init__(self, endpoints_fn, api_key_fn, clock=time.time, data_dir: str | None = None):

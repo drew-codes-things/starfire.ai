@@ -176,6 +176,16 @@ async function send(text, overrideModel, extra = {}) {
   if (isOfflineModel(model) && await refuseOfflineModel(model)) return;
 
   busy = true;
+  return releasingOnFailure(() => sendWhileBusy(text, model, extra), failure => {
+    releaseComposer();
+    hideArtyWait();
+    setStatus('error', 'error');
+    printLine('error: ' + failure.message, 'err');
+  });
+}
+
+async function sendWhileBusy(text, model, extra) {
+  const turn = beginTurn({ turnId: newTurnId(crypto) });
   clearFollowUps();
   showArtyWait(model);
   els.sendBtn.disabled = true;
@@ -200,14 +210,18 @@ async function send(text, overrideModel, extra = {}) {
 
   const startsNewChat = !currentSessionId && !isTemporaryChat();
   await persistSession();
+  if (turn.stopped) return endTurnStoppedBeforeReply(model);
   const sessionId = isTemporaryChat() ? '' : currentSessionId || '';
   const aiIdx = messages.length;
   const desktopScreen = await desktopScreenOffered();
+  if (turn.stopped) return endTurnStoppedBeforeReply(model);
   const desktopBrowser = await desktopBrowserOffered();
+  if (turn.stopped) return endTurnStoppedBeforeReply(model);
   const desktopControl = await desktopControlForThisChat();
+  if (turn.stopped) return endTurnStoppedBeforeReply(model);
 
   await streamReply({
-    model, aiIdx, startsNewChat,
+    turn, model, aiIdx, startsNewChat,
     open: signal => fetch('/api/chat_stream', {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -222,6 +236,7 @@ async function send(text, overrideModel, extra = {}) {
         enabled_builtin_tools: modelHasOwnTools(model) ? [] : [...enabledBuiltinTools],
         earlier_untrusted_content: sideChatContext(sideChat, messages).some(m => m.untrustedRead === true),
         names_a_model: true,
+        turn_id:     turn.turnId,
         ...(desktopScreen ? { desktop_screen: true } : {}),
         ...(desktopBrowser ? { desktop_browser: true } : {}),
         ...(desktopControl.offered ? { desktop_control: true } : {}),
@@ -248,8 +263,8 @@ function followRunningReply(running) {
   els.sendBtn.disabled = true;
   els.input.disabled   = true;
   els.stopBtn.hidden    = false;
-  activeReplyId = running.id;
   streamReply({
+    turn: beginTurn({ replyId: running.id }),
     model: currentModel() || autoModelEntry(), aiIdx: running.reply_index, startsNewChat: running.reply_index === 1,
     open: signal => fetch(`/api/chat/replies/${encodeURIComponent(running.id)}/events`, { signal }),
     giveBack: () => printLine('this reply is no longer kept on the server; ask again', 'err'),
@@ -297,8 +312,28 @@ function pickedModel(choice) {
     || { id: choice.model, endpoint_id: choice.endpoint_id, provider: '' };
 }
 
-async function streamReply({ model, aiIdx, startsNewChat, open, giveBack }) {
-  abortController = new AbortController();
+function beginTurn(ids) {
+  currentTurn = createReplyTurn({ ...ids, post: fetch });
+  return currentTurn;
+}
+
+function releaseComposer() {
+  busy                   = false;
+  currentTurn            = null;
+  els.input.disabled     = false;
+  els.sendBtn.disabled   = false;
+  els.stopBtn.hidden     = true;
+  els.input.focus();
+}
+
+function endTurnStoppedBeforeReply(model) {
+  setStatus('ready', modelDisplayName(model));
+  printLine('- stopped -', 'info');
+  releaseComposer();
+  hideArtyWait();
+}
+
+async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }) {
   const typing = showTypingIndicator(modelDisplayName(model));
 
   let replyModel = model;
@@ -329,8 +364,9 @@ async function streamReply({ model, aiIdx, startsNewChat, open, giveBack }) {
   let streamError = null;
 
   const onEvent = obj => {
+    if (turn.stopped) return;
     if (obj.reply) {
-      activeReplyId = obj.reply.id;
+      turn.setReplyId(obj.reply.id);
       replyStarted = true;
     } else if (obj.model_choice) {
       replyModel = pickedModel(obj.model_choice);
@@ -381,7 +417,7 @@ async function streamReply({ model, aiIdx, startsNewChat, open, giveBack }) {
   const replyRecordNow = () => ({ ...replyRecord(replyMeter), ...(autoRole ? { auto: autoRole } : {}) });
 
   try {
-    const r = await open(abortController.signal);
+    const r = await open(turn.signal);
     if (!r.ok) {
       const { detail } = await r.json().catch(() => ({}));
       throw new Error(detail || 'server error ' + r.status);
@@ -415,7 +451,7 @@ async function streamReply({ model, aiIdx, startsNewChat, open, giveBack }) {
     if (leavingPage) return;
     const aborted = e.name === 'AbortError';
     if (speaker && aborted) speaker.stop();
-    if (!aborted && !e.fromServer && replyStarted && activeReplyId) {
+    if (!aborted && !e.fromServer && replyStarted && turn.replyId) {
       rerenderAll();
       setStatus('error', 'connection lost');
       printLine('the connection dropped, but the reply is still being written: open this chat again to see it', 'info');
@@ -446,13 +482,7 @@ async function streamReply({ model, aiIdx, startsNewChat, open, giveBack }) {
   } finally {
     typing.remove();
     liveChatStats.stop();
-    busy                   = false;
-    abortController        = null;
-    activeReplyId          = null;
-    els.input.disabled     = false;
-    els.sendBtn.disabled   = false;
-    els.stopBtn.hidden      = true;
-    els.input.focus();
+    releaseComposer();
     hideArtyWait();
     watchArtyHeld(replyModel);
   }
@@ -477,7 +507,7 @@ async function continueResponse(idx) {
   busy = true;
   els.sendBtn.disabled = true;
   els.stopBtn.hidden = false;
-  abortController = new AbortController();
+  const turn = beginTurn({});
   contentEl.classList.add('streaming');
   setStatus('loading', 'continuing...');
   let streamError = null;
@@ -489,7 +519,7 @@ async function continueResponse(idx) {
   try {
     const r = await fetch('/api/chat_stream', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      signal: abortController.signal,
+      signal: turn.signal,
       body: JSON.stringify({
         endpoint_id: model.endpoint_id, model: model.id,
         messages: [...apiMessages(sideChatContext(sideChat, [...messages.slice(0, idx), { ...target, content: kept }])),
@@ -530,7 +560,7 @@ async function continueResponse(idx) {
     }
     liveChatStats.stop();
     busy = false;
-    abortController = null;
+    currentTurn = null;
     els.sendBtn.disabled = false;
     els.stopBtn.hidden = true;
     rerenderAll();
@@ -631,15 +661,13 @@ async function submitSideChatCommand(question) {
 
 $('sideChatCloseBtn').onclick = leaveSideChat;
 
-function stopReplyOnServer(replyId) {
-  fetch(`/api/chat/replies/${encodeURIComponent(replyId)}/stop`, { method: 'POST' })
-    .catch(e => printLine('could not stop the reply on the server: ' + e.message, 'err'));
+async function stopReply() {
+  if (!currentTurn) return;
+  const failure = await currentTurn.stop();
+  if (failure) printLine(failure, 'err');
 }
 
-els.stopBtn.onclick = () => {
-  if (activeReplyId) stopReplyOnServer(activeReplyId);
-  if (abortController) abortController.abort();
-};
+els.stopBtn.onclick = stopReply;
 
 els.modelList.addEventListener('change', () => {
   warmModel(currentModel());

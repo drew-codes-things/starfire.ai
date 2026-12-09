@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
 import chat_stream
 from chat_session_store import ChatSessionStore
-from reply_runs import ReplyRuns, TooManyReplies, finished_reply
+from reply_runs import KEEP_STOPPED_TURNS_SECONDS, MAX_STOPPED_TURNS_PER_ACCOUNT, ReplyRuns, TooManyReplies, TurnStopped, finished_reply
 
 MODEL = "general:14b"
 WAIT_SECONDS = 5
@@ -179,3 +179,83 @@ def test_a_model_the_auto_pick_chose_names_its_own_connection():
     chosen = {"model": "coder:7b", "role": "code", "endpoint_id": "endpoint-2"}
     saved = finished_reply([line({"model_choice": chosen}), line({"delta": "x"})], MODEL, "endpoint-1")
     assert saved["model"] == "coder:7b" and saved["endpointId"] == "endpoint-2"
+
+
+def test_a_turn_stopped_before_its_run_exists_cannot_start_a_run():
+    async def scenario():
+        runs = ReplyRuns()
+        runs.stop_turn("u1", "turn-1")
+        with pytest.raises(TurnStopped):
+            runs.start("u1", "s1", 1, held_stream(asyncio.Event(), ["Hel"]), lambda r, c: None, turn_id="turn-1")
+        runs.start("u1", "s1", 1, held_stream(asyncio.Event(), ["Hel"]), lambda r, c: None, turn_id="turn-2").task.cancel()
+        assert runs.turn_was_stopped("u1", "turn-1") is True
+        assert runs.turn_was_stopped("u2", "turn-1") is False
+
+    asyncio.run(scenario())
+
+
+def test_stopping_a_turn_cancels_the_run_started_under_it_and_places_nothing():
+    async def scenario():
+        runs = ReplyRuns()
+        finished = []
+        run = runs.start("u1", "s1", 1, held_stream(asyncio.Event(), ["Hel"]), lambda r, c: finished.append(c), turn_id="t")
+        await asyncio.sleep(0)
+        assert runs.stop_turn("u2", "t") is False
+        assert runs.stop_turn("u1", "t") is True
+        await asyncio.wait_for(asyncio.gather(run.task, return_exceptions=True), WAIT_SECONDS)
+        return finished, run.finished
+
+    assert asyncio.run(scenario()) == ([False], True)
+
+
+def test_a_run_stopped_before_it_first_ran_is_still_finished_and_frees_its_slot():
+    async def scenario():
+        runs = ReplyRuns(max_running=1)
+        run = runs.start("u1", "s1", 1, held_stream(asyncio.Event(), ["Hel"]), lambda r, c: None, turn_id="t")
+        assert runs.stop_turn("u1", "t") is True
+        await asyncio.wait_for(asyncio.gather(run.task, return_exceptions=True), WAIT_SECONDS)
+        await asyncio.sleep(0.01)
+        return run.finished, runs.start("u1", "s2", 1, held_stream(asyncio.Event(), ["x"]), lambda r, c: None)
+
+    finished, replacement = asyncio.run(scenario())
+    assert finished is True and replacement is not None
+
+
+def test_a_stopped_turn_is_forgotten_after_its_keeping_time():
+    now = [0.0]
+    runs = ReplyRuns(clock=lambda: now[0])
+    runs.stop_turn("u1", "t")
+    now[0] += KEEP_STOPPED_TURNS_SECONDS + 1
+    assert runs.turn_was_stopped("u1", "t") is False
+
+
+def test_a_stop_is_remembered_longer_than_the_slowest_upload():
+    now = [0.0]
+    runs = ReplyRuns(clock=lambda: now[0])
+    runs.stop_turn("u1", "t")
+    now[0] += 330
+    assert runs.turn_was_stopped("u1", "t") is True
+
+
+def test_one_account_cannot_flush_another_accounts_remembered_stops():
+    runs = ReplyRuns()
+    runs.stop_turn("bob", "t-bob")
+    for index in range(MAX_STOPPED_TURNS_PER_ACCOUNT * 3):
+        runs.stop_turn("mallory", f"made-up-{index}")
+    assert runs.turn_was_stopped("bob", "t-bob") is True
+    kept = [i for i in range(MAX_STOPPED_TURNS_PER_ACCOUNT * 3) if runs.turn_was_stopped("mallory", f"made-up-{i}")]
+    assert len(kept) == MAX_STOPPED_TURNS_PER_ACCOUNT
+    assert kept[-1] == MAX_STOPPED_TURNS_PER_ACCOUNT * 3 - 1
+
+
+def test_the_task_that_settles_a_never_started_run_is_kept_until_it_is_done():
+    async def scenario():
+        runs = ReplyRuns()
+        run = runs.start("u1", "s1", 1, held_stream(asyncio.Event(), ["Hel"]), lambda r, c: None, turn_id="t")
+        runs.stop_turn("u1", "t")
+        await asyncio.gather(run.task, return_exceptions=True)
+        held_while_settling = len(runs._settling)
+        await asyncio.sleep(0.01)
+        return held_while_settling, len(runs._settling), run.finished
+
+    assert asyncio.run(scenario()) == (1, 0, True)

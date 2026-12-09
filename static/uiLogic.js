@@ -272,6 +272,62 @@ async function failureMessage(response, fallback) {
   return body && typeof body.detail === 'string' && body.detail ? body.detail : fallback;
 }
 
+const STOP_FAILURE_PREFIX = 'could not stop the reply on the server: ';
+
+async function requestStop(path, post) {
+  let response;
+  try {
+    response = await post(path, { method: 'POST' });
+  } catch (e) {
+    return STOP_FAILURE_PREFIX + e.message;
+  }
+  if (response.ok) return '';
+  return STOP_FAILURE_PREFIX + await failureMessage(response, 'server error ' + response.status);
+}
+
+function requestReplyStop(replyId, post) {
+  return requestStop(`/api/chat/replies/${encodeURIComponent(replyId)}/stop`, post);
+}
+
+function requestTurnStop(turnId, post) {
+  return requestStop(`/api/chat/turns/${encodeURIComponent(turnId)}/stop`, post);
+}
+
+const TURN_ID_BYTES = 16;
+
+function newTurnId(cryptoApi) {
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(TURN_ID_BYTES));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function releasingOnFailure(run, release) {
+  try {
+    return await run();
+  } catch (failure) {
+    release(failure);
+  }
+}
+
+function createReplyTurn({ turnId = '', replyId = '', post }) {
+  const controller = new AbortController();
+  let knownReplyId = replyId;
+  let stopped = false;
+  return {
+    turnId,
+    signal: controller.signal,
+    get replyId() { return knownReplyId; },
+    get stopped() { return stopped; },
+    setReplyId(id) { knownReplyId = id; },
+    async stop() {
+      stopped = true;
+      controller.abort();
+      if (knownReplyId) return requestReplyStop(knownReplyId, post);
+      if (turnId) return requestTurnStop(turnId, post);
+      return '';
+    },
+  };
+}
+
 const NO_EMAIL_ACCOUNTS = 'No email accounts yet, add one above';
 
 function ruleAccountChoices(accounts) {
@@ -846,7 +902,7 @@ if (typeof module !== 'undefined' && module.exports) {
     REGENERATE_WITH, regenerateChoice,
     menuFocusIndex, menuKeyHandler,
     showListLoading,
-    failureMessage,
+    failureMessage, requestReplyStop, requestTurnStop, createReplyTurn, newTurnId, releasingOnFailure,
     NO_EMAIL_ACCOUNTS, ruleAccountChoices,
     AUTO_MODEL_ID, AUTO_MODEL_NAME, AUTO_MODEL_HINT, AUTO_CHOICE, isAutoChoice, modelChoiceToShow,
     fixedContextNote, paramFieldState, chatOptionsFor, autoRoleChoices, autoPickLabel, replyModelLabel,

@@ -20,9 +20,15 @@ MAX_KEPT_FINISHED_BYTES = 64 * 1024 * 1024
 SSE_DATA_PREFIX = "data:"
 TOO_LONG = "this reply grew too long to keep, so it was stopped"
 BROKE_OFF = "the reply broke off on the server"
+KEEP_STOPPED_TURNS_SECONDS = 600
+MAX_STOPPED_TURNS_PER_ACCOUNT = 50
 
 
 class TooManyReplies(RuntimeError):
+    pass
+
+
+class TurnStopped(RuntimeError):
     pass
 
 
@@ -32,6 +38,7 @@ class ReplyRun:
     user_id: str
     session_id: str
     reply_index: int
+    turn_id: str = ""
     chunks: list[bytes] = field(default_factory=list)
     size: int = 0
     finished_at: float | None = None
@@ -91,6 +98,33 @@ class ReplyRuns:
         self.max_reply_bytes = max_reply_bytes
         self.max_kept_bytes = max_kept_bytes
         self._runs: dict[str, ReplyRun] = {}
+        self._stopped_turns: dict[tuple[str, str], float] = {}
+        self._settling: set[asyncio.Task] = set()
+
+    def _forget_old_stopped_turns(self) -> None:
+        now = self.clock()
+        for key, stopped_at in list(self._stopped_turns.items()):
+            if now - stopped_at > KEEP_STOPPED_TURNS_SECONDS:
+                del self._stopped_turns[key]
+
+    def _forget_beyond_the_stopped_turn_cap(self, user_id: str) -> None:
+        own = [key for key in self._stopped_turns if key[0] == user_id]
+        for key in own[:max(0, len(own) - MAX_STOPPED_TURNS_PER_ACCOUNT)]:
+            del self._stopped_turns[key]
+
+    def turn_was_stopped(self, user_id: str, turn_id: str) -> bool:
+        self._forget_old_stopped_turns()
+        return bool(turn_id) and (user_id, turn_id) in self._stopped_turns
+
+    def stop_turn(self, user_id: str, turn_id: str) -> bool:
+        self._forget_old_stopped_turns()
+        self._stopped_turns[(user_id, turn_id)] = self.clock()
+        self._forget_beyond_the_stopped_turn_cap(user_id)
+        run = next((r for r in self._running(user_id) if r.turn_id == turn_id), None)
+        if not run or not run.task:
+            return False
+        run.task.cancel()
+        return True
 
     def _forget_old(self) -> None:
         now = self.clock()
@@ -112,15 +146,30 @@ class ReplyRuns:
         return [run for run in self._runs.values() if run.user_id == user_id and not run.finished]
 
     def start(self, user_id: str, session_id: str, reply_index: int, chunks: AsyncIterator[bytes],
-              on_finished: Callable[[ReplyRun, bool], None]) -> ReplyRun:
+              on_finished: Callable[[ReplyRun, bool], None], turn_id: str = "") -> ReplyRun:
         self._forget_old()
+        if self.turn_was_stopped(user_id, turn_id):
+            raise TurnStopped(turn_id)
         if len(self._running(user_id)) >= self.max_running:
             raise TooManyReplies(f"at most {self.max_running} replies can be written at once; "
                                  "wait for one to finish or stop it")
-        run = ReplyRun(id=uuid.uuid4().hex, user_id=user_id, session_id=session_id, reply_index=reply_index)
+        run = ReplyRun(id=uuid.uuid4().hex, user_id=user_id, session_id=session_id, reply_index=reply_index,
+                       turn_id=turn_id)
         self._runs[run.id] = run
         run.task = asyncio.create_task(self._drive(run, chunks, on_finished))
+        run.task.add_done_callback(lambda _: self._settle_if_never_started(run, chunks))
         return run
+
+    def _settle_if_never_started(self, run: ReplyRun, chunks: AsyncIterator[bytes]) -> None:
+        if run.finished:
+            return
+        task = asyncio.get_running_loop().create_task(self._settle(run, chunks))
+        self._settling.add(task)
+        task.add_done_callback(self._settling.discard)
+
+    async def _settle(self, run: ReplyRun, chunks: AsyncIterator[bytes]) -> None:
+        await _close(chunks)
+        await self._finish(run)
 
     async def _add(self, run: ReplyRun, chunk: bytes) -> None:
         async with run.changed:

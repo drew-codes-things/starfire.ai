@@ -15,6 +15,13 @@
 
 ## 1.3.0 - 2026-11-27
 
+### Fixed
+- **Stop response**: the stop button is now labelled "Stop response" for screen readers. Esc and the button stop a
+  reply through the same action, in every phase: while the message is still being prepared, while the server checks it
+  (before any reply text), and while it streams. Each send carries a turn id, and a stop for that id cancels the
+  server's run, or is remembered for ten minutes so a run that has not started yet never starts and nothing is
+  placed in the chat. A stop the server refuses is shown in the chat instead of being ignored.
+
 ### Removed
 - `FALLBACK_MODEL`: no other model ever answers in the main model's place. When the main model fails before
   writing anything, the reply says "The main model couldn't answer just now (reason). Try again in a moment, or pick a

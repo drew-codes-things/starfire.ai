@@ -851,7 +851,7 @@ def test_a_model_flagged_only_through_the_arty_gateway_is_restricted_for_ordinar
 
     monkeypatch.setattr(routes.httpx, "AsyncClient", lambda *args, **kwargs: real_client(*args, transport=httpx.MockTransport(answer), **kwargs))
     sam, admin = login(app, "sam@example.com"), login(app, "admin@example.com")
-    assert listed(sam) == ["Arty"] and listed(admin) == ["Arty", relayed]
+    assert listed(sam) == [] and listed(admin) == ["Arty", relayed]
     refused = chat(sam, endpoint.id, relayed)
     assert refused.status_code == 403 and replies == []
 

@@ -262,18 +262,25 @@ def test_every_desktop_chat_with_tools_gets_a_viewing_plan(app, endpoint, model_
 
 
 def test_auto_sends_each_prompt_to_its_role_model_and_says_which(app, endpoint, model_server, replies):
-    sam = login(app, "sam@example.com")
-    image = sam.post("/api/attachments", files={"file": ("dot.png", TINY_PNG, "image/png")}).json()
+    owner = login(app, "admin@example.com")
+    image = owner.post("/api/attachments", files={"file": ("dot.png", TINY_PNG, "image/png")}).json()
     answers = {
-        "plain": picked(ask_auto(sam, "what is a good name for a cat")),
-        "code": picked(ask_auto(sam, "```py\nprint(1)\n```\nwhy?")),
-        "agent": picked(ask_auto(sam, "remind me to stretch in an hour")),
-        "image": picked(ask_auto(sam, "what is in this picture", [image["id"]])),
+        "plain": picked(ask_auto(owner, "what is a good name for a cat")),
+        "code": picked(ask_auto(owner, "```py\nprint(1)\n```\nwhy?")),
+        "agent": picked(ask_auto(owner, "remind me to stretch in an hour")),
+        "image": picked(ask_auto(owner, "what is in this picture", [image["id"]])),
     }
     assert {name: (a["model"], a["role"]) for name, a in answers.items()} == {
         "plain": (GENERAL, "chat"), "code": (GENERAL, "code"), "agent": (ARTY, "agent"), "image": (VISION, "vision")}
     assert replies == [GENERAL, GENERAL, ARTY, VISION]
     assert all(a["auto"] is True and a["endpoint_id"] == endpoint.id for a in answers.values())
+
+
+def test_auto_never_sends_an_ordinary_account_to_arty(app, endpoint, model_server, replies):
+    sam = login(app, "sam@example.com")
+    response = ask_auto(sam, "remind me to stretch in an hour")
+    assert ARTY not in replies
+    assert response.status_code != 200 or picked(response)["model"] != ARTY
 
 
 def test_auto_never_sends_a_normal_account_to_a_restricted_model_an_admin_named(app, endpoint, model_server, replies):

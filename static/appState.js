@@ -324,11 +324,10 @@ let busy     = false;
 let models   = [];
 let accountModelChoice = AUTO_CHOICE;
 let autoEverydayModel = null;
-let activeReplyId = null;
 let leavingPage = false;
 window.addEventListener('pagehide', () => { leavingPage = true; });
 window.addEventListener('pageshow', () => { leavingPage = false; });
-let abortController = null;
+let currentTurn = null;
 let currentSessionId = null;
 try { currentSessionId = localStorage.getItem('sf_current_session') || null; } catch (_) {}
 let sideChat = null;

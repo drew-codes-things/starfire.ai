@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
+import arty_account
 import auth_routes
 import caller_watch
 import screen_checks
@@ -206,14 +207,8 @@ def model_names(state) -> list[str]:
     return list(dict.fromkeys(m["id"] for m in state.models if isinstance(m.get("id"), str))) if state else []
 
 
-def server_address(url: str) -> str:
-    address = url.strip().rstrip("/").lower()
-    return address.removesuffix("/v1").rstrip("/")
-
-
 def is_arty_address(endpoint) -> bool:
-    arty = server_address(config.arty_base_url)
-    return bool(arty) and server_address(endpoint.base_url) == arty
+    return arty_account.is_arty_address(endpoint.base_url)
 
 
 def is_own_tools_connection(endpoint, state) -> bool:

@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+import arty_account
 import arty_devices
 import arty_live
 import auth
@@ -42,6 +43,7 @@ import mcp_oauth
 import model_capabilities
 import model_voices
 import ollama_manager
+import pc_session
 import screen_look
 import shell_tool
 from agent_loop import run_chat_with_tools
@@ -50,7 +52,7 @@ from api_key_manager import APIKeyManager
 from approval_policy import ApprovalPolicy
 from connection_health import BAD_ANSWER, FAILURE_WORDS, OLLAMA_PROVIDER, ConnectionHealth, models_or_failure
 from model_choice import ModelChoice
-from reply_runs import ReplyRuns, TooManyReplies, finished_reply
+from reply_runs import ReplyRuns, TooManyReplies, TurnStopped, finished_reply
 from generation_quota import GenerationQuota
 from chat_stream import _sse_line, fixed_context_for, stream_chat
 import main_model as main_model_setting
@@ -141,7 +143,12 @@ def _current_user_is_active_admin() -> bool:
     user = auth_routes.users.find_by_id(user_id) if user_id else None
     return bool(user) and user.role == "admin" and not user.disabled
 
-def _may_use_model(model: str) -> bool:
+def _is_arty_for_another_account(model: str, endpoint=None) -> bool:
+    return arty_account.is_refused(endpoint.base_url if endpoint is not None else "", model or "")
+
+def _may_use_model(model: str, endpoint=None) -> bool:
+    if _is_arty_for_another_account(model, endpoint):
+        return False
     allowed = model_access_store.allowed_for(user_data.current_user_id.get())
     return model_access.may_use(model or "", _current_user_is_active_admin(), allowed,
                                 config.restricted_model_patterns())
@@ -176,6 +183,8 @@ REMOTE_ON_ENGINE_REFUSAL = "remote models are reached through their own connecti
 def _require_model(model: str, endpoint=None) -> None:
     if endpoint is not None and endpoint.provider == OLLAMA_PROVIDER and remote_rules.is_remote_model(model):
         raise HTTPException(403, REMOTE_ON_ENGINE_REFUSAL)
+    if _is_arty_for_another_account(model, endpoint):
+        raise HTTPException(403, arty_account.OWNER_ONLY)
     if not _may_use_model(model):
         raise HTTPException(403, _model_refusal(model))
 
@@ -199,6 +208,10 @@ def _take_generation(counts_per_day: bool = True) -> None:
     refusal = _generation_refusal(counts_per_day=counts_per_day)
     if refusal:
         raise HTTPException(429, refusal.message, headers={"Retry-After": str(refusal.retry_after_seconds)})
+
+def _refuse_arty_for_another_account(model: str, endpoint) -> None:
+    if _is_arty_for_another_account(model, endpoint):
+        raise RuntimeError(arty_account.OWNER_ONLY)
 
 def _check_scheduled_generation(model: str) -> None:
     if not _may_use_model(model):
@@ -442,8 +455,16 @@ async def _listed_models() -> list[dict]:
     listed, _ = await _model_listing()
     return listed
 
+def _arty_connections_refused(listed: list[dict]) -> set[str]:
+    if not arty_account.is_another_account(user_data.current_user_id.get()):
+        return set()
+    return {e.id for e in endpoints.list()
+            if arty_account.is_arty_connection(e.base_url)
+            or arty_account.lists_only_arty_models([m.get("id") for m in listed if m.get("endpoint_id") == e.id])}
+
 def _usable_from(listed: list[dict]) -> list[dict]:
-    return [m for m in listed if isinstance(m.get("id"), str) and _may_use_model(m["id"])]
+    refused = _arty_connections_refused(listed)
+    return [m for m in listed if isinstance(m.get("id"), str) and m.get("endpoint_id") not in refused and _may_use_model(m["id"])]
 
 async def _usable_models() -> list[dict]:
     return _usable_from(await _listed_models())
@@ -550,7 +571,7 @@ async def list_models():
     return {"models": _for_the_picker(online + offline), "auto_everyday": _everyday_pick(usable)}
 
 def _brings_own_tools(model: str) -> bool:
-    return any(fnmatch.fnmatchcase(model, pattern) for pattern in config.own_tools_patterns())
+    return arty_account.brings_own_tools(model)
 
 RENAMED_TO_ARTY_WITHOUT_ARTY = ("{old} now runs as {new}, but starfire has no Arty connection to send it to. "
                                 "Pick {new} from the model list once Arty is connected.")
@@ -624,7 +645,7 @@ async def warm(body: dict):
     endpoint_id = body.get("endpoint_id")
     model = body.get("model")
     endpoint = endpoints.get(endpoint_id) if endpoint_id else None
-    if not isinstance(model, str) or not _may_use_model(model):
+    if not isinstance(model, str) or not _may_use_model(model, endpoint):
         return {"ok": True}
     if endpoint and endpoint.provider == "openai" and isinstance(model, str) and _brings_own_tools(model):
         await _warm_brain_model(endpoint, model)
@@ -1142,6 +1163,7 @@ def _task_chat_fn(endpoint_id, model, prompt, enabled_mcp_servers, enabled_built
     endpoint = endpoints.get(endpoint_id) if endpoint_id else None
     if not endpoint:
         raise RuntimeError("task has no valid endpoint configured")
+    _refuse_arty_for_another_account(model, endpoint)
     _check_scheduled_generation(model)
     api_key = _api_key_for(endpoint.id, endpoint.provider)
     ctx = _tool_context(base_url=endpoint.base_url, api_key=api_key, model=model, endpoint_id=endpoint.id,
@@ -1209,6 +1231,7 @@ async def _email_rule_chat_fn(endpoint_id: str, model: str, prompt: str) -> str:
     if not remote_rules.reads_own_data_safely(endpoint, model, _all_endpoints):
         raise RuntimeError(remote_rules.OWN_DATA_REFUSAL)
     await _require_listed_model_for_a_job(endpoint, model)
+    _refuse_arty_for_another_account(model, endpoint)
     _check_scheduled_generation(model)
     api_key = _api_key_for(endpoint.id, endpoint.provider)
     messages = [{"role": "user", "content": prompt}]
@@ -1233,9 +1256,9 @@ async def list_tasks():
 async def create_task(body: CreateTaskBody):
     if not body.prompt.strip():
         raise HTTPException(400, "prompt is required")
-    if body.model:
-        _require_model(body.model)
     task_endpoint = endpoints.get(body.endpoint_id) if body.endpoint_id else None
+    if body.model:
+        _require_model(body.model, task_endpoint)
     if task_endpoint and body.model:
         await _require_listed_model(task_endpoint, body.model)
     try:
@@ -1692,6 +1715,8 @@ def _checked_options(options: dict | None) -> dict | None:
         raise HTTPException(400, f"chat settings not accepted - {problems}")
 
 
+MAX_TURN_ID_CHARS = 64
+
 class ChatBody(BaseModel):
     endpoint_id: str
     model: str
@@ -1711,6 +1736,7 @@ class ChatBody(BaseModel):
     session_id: str = ""
     reply_index: int = -1
     names_a_model: bool = False
+    turn_id: str = Field(default="", max_length=MAX_TURN_ID_CHARS)
 
     @field_validator("messages")
     @classmethod
@@ -2009,6 +2035,9 @@ async def _reply_stream(run):
     async for chunk in reply_runs.follow(run):
         yield chunk
 
+async def _stopped_turn_stream():
+    yield _sse_line({"done": True})
+
 CHECKS_GRACE_SECONDS = 10
 HEARTBEAT_SECONDS = 15
 HEARTBEAT_LINE = b": keep-alive\n\n"
@@ -2086,6 +2115,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
             generator = _marking_the_chat_untrusted(generator, ctx, body.session_id)
     else:
         generator = stream_chat(endpoint.base_url, api_key, model, messages, system, options, **chat_id_argument)
+    if endpoint.provider == OLLAMA_PROVIDER:
+        generator = pc_session.holding_the_pc_session(generator, pc_session.new_holder(), model)
 
     if ruled:
         hidden = remote_rules.rules_text(ruled, caller.everything(), remote_rules.earlier_replies(messages))
@@ -2103,7 +2134,11 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
     try:
         run = reply_runs.start(owner, body.session_id, body.reply_index, _while_the_account_is_open(generator, owner),
                                _save_finished_reply(model, written_under_arty_s_rules=ruled is not None,
-                                                      endpoint_id=endpoint.id))
+                                                      endpoint_id=endpoint.id),
+                               turn_id=body.turn_id)
+    except TurnStopped:
+        await generator.aclose()
+        return _event_stream(_stopped_turn_stream())
     except TooManyReplies as error:
         await generator.aclose()
         raise HTTPException(429, str(error))
@@ -2143,6 +2178,8 @@ async def chat_stream_endpoint(body: ChatBody):
         return StreamingResponse(_synthetic_reply(f"Saved to memory: “{entry.text}”"),
                                  media_type="text/event-stream")
 
+    if reply_runs.turn_was_stopped(user_data.current_user_id.get(), body.turn_id):
+        return _event_stream(_stopped_turn_stream())
     if body.session_id:
         _require_open_chat(body)
     body.endpoint_id, body.model = _renamed_or_refused(body.endpoint_id, body.model)
@@ -2201,6 +2238,12 @@ async def follow_reply(run_id: str):
 async def stop_reply(run_id: str):
     _own_run_or_404(run_id)
     return {"stopped": reply_runs.stop(user_data.current_user_id.get(), run_id)}
+
+@router.post("/chat/turns/{turn_id}/stop")
+async def stop_turn(turn_id: str):
+    if not turn_id or len(turn_id) > MAX_TURN_ID_CHARS:
+        raise HTTPException(400, "that turn id is not valid")
+    return {"stopped": reply_runs.stop_turn(user_data.current_user_id.get(), turn_id)}
 
 class CreateChatSessionBody(BaseModel):
     title: str = "New chat"
@@ -2649,7 +2692,7 @@ async def get_model_choice():
     if choice.is_auto:
         return _choice_view(choice)
     renamed = _renamed_target(choice.endpoint_id, choice.model)
-    if renamed is None or not _may_use_model(renamed[1]):
+    if renamed is None or not _may_use_model(renamed[1], endpoints.get(renamed[0])):
         return NOTHING_CHOSEN
     return _choice_view(ModelChoice(endpoint_id=renamed[0], model=renamed[1]))
 

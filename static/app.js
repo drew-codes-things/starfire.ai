@@ -26,9 +26,9 @@ document.addEventListener('keydown', e => {
   } else if (key === 'escape' && !e.shiftKey && !e.defaultPrevented) {
     if (closeTopmostLayer()) {
       e.preventDefault();
-    } else if (busy && abortController && $('dialogModal').hidden) {
+    } else if (busy && currentTurn && $('dialogModal').hidden) {
       e.preventDefault();
-      abortController.abort();
+      stopReply();
     }
   }
 });

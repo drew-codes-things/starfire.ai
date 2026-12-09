@@ -35,6 +35,25 @@ How to link them:
   app, newest first, with how long ago and how (from Arty's `GET /v1/memory/facts`), and **Forget these minutes**,
   which asks Arty (`POST /v1/memory/forget-recent`, 1 to 1440 minutes, after a confirm) to forget everything it learned
   in that window and says how many facts and names went.
+- **Other accounts and Arty**: Arty is the owner's own assistant (their memory, email, calendar and past chats), so
+  only active admin accounts can use it, as with app keys. For an ordinary or disabled account starfire leaves Arty's
+  models and every model on an Arty connection out of the model picker, refuses them with "only an active admin
+  account can use it" when asked for one in a chat, regenerate, side chat, saved model choice, scheduled task or
+  email rule, and refuses at the point of sending too, which also covers helper calls. A connection counts as Arty's
+  when it is at the host and port of `ARTY_BASE_URL` (by any name or address of that machine) or lists only models
+  that bring their own tools (`OWN_TOOLS_MODELS`: `Arty`, `assistant-core` and `arty/*` by default), and a model
+  counts as Arty's when its name is one of those, on any connection. So a second address for the same brain or an
+  unset `ARTY_BASE_URL` changes nothing. As a second lock, any request
+  such an account makes to a connection on the home network carries `X-Arty-Other-Account: 1`, and the brain answers
+  that with a 403 on every path. Admin requests never carry it.
+  What this does not cover, so it stays with whoever configures starfire:
+  - a proxy in front of the brain that renames Arty's models to names outside `OWN_TOOLS_MODELS` and also lists other
+    models is not recognised, and proxies do not pass `X-Arty-Other-Account` on, so give its address as
+    `ARTY_BASE_URL` or add its names to `OWN_TOOLS_MODELS`;
+  - an app key's raw forward to a connection never adds the header; there the only lock is that app keys reach an
+    Arty connection only for active admin accounts;
+  - demoting or disabling an admin ends their sessions and app keys, but a reply already streaming from Arty
+    finishes that one turn (including any actions); every new request after that is refused.
 - **Undoing a send or a delete**: when Arty holds an email send or a delete for its 10 second undo window, an
   admin chatting with an Arty model sees a bar above the chat, "Sending held: ... in 7 s" with **Undo**, which stops
   just that item (`POST /v1/held/{id}/undo`). Saying "undo" in the chat works too, and now only for that chat, because
@@ -46,6 +65,16 @@ How to link them:
   admin the note adds that Arty may offer to answer later in its own reply: say yes and the answer is kept under
   **Settings > Arty later** instead of waiting. The note appears only for models on the Arty connection, and a wait
   check that fails shows nothing.
+- **PC models**: while a reply comes from a model on the local engine, starfire tells Arty (`POST /v1/pc-session`,
+  under a new random name for each reply) so Arty keeps its background work off the GPU for a model that needs the
+  PC. It renews for 5 minutes when the reply starts, around each tool step and every 10 seconds of silence, and for
+  30 seconds as the reply's text arrives (at most every 10 seconds). A finished reply holds for 5 minutes for the
+  next message; a reply that breaks off or is stopped ends at once. A renewal that fails is tried again after 2
+  seconds, then waits twice as long each time up to a minute, and the reply itself never waits for it; after Arty
+  restarts, the next renewal takes the session again. When Arty refuses a renewal (a 4xx answer other than 429),
+  starfire stops renewing for that reply. Arty answers that other models need nothing, and starfire then
+  stops asking for that reply. A reply keeps going and is saved when the tab is closed, so its session lasts until
+  it ends.
 - **Answers for later**: **Settings > Arty later** (admins only) lists the questions waiting for the GPU and the
   answers Arty got back with (`GET /v1/later`), and cancels one that is still waiting (`DELETE /v1/later/{id}`). The
   answer is also in Arty's Updates and its own chat history.

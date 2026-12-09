@@ -6,6 +6,7 @@ import re
 
 import httpx
 
+import arty_account
 from main_model import main_model
 from helper_tasks import thinks_by_default
 from ollama_runner import fixed_context, for_runner
@@ -644,9 +645,13 @@ async def stream_chat_once(base_url: str, api_key: str | None, model: str, messa
 async def _stream_from(base_url: str, api_key: str | None, model: str, messages: list[dict],
                        system: str | None, options: dict | None, tools: list[dict] | None = None,
                        think: bool | None = None, max_bytes: int | None = None, chat_id: str = ""):
+    if arty_account.is_refused(base_url, model):
+        logger.info("%s: refused an Arty request from an account that isn't an active admin", model)
+        yield ("error", arty_account.OWNER_ONLY)
+        return
     provider = _detect_provider(base_url)
     url = build_chat_url(base_url)
-    headers = build_headers(api_key, base_url)
+    headers = {**build_headers(api_key, base_url), **arty_account.account_headers(base_url, model)}
     if chat_id:
         headers = {**headers, ARTY_CHAT_ID_HEADER: chat_id}
     if max_bytes is not None:

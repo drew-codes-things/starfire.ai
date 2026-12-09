@@ -277,3 +277,87 @@ def test_a_reply_in_a_chat_without_an_id_stops_when_its_account_is_disabled_or_r
     streamed = events(answer["response"].text)
     assert ", second part" not in [event.get("delta") for event in streamed]
     assert routes.CLOSED_ACCOUNT_STOPPED_REPLY in [event.get("error") for event in streamed]
+
+
+def ask_in_thread(client, endpoint, session_id, question, turn_id, answer):
+    def ask():
+        answer["response"] = client.post("/api/chat_stream", json={
+            "endpoint_id": endpoint.id, "model": MODEL, "messages": question,
+            "session_id": session_id, "reply_index": 1, "turn_id": turn_id})
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    return asking
+
+
+def test_a_turn_stopped_while_the_run_is_writing_is_cancelled_and_not_saved(app, held_replies):
+    endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
+    sam_id = auth_routes.users.find_by_email("sam@example.com").id
+    with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
+        signed_in(sam, "sam@example.com")
+        session_id, question = chat_with_question(sam)
+        asking = ask_in_thread(sam, endpoint, session_id, question, "turn-a", {})
+        assert wait_for(lambda: sam.get(f"/api/chat/sessions/{session_id}").json().get("running_reply"))
+        assert sam.post("/api/chat/turns/turn-a/stop").json() == {"stopped": True}
+        asking.join(WAIT_SECONDS)
+        assert wait_for(lambda: sam.get(f"/api/chat/sessions/{session_id}").json().get("running_reply") is None)
+    assert [message["role"] for message in saved_messages(sam_id, session_id)] == ["user"]
+
+
+def test_a_turn_stopped_during_the_checks_never_starts_or_places_a_reply(app, held_replies, monkeypatch):
+    endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
+    sam_id = auth_routes.users.find_by_email("sam@example.com").id
+    in_checks, leave_checks = threading.Event(), threading.Event()
+
+    async def slow_checks(*args, **kwargs):
+        in_checks.set()
+        while not leave_checks.is_set():
+            await asyncio.sleep(POLL_SECONDS)
+        return None
+
+    monkeypatch.setattr(routes.screen_checks, "declined_request", slow_checks)
+    held_replies.set()
+    with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
+        signed_in(sam, "sam@example.com")
+        session_id, question = chat_with_question(sam)
+        answer = {}
+        asking = ask_in_thread(sam, endpoint, session_id, question, "turn-b", answer)
+        assert in_checks.wait(WAIT_SECONDS)
+        assert sam.post("/api/chat/turns/turn-b/stop").json() == {"stopped": False}
+        leave_checks.set()
+        asking.join(WAIT_SECONDS)
+        assert sam.get(f"/api/chat/sessions/{session_id}").json().get("running_reply") is None
+        assert events(answer["response"].text) == [{"done": True}]
+    assert [message["role"] for message in saved_messages(sam_id, session_id)] == ["user"]
+
+
+def test_a_stop_that_arrives_before_the_request_wins(app, held_replies):
+    endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
+    sam_id = auth_routes.users.find_by_email("sam@example.com").id
+    held_replies.set()
+    with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
+        signed_in(sam, "sam@example.com")
+        session_id, question = chat_with_question(sam)
+        assert sam.post("/api/chat/turns/turn-c/stop").status_code == 200
+        answer = {}
+        ask_in_thread(sam, endpoint, session_id, question, "turn-c", answer).join(WAIT_SECONDS)
+        assert events(answer["response"].text) == [{"done": True}]
+        assert sam.get(f"/api/chat/sessions/{session_id}").json().get("running_reply") is None
+    assert [message["role"] for message in saved_messages(sam_id, session_id)] == ["user"]
+
+
+def test_a_temporary_chat_stream_with_a_turn_id_still_streams(app, held_replies):
+    endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
+    held_replies.set()
+    with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
+        signed_in(sam, "sam@example.com")
+        response = sam.post("/api/chat_stream", json={
+            "endpoint_id": endpoint.id, "model": MODEL, "turn_id": "turn-d",
+            "messages": [{"role": "user", "content": "hi"}]})
+        assert [e.get("delta") for e in events(response.text) if "delta" in e] == ["first part", ", second part"]
+
+
+def test_a_turn_id_that_is_too_long_is_refused(app):
+    with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
+        signed_in(sam, "sam@example.com")
+        assert sam.post("/api/chat/turns/" + "x" * 65 + "/stop").status_code == 400
