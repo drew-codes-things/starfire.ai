@@ -877,6 +877,38 @@ test('the length-limit notes are taken off whatever trails them and never sent, 
   assert.match(source('chatMessages.js'), /speakText\(withoutCutOffNote\(getText\(\)\)\)/);
 });
 
+test('a message goes to the server with the whole second it was written, or no time when that is unknown', () => {
+  assert.equal(logic.sentSeconds('2026-12-04T17:40:00.999Z'), Date.UTC(2026, 11, 4, 17, 40, 0) / 1000);
+  assert.equal(logic.sentSeconds(undefined), null);
+  assert.equal(logic.sentSeconds('not a date'), null);
+  assert.equal(logic.sentSeconds(1796000000), null);
+});
+
+function loadChatSend() {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const anything = () => new Proxy(function () {}, { get: (_, key) => (key === Symbol.toPrimitive ? () => '' : anything()), apply: () => anything() });
+  const context = vm.createContext({ console, Date, JSON, Math, Number, module: undefined, window: {}, document: anything(),
+    els: anything(), localStorage: anything(), $: anything });
+  for (const file of ['uiLogic.js', 'chatSend.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'static', file), 'utf8'), context, { filename: file });
+  }
+  return context;
+}
+
+test('the chat sent to the server carries when each message was written, and leaves the time off when it is unknown', () => {
+  const sent = loadChatSend().apiMessages([
+    { role: 'user', content: 'book it for tomorrow', created: '2026-12-04T17:40:00.000Z' },
+    { role: 'assistant', content: 'Shall I?', created: '2026-12-04T17:40:05.000Z' },
+    { role: 'user', content: 'yes' },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [
+    { role: 'user', content: 'book it for tomorrow', time: Date.UTC(2026, 11, 4, 17, 40, 0) / 1000 },
+    { role: 'assistant', content: 'Shall I?', time: Date.UTC(2026, 11, 4, 17, 40, 5) / 1000 },
+    { role: 'user', content: 'yes' },
+  ]);
+});
+
 test('a staying switch named in a message gives the picker that model', () => {
   assert.deepEqual(logic.persistedChoice({ endpoint_id: 'e1', model: 'qwen3:14b', persist: true }), { endpoint_id: 'e1', model: 'qwen3:14b' });
   assert.equal(logic.persistedChoice({ endpoint_id: 'e1', model: 'qwen3:14b' }), null);

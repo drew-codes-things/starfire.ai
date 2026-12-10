@@ -165,6 +165,8 @@ function apiMessages(list) {
   return list.map(m => {
     const message = { role: m.role, content: m.role === 'assistant' ? withoutCutOffNote(m.content) : m.content };
     if (m.attachments && m.attachments.length) message.attachments = m.attachments.map(a => a.id);
+    const sent = sentSeconds(m.created);
+    if (sent !== null) message.time = sent;
     return message;
   });
 }

@@ -853,6 +853,13 @@ const CUT_OFF_NOTE = '\n\n(This reply hit the length limit and was cut off here.
 
 const THINKING_ONLY_NOTE = 'The model used its whole length limit on thinking and wrote no answer. Try again or ask for a shorter answer.';
 
+const SENT_MS_PER_SECOND = 1000;
+
+function sentSeconds(created) {
+  const moment = typeof created === 'string' ? Date.parse(created) : NaN;
+  return Number.isFinite(moment) && moment > 0 ? Math.floor(moment / SENT_MS_PER_SECOND) : null;
+}
+
 function withoutCutOffNote(text) {
   if (typeof text !== 'string') return text;
   const kept = text.trimEnd();
@@ -888,7 +895,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     attachedFileBlock,
     persistedChoice,
-    isLocalMediaUrl, isCodeLanguageClass, toolOutcome, toolOutcomeLine, CUT_OFF_NOTE, THINKING_ONLY_NOTE, withoutCutOffNote, isCutOffNote,
+    isLocalMediaUrl, isCodeLanguageClass, toolOutcome, toolOutcomeLine, CUT_OFF_NOTE, THINKING_ONLY_NOTE, withoutCutOffNote, isCutOffNote, sentSeconds,
     modelAccessSummary, OFFLINE_WORD, isOfflineModel, withoutOffline, offlineTooltip, offlineNotice, sameModelSet,
     groupModelsByConnection, REMOTE_SECTION, splitByRemote, accessSections, accessMatchesSearch, ticksFromAccess, modelListToSave, modelAccessCount,
     accessBoxState, accessModelTags, toggleModelTick, switchEverything, droppedRestrictedNote, keptControlsShown, selectShown,
