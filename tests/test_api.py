@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -266,6 +267,42 @@ def test_a_pull_goes_to_the_stored_backend(client, monkeypatch, tmp_path):
     assert response.status_code == 200
     assert "success" in response.text
     assert asked == ["127.0.0.1:11434/api/pull"]
+
+
+def a_server_answering_every_pull_with(monkeypatch, status, body):
+    def handle(request):
+        return httpx.Response(status, text=body)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(model_endpoints.httpx, "AsyncClient",
+                        lambda *args, **kwargs: real_client(*args, transport=httpx.MockTransport(handle), **kwargs))
+
+
+def test_a_pull_the_server_refuses_with_a_page_instead_of_progress_reports_an_error(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(routes.config, "ollama_base_url", None)
+    stored_endpoints(monkeypatch, tmp_path, "http://127.0.0.1:11434")
+    a_server_answering_every_pull_with(monkeypatch, 502, "<html>Bad Gateway</html>")
+    response = client.post("/api/hardware/pull", json={"model": "nomic-embed-text"})
+    events = [json.loads(line[len("data: "):]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert any("error" in event and "502" in event["error"] for event in events), response.text
+
+
+def test_a_pull_the_server_refuses_with_a_json_error_reports_that_error(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(routes.config, "ollama_base_url", None)
+    stored_endpoints(monkeypatch, tmp_path, "http://127.0.0.1:11434")
+    a_server_answering_every_pull_with(monkeypatch, 404, '{"error": "pull model manifest: file does not exist"}')
+    response = client.post("/api/hardware/pull", json={"model": "no-such-model"})
+    assert "file does not exist" in response.text
+
+
+@pytest.mark.parametrize("body", ["null", "5", '"text"', "[1, 2]", "true"])
+def test_a_pull_the_server_refuses_with_a_bare_json_value_still_reports_an_error(client, monkeypatch, tmp_path, body):
+    monkeypatch.setattr(routes.config, "ollama_base_url", None)
+    stored_endpoints(monkeypatch, tmp_path, "http://127.0.0.1:11434")
+    a_server_answering_every_pull_with(monkeypatch, 502, body)
+    response = client.post("/api/hardware/pull", json={"model": "nomic-embed-text"})
+    events = [json.loads(line[len("data: "):]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert any("error" in event and "502" in event["error"] for event in events if isinstance(event, dict)), response.text
 
 
 def test_backend_status_reports_nothing_running_when_the_configured_server_is_down(client, monkeypatch):

@@ -27,7 +27,8 @@
   usable by the model as a tool too
 - Fully local image/audio/video generation (ComfyUI/Piper, no API key, no hosted moderation)
   with a hosted-API fallback when configured
-- Hardware detection (RAM/VRAM capacity, CPU/GPU/RAM identity and speed, cross-platform) with
+- Hardware detection (RAM/VRAM capacity, CPU/GPU/RAM identity and speed, every GPU listed with its
+  own memory, container memory limits, Apple Silicon unified memory; cross-platform) with
   model-fit suggestions and one-click pulls with progress bars
 - Incremental markdown rendering while responses stream; markdown, sanitiser, syntax
   highlighting and the IBM Plex fonts are bundled in `static/vendor/`, so the UI makes no

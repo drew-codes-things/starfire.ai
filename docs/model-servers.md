@@ -89,8 +89,24 @@ Settings → Hardware detects this machine's RAM/VRAM (capacity - does a model f
 CPU/GPU/RAM identity and speed (roughly, will it run well?), then suggests which common
 Ollama-pullable models should actually work - instead of guessing and hitting an
 out-of-memory error or a model that swaps to disk and crawls. Detection works on Linux, macOS,
-and Windows; GPU VRAM/name needs `nvidia-smi` (NVIDIA only), and RAM speed/type needs
-`dmidecode` **and root** on Linux specifically (macOS/Windows can read it as a normal user).
+and Windows. It describes the machine starfire itself runs on, which is not the machine behind a
+remote model server.
+
+- **RAM** is what starfire may use: inside a container or under a systemd `MemoryMax`, the
+  memory limit is shown (with the machine's own total beside it) instead of the host's RAM.
+- **GPUs** are listed one by one with their own memory and how much of it is free right now. NVIDIA
+  cards are read with `nvidia-smi` (given up to 20 seconds to wake a sleeping card); on Linux, AMD
+  cards are read from the kernel (`mem_info_vram_total`), and Intel and unread NVIDIA cards are
+  named from the kernel and `lspci`. Cards that share system RAM (Intel integrated graphics, AMD
+  APUs with a small video carve-out) are named but not used for sizing, since Ollama normally
+  runs on the CPU there. On Windows, AMD and Intel cards are named from WMI without a memory size.
+  If `nvidia-smi` is installed but fails, or an NVIDIA card is present without it, the tab says so
+  instead of quietly treating the machine as CPU-only.
+- **Apple Silicon** is sized by the share of unified memory macOS lets the GPU use (about two
+  thirds up to 32 GB of RAM, three quarters above), not by all of it.
+- **RAM speed/type** needs `dmidecode` **and root** on Linux (it also cannot be read inside a
+  container or most virtual machines); macOS/Windows can read it as a normal user, though Apple
+  Silicon reports the memory type but no speed.
 
 **Model server status** is also shown here, naming the backend that answered (Ollama or
 ArtyEngine). If Ollama is installed but nothing is running, a **Start Ollama**

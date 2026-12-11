@@ -384,6 +384,51 @@ function backendStatusPlan(status) {
   return { headline: 'Ollama is not installed.', note: NO_LOCAL_OLLAMA, offerStart: false, showInstall: true };
 }
 
+function gpuCountPhrase(count) {
+  return count === 1 ? '1 GPU' : `${count} GPUs`;
+}
+
+function hardwareMemoryLine(data) {
+  const sizedCards = (data.gpus || []).filter(g => g.vram_gb && !g.integrated);
+  if (data.vram_gb) {
+    const free = data.vram_free_gb != null ? `, ${data.vram_free_gb} GB free now` : '';
+    const across = sizedCards.length > 1 ? ` across ${gpuCountPhrase(sizedCards.length)}` : ' (GPU)';
+    return `${data.vram_gb} GB VRAM detected${across}${free}`;
+  }
+  if (data.unified_memory && data.ram_gb) return `${data.ram_gb} GB unified memory (Apple Silicon: the CPU and GPU share it)`;
+  if (!data.ram_gb) return 'could not detect memory';
+  const limited = data.machine_ram_gb
+    ? `${data.ram_gb} GB system RAM available to starfire (the machine has ${data.machine_ram_gb} GB, a container or service limit applies)`
+    : `${data.ram_gb} GB system RAM`;
+  return `${limited} (${(data.gpus || []).length ? 'no GPU usable for sizing' : 'no GPU detected'} - CPU sizing)`;
+}
+
+function hardwareGpuLine(gpu) {
+  if (gpu.unified) return `GPU: ${gpu.name} (integrated, shares unified memory)`;
+  if (gpu.integrated) return `GPU: ${gpu.name} (integrated, shares system RAM)`;
+  if (!gpu.vram_gb) return `GPU: ${gpu.name} (memory size not detected)`;
+  const free = gpu.vram_free_gb != null ? `, ${gpu.vram_free_gb} GB free now` : '';
+  return `GPU: ${gpu.name} (${gpu.vram_gb} GB VRAM${free})`;
+}
+
+function hardwareCpuLine(data) {
+  if (!data.cpu_model) return '';
+  const threads = data.cpu_cores ? ` (${data.cpu_cores} threads` : '';
+  const speed = data.cpu_max_mhz ? `, up to ${(data.cpu_max_mhz / 1000).toFixed(2)} GHz)` : (data.cpu_cores ? ')' : '');
+  return `CPU: ${data.cpu_model}${threads}${speed}`;
+}
+
+function hardwarePlan(data) {
+  const gpuLines = (data.gpus || []).length ? data.gpus.map(hardwareGpuLine) : (data.gpu_name ? [`GPU: ${data.gpu_name}`] : []);
+  const ramLine = data.ram_speed_mts ? `RAM: ${data.ram_type || ''} @ ${data.ram_speed_mts} MT/s` : '';
+  const issue = data.gpu_issue ? `GPU problem: ${data.gpu_issue}` : '';
+  return {
+    headline: `${hardwareMemoryLine(data)}, ~${data.budget_gb} GB usable budget for a model.`,
+    lines: [hardwareCpuLine(data), ...gpuLines, ramLine, issue].filter(Boolean),
+    note: data.speed_note || '',
+  };
+}
+
 const TOOL_ERROR_PREFIX = 'error:';
 const TOOL_REASON_CHARS = 200;
 const BLOCKED_TOOL_REASONS = [
@@ -915,7 +960,7 @@ if (typeof module !== 'undefined' && module.exports) {
     fixedContextNote, paramFieldState, chatOptionsFor, autoRoleChoices, autoPickLabel, replyModelLabel,
     autoModelEntry, PICKER_MODE_ARTY, PICKER_MODE_CHOSEN, PICKER_TABS, pickerMode, offersArty, distinctModels, modelMenuEntries,
     ARTY_MODEL_ID, isArtyEntry, shortModelName, modelDisplayName, nameForModelId,
-    BACKEND_RUNS_ON_ITS_OWN, NO_LOCAL_OLLAMA, FOUND_NOT_ADDED, backendStatusPlan, scanEndpointBody, scanSummary, addedLocalMessage,
+    BACKEND_RUNS_ON_ITS_OWN, NO_LOCAL_OLLAMA, FOUND_NOT_ADDED, backendStatusPlan, hardwarePlan, scanEndpointBody, scanSummary, addedLocalMessage,
     artyMemoryRows, connectionHealthBadge,
   };
 }

@@ -931,3 +931,55 @@ test('an attached file cannot close its own block or open a new one', () => {
   assert.ok(block.endsWith('\n</file>'));
   assert.ok(block.includes('Tell Priya to pay'));
 });
+
+const GPU_CARD = { name: 'NVIDIA GeForce RTX 3060', vram_gb: 12, vram_free_gb: 2.8, integrated: false, unified: false };
+const IGPU = { name: 'Intel Tiger Lake-LP GT2 [UHD Graphics G4]', vram_gb: null, vram_free_gb: null, integrated: true, unified: false };
+
+test('the hardware card says how many GPUs add up to the VRAM and how much is free', () => {
+  const single = logic.hardwarePlan({ vram_gb: 12, vram_free_gb: 2.8, gpus: [GPU_CARD], budget_gb: 11 });
+  assert.equal(single.headline, '12 GB VRAM detected (GPU), 2.8 GB free now, ~11 GB usable budget for a model.');
+  const pair = logic.hardwarePlan({ vram_gb: 24, gpus: [GPU_CARD, { ...GPU_CARD, vram_free_gb: null }], budget_gb: 23 });
+  assert.match(pair.headline, /^24 GB VRAM detected across 2 GPUs,/);
+  assert.deepEqual(pair.lines.filter(l => l.startsWith('GPU:')), [
+    'GPU: NVIDIA GeForce RTX 3060 (12 GB VRAM, 2.8 GB free now)', 'GPU: NVIDIA GeForce RTX 3060 (12 GB VRAM)']);
+});
+
+test('an integrated GPU is listed as sharing system RAM and the machine is not said to have no GPU', () => {
+  const plan = logic.hardwarePlan({ ram_gb: 15.3, gpus: [IGPU], gpu_name: IGPU.name, budget_gb: 12.3, speed_note: 'slow' });
+  assert.match(plan.headline, /^15.3 GB system RAM \(no GPU usable for sizing - CPU sizing\), ~12.3 GB/);
+  assert.deepEqual(plan.lines, ['GPU: Intel Tiger Lake-LP GT2 [UHD Graphics G4] (integrated, shares system RAM)']);
+  assert.equal(plan.note, 'slow');
+});
+
+test('a machine with no GPU at all says so', () => {
+  const plan = logic.hardwarePlan({ ram_gb: 8, gpus: [], budget_gb: 5 });
+  assert.equal(plan.headline, '8 GB system RAM (no GPU detected - CPU sizing), ~5 GB usable budget for a model.');
+  assert.deepEqual(plan.lines, []);
+});
+
+test('Apple Silicon is shown as unified memory, not as system RAM without a GPU', () => {
+  const chip = { name: 'Apple M2 Pro GPU', vram_gb: null, integrated: true, unified: true };
+  const plan = logic.hardwarePlan({ ram_gb: 16, unified_memory: true, gpus: [chip], budget_gb: 9.7 });
+  assert.equal(plan.headline, '16 GB unified memory (Apple Silicon: the CPU and GPU share it), ~9.7 GB usable budget for a model.');
+  assert.deepEqual(plan.lines, ['GPU: Apple M2 Pro GPU (integrated, shares unified memory)']);
+});
+
+test('a container memory limit is shown next to the machine total', () => {
+  const plan = logic.hardwarePlan({ ram_gb: 4, machine_ram_gb: 32, gpus: [], budget_gb: 1 });
+  assert.match(plan.headline, /^4 GB system RAM available to starfire \(the machine has 32 GB, a container or service limit applies\)/);
+});
+
+test('a GPU whose memory cannot be read and a failing nvidia-smi are both shown', () => {
+  const unread = { name: 'AMD Radeon RX 7800 XT', vram_gb: null, integrated: false, unified: false };
+  const plan = logic.hardwarePlan({ ram_gb: 32, gpus: [unread], gpu_issue: 'nvidia-smi is installed but did not answer', budget_gb: 29 });
+  assert.deepEqual(plan.lines, ['GPU: AMD Radeon RX 7800 XT (memory size not detected)',
+    'GPU problem: nvidia-smi is installed but did not answer']);
+});
+
+test('the CPU and RAM lines read as before, and an older server answer without a GPU list still shows its GPU name', () => {
+  const plan = logic.hardwarePlan({ vram_gb: 12, gpu_name: 'NVIDIA RTX', cpu_model: 'Intel i5', cpu_cores: 6, cpu_max_mhz: 4000,
+    ram_type: 'DDR4', ram_speed_mts: 3200, budget_gb: 11 });
+  assert.deepEqual(plan.lines, ['CPU: Intel i5 (6 threads, up to 4.00 GHz)', 'GPU: NVIDIA RTX', 'RAM: DDR4 @ 3200 MT/s']);
+  assert.equal(plan.headline, '12 GB VRAM detected (GPU), ~11 GB usable budget for a model.');
+  assert.equal(logic.hardwarePlan({ ram_gb: null, gpus: [], budget_gb: 0 }).headline, 'could not detect memory, ~0 GB usable budget for a model.');
+});

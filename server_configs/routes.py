@@ -2604,6 +2604,7 @@ async def pull_model(body: dict):
             async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0)) as client:
                 async with client.stream("POST", ollama_url.rstrip("/") + "/api/pull",
                                            json={"model": model, "stream": True}) as r:
+                    reported_error = False
                     async for line in r.aiter_lines():
                         if not line.strip():
                             continue
@@ -2611,7 +2612,12 @@ async def pull_model(body: dict):
                             obj = json.loads(line)
                         except json.JSONDecodeError:
                             continue
+                        if not isinstance(obj, dict):
+                            continue
+                        reported_error = reported_error or "error" in obj
                         yield _sse_line(obj)
+                    if r.is_error and not reported_error:
+                        yield _sse_line({"error": f"the model server answered {r.status_code} to the pull"})
         except httpx.HTTPError as e:
             yield _sse_line({"error": str(e)})
 
