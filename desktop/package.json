@@ -11,7 +11,8 @@
     "dist": "electron-builder --linux dir",
     "appimage": "electron-builder --linux AppImage",
     "installer": "electron-builder --win nsis --x64",
-    "deb": "electron-builder --linux deb --x64"
+    "deb": "electron-builder --linux deb --x64",
+    "build:mac": "electron-builder --mac dmg zip"
   },
   "license": "Apache-2.0",
   "author": {
@@ -84,6 +85,26 @@
           ]
         }
       ]
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "starfire uses the microphone when you tap the voice button in chat."
+      },
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "starfire-${version}-${arch}-mac.${ext}"
+    },
+    "dmg": {
+      "artifactName": "starfire-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
