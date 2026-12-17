@@ -70,7 +70,8 @@ the first time:
 
 Never turn Gatekeeper off for this. The tray icon is in the menu bar, and clicking the Dock icon brings the window
 back. starfire asks for the microphone the first time you use the voice button in chat, and not before. The app
-carries only an ad hoc signature, so macOS may ask again after an update. The unsigned-executable-memory entitlement was dropped; the first Mac launch must confirm the app still runs.
+carries only an ad hoc signature, so macOS may ask again after an update. The unsigned-executable-memory
+entitlement was dropped; the first Mac launch must confirm the app still runs.
 
 The `.deb`, the AppImage, the installer and the disk image are attached to the desktop release on the
 [starfire.ai releases page](https://github.com/drew-codes-things/starfire.ai/releases), or you can build them yourself
@@ -266,8 +267,9 @@ accounts get no note.
   more). Your address, shortcut and pairing are kept.
 - When a newer starfire Desktop is out, the window shows "Version X is available" with a link that opens the release
   page in your browser, and only when that release has a build for your system (the `.dmg` or `-mac.zip` for your Mac's
-  processor, the `.exe` on Windows, the `.AppImage` on Linux). Dismiss hides it until the next version. Your starfire server looks the release up on GitHub
-  (at most once every 6 hours, or again after 15 minutes when GitHub could not be reached) and the page checks shortly
+  processor, the `.exe` on Windows, the `.AppImage` for your Linux processor). Older starfire Desktop versions that do
+  not report their system skip that check. Dismiss hides it until the next version. Your starfire server looks the
+  release up on GitHub (at most once every 6 hours, or again after 15 minutes when GitHub could not be reached) and the page checks shortly
   after it opens, then once a day; nothing is downloaded or installed. Turn it off on this PC with **Tell me when a
   new starfire Desktop is out** in Settings (on by default); a server admin can turn it off for everyone with
   `DESKTOP_UPDATE_CHECK=false`.

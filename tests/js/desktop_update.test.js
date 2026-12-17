@@ -159,16 +159,32 @@ test('each system is offered only a release that has its own build', () => {
   assert.equal(offered(only(), MAC_ARM), false);
   assert.equal(offered({ ...NEWER, assets: undefined }, MAC_ARM), false);
   assert.equal(offered({ ...NEWER, assets: 'starfire-1.2.0-arm64.dmg' }, MAC_ARM), false);
-  assert.equal(offered(NEWER, null), false);
+  assert.equal(offered(only('starfire-1.2.0-x86_64.AppImage'), { platform: 'linux', arch: 'arm64' }), false);
+  assert.equal(offered(only('starfire-1.2.0-arm64.AppImage'), { platform: 'linux', arch: 'x64' }), false);
+  assert.equal(offered(only('starfire-1.2.0-arm64.AppImage'), { platform: 'linux', arch: 'arm64' }), true);
+  assert.equal(offered(only('starfire-1.2.0-aarch64.AppImage'), { platform: 'linux', arch: 'arm64' }), true);
+  assert.equal(offered(only('starfire-1.2.0-x86_64.AppImage'), { platform: 'linux', arch: 'ia32' }), false);
 });
 
 test('outside starfire Desktop nothing is scheduled and the server is never asked', async () => {
-  for (const win of [{}, { starfireDesktopApp: {} }, desktopWindow('nope'), desktopWindow('1.1.0', {})]) {
+  for (const win of [{}, { starfireDesktopApp: {} }, desktopWindow('nope')]) {
     const state = await started({ win });
     assert.equal(state.isStarted, false);
     assert.deepEqual(state.timers.later, []);
     assert.deepEqual(state.timers.repeats, []);
     assert.deepEqual(state.asked, []);
+  }
+});
+
+test('an older Desktop that exposes only its version still gets the notice, with no build check', async () => {
+  const state = await started({ win: { starfireDesktopApp: { version: '1.1.0' } }, answer: { ...NEWER, assets: undefined } });
+  assert.equal(state.isStarted, true);
+  await runFirstCheck(state);
+  assert.equal(noticeIn(state.doc).find('span').textContent, 'Version 1.2.0 is available');
+  assert.equal(desktopUpdateToShow(NEWER, '1.1.0', '', null) !== null, true);
+  assert.equal(desktopUpdateToShow(NEWER, '1.2.0', '', null), null);
+  for (const target of [{ platform: 'freebsd', arch: 'x64' }, { platform: 'linux' }]) {
+    assert.notEqual(desktopUpdateToShow(NEWER, '1.1.0', '', desktopAppTarget({ starfireDesktopApp: { version: '1.1.0', ...target } })), null, JSON.stringify(target));
   }
 });
 
