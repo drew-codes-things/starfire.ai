@@ -13,9 +13,11 @@ const { shouldNotify, replyNotification } = require('./src/notify');
 const { parseLaunchArgs } = require('./src/launch');
 const { createWindowManager } = require('./src/windows');
 const { createTray } = require('./src/tray');
+const { registerDockActivate } = require('./src/activate');
+const { resolvePermission } = require('./src/microphone');
 const { STARFIRE_PARTITION, LOCAL_PARTITION } = require('./src/webPreferences');
 
-const { app, Menu, Notification, Tray, nativeImage, globalShortcut, ipcMain, session } = electron;
+const { app, Menu, Notification, Tray, nativeImage, globalShortcut, ipcMain, session, systemPreferences } = electron;
 
 const APP_ID = 'app.starfire.desktop';
 const PAGES_DIR = path.join(__dirname, 'pages');
@@ -23,6 +25,7 @@ const PRELOAD_PATH = path.join(__dirname, 'preload.js');
 const WEB_PRELOAD_PATH = path.join(__dirname, 'preload-web.js');
 const ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
 const TRAY_ICON_PATH = path.join(__dirname, 'assets', 'tray.png');
+const TRAY_TEMPLATE_ICON_PATH = path.join(__dirname, 'assets', 'trayTemplate.png');
 const CONNECTED_PAUSE_MS = 700;
 const SETTINGS_PAGE = 'settings.html';
 const TRY_NEEDS_A_CLICK = { ok: false, error: 'Click Try it in this window to try the link.' };
@@ -44,7 +47,8 @@ function setAutostart(enabled) {
 function installStarfireSession() {
   const starfire = session.fromPartition(STARFIRE_PARTITION);
   starfire.setPermissionRequestHandler((contents, permission, callback, details) => {
-    callback(isPermissionAllowed(permission, details.requestingUrl, controller.get().address, details));
+    const allowed = isPermissionAllowed(permission, details.requestingUrl, controller.get().address, details);
+    resolvePermission({ allowed, permission, platform: process.platform, systemPreferences }).then(callback);
   });
   starfire.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => (
     isPermissionAllowed(permission, requestingOrigin, controller.get().address, details)
@@ -186,6 +190,7 @@ function startApp() {
     Menu,
     nativeImage,
     iconPath: TRAY_ICON_PATH,
+    templateIconPath: TRAY_TEMPLATE_ICON_PATH,
     shortcutLabel: () => (controller.shortcutProblem() ? '' : controller.get().shortcut),
     actions: {
       open: () => windows.showMain(),
@@ -203,6 +208,7 @@ function startApp() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  registerDockActivate({ app, platform: process.platform, getWindows: () => windows });
   app.on('second-instance', (event, argv) => handleLaunch(argv));
   app.on('before-quit', () => windows && windows.markQuitting());
   app.on('window-all-closed', () => {});
