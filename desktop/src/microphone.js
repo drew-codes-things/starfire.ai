@@ -5,13 +5,13 @@ const GRANTED = 'granted';
 
 async function ensureMicrophoneAccess({ platform, systemPreferences }) {
   if (platform !== 'darwin') return true;
-  const status = systemPreferences.getMediaAccessStatus(MICROPHONE);
-  if (status === GRANTED) return true;
-  if (status !== NOT_DETERMINED) return false;
   try {
+    const status = systemPreferences.getMediaAccessStatus(MICROPHONE);
+    if (status === GRANTED) return true;
+    if (status !== NOT_DETERMINED) return false;
     return await systemPreferences.askForMediaAccess(MICROPHONE);
   } catch (error) {
-    console.error(`Could not ask for microphone access: ${error.message}`);
+    console.error(`Could not check or ask for microphone access: ${error.message}`);
     return false;
   }
 }

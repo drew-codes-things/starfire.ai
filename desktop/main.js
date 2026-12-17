@@ -10,7 +10,7 @@ const { registerIpc } = require('./src/ipc');
 const { isPageBridgeChanged, registerWebBridge, registerVersionAnswer, registerReplyNotice } = require('./src/webBridge');
 const { isLocalPageUrl, isPermissionAllowed } = require('./src/navigation');
 const { shouldNotify, replyNotification } = require('./src/notify');
-const { parseLaunchArgs } = require('./src/launch');
+const { parseLaunchArgs, isHiddenLaunch } = require('./src/launch');
 const { createWindowManager } = require('./src/windows');
 const { createTray } = require('./src/tray');
 const { registerDockActivate } = require('./src/activate');
@@ -48,7 +48,7 @@ function installStarfireSession() {
   const starfire = session.fromPartition(STARFIRE_PARTITION);
   starfire.setPermissionRequestHandler((contents, permission, callback, details) => {
     const allowed = isPermissionAllowed(permission, details.requestingUrl, controller.get().address, details);
-    resolvePermission({ allowed, permission, platform: process.platform, systemPreferences }).then(callback);
+    resolvePermission({ allowed, permission, platform: process.platform, systemPreferences }).then(callback, () => callback(false));
   });
   starfire.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => (
     isPermissionAllowed(permission, requestingOrigin, controller.get().address, details)
@@ -202,7 +202,7 @@ function startApp() {
 
   const launch = parseLaunchArgs(process.argv);
   if (launch.quickAsk) windows.showQuickAsk();
-  else if (!launch.hidden || !controller.get().address) windows.showMain();
+  else if (!isHiddenLaunch({ argv: process.argv, platform: process.platform, app }) || !controller.get().address) windows.showMain();
 }
 
 if (!app.requestSingleInstanceLock()) {

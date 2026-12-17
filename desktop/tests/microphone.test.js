@@ -64,3 +64,8 @@ test('only an allowed media request asks the system, at the moment it is made', 
   assert.equal(await resolvePermission({ allowed: true, permission: 'media', platform: 'darwin', systemPreferences }), true);
   assert.equal(systemPreferences.calls.asked, 1);
 });
+
+test('a throwing status check refuses cleanly', async () => {
+  const systemPreferences = { getMediaAccessStatus: () => { throw new Error('no status'); }, askForMediaAccess: async () => true };
+  assert.equal(await ensureMicrophoneAccess({ platform: 'darwin', systemPreferences }), false);
+});

@@ -10,9 +10,17 @@ function fakeApp() {
 test('on a Mac, clicking the Dock icon shows the main window', () => {
   const app = fakeApp();
   const shown = [];
-  registerDockActivate({ app, platform: 'darwin', getWindows: () => ({ showMain: () => shown.push('main') }) });
+  registerDockActivate({ app, platform: 'darwin', getWindows: () => ({ focusConnect: () => false, showMain: () => shown.push('main') }) });
   app.handlers.get('activate')();
   assert.deepEqual(shown, ['main']);
+});
+
+test('on a Mac, an open connect window is focused instead of opening the main window', () => {
+  const app = fakeApp();
+  const shown = [];
+  registerDockActivate({ app, platform: 'darwin', getWindows: () => ({ focusConnect: () => true, showMain: () => shown.push('main') }) });
+  app.handlers.get('activate')();
+  assert.deepEqual(shown, []);
 });
 
 test('a Dock click before the app has started does nothing', () => {

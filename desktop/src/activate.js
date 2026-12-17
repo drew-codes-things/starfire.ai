@@ -2,7 +2,8 @@ function registerDockActivate({ app, platform, getWindows }) {
   if (platform !== 'darwin') return;
   app.on('activate', () => {
     const windows = getWindows();
-    if (windows) windows.showMain();
+    if (!windows) return;
+    if (!windows.focusConnect()) windows.showMain();
   });
 }
 

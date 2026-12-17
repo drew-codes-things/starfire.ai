@@ -67,3 +67,11 @@ test('reloading with no starfire window open does nothing', () => {
   const { manager } = build();
   assert.doesNotThrow(() => manager.reloadMain());
 });
+
+test('focusConnect reports whether a connect window was open and focuses it', () => {
+  const { manager, windows } = build();
+  assert.equal(manager.focusConnect(), false);
+  manager.showConnect('first-run');
+  assert.equal(manager.focusConnect(), true);
+  assert.equal(windows.length, 1);
+});

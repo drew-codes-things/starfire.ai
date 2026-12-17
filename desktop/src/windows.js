@@ -262,6 +262,14 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
     if (main) main.webContents.reload();
   }
 
+  function focusConnect() {
+    if (!connect) return false;
+    if (connect.isMinimized()) connect.restore();
+    connect.show();
+    connect.focus();
+    return true;
+  }
+
   function mainIsFocused() {
     return Boolean(main) && main.isFocused();
   }
@@ -273,6 +281,7 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
   return {
     showMain,
     showConnect,
+    focusConnect,
     closeConnect,
     showSettings,
     showQuickAsk,

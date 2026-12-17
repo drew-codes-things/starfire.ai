@@ -6,4 +6,9 @@ function parseLaunchArgs(argv) {
   return { quickAsk: args.includes(QUICK_ASK_FLAG), hidden: args.includes(HIDDEN_FLAG) };
 }
 
-module.exports = { parseLaunchArgs, QUICK_ASK_FLAG, HIDDEN_FLAG };
+function isHiddenLaunch({ argv, platform, app }) {
+  if (parseLaunchArgs(argv).hidden) return true;
+  return platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin === true;
+}
+
+module.exports = { parseLaunchArgs, isHiddenLaunch, QUICK_ASK_FLAG, HIDDEN_FLAG };

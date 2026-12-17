@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { parseLaunchArgs } = require('../src/launch');
+const { parseLaunchArgs, isHiddenLaunch } = require('../src/launch');
 const { isLocalPageUrl } = require('../src/navigation');
 const { deliverQuestion } = require('../src/quickask');
 const { pickKeyEvent } = require('../src/ipc');
@@ -12,6 +12,22 @@ test('launch flags are read from the command line', () => {
   assert.deepEqual(parseLaunchArgs(['x', '--quick-ask']), { quickAsk: true, hidden: false });
   assert.deepEqual(parseLaunchArgs(['x', '--hidden']), { quickAsk: false, hidden: true });
   assert.deepEqual(parseLaunchArgs(undefined), { quickAsk: false, hidden: false });
+});
+
+test('on a Mac a login launch stays hidden because Electron drops the arguments there', () => {
+  const atLogin = { getLoginItemSettings: () => ({ wasOpenedAtLogin: true }) };
+  const byHand = { getLoginItemSettings: () => ({ wasOpenedAtLogin: false }) };
+  assert.equal(isHiddenLaunch({ argv: ['x'], platform: 'darwin', app: atLogin }), true);
+  assert.equal(isHiddenLaunch({ argv: ['x'], platform: 'darwin', app: byHand }), false);
+  assert.equal(isHiddenLaunch({ argv: ['x', '--hidden'], platform: 'darwin', app: byHand }), true);
+});
+
+test('on Linux and Windows only the flag hides the window and the login settings are not read', () => {
+  const app = { getLoginItemSettings: () => { throw new Error('must not be read'); } };
+  for (const platform of ['linux', 'win32']) {
+    assert.equal(isHiddenLaunch({ argv: ['x'], platform, app }), false, platform);
+    assert.equal(isHiddenLaunch({ argv: ['x', '--hidden'], platform, app }), true, platform);
+  }
 });
 
 test('only files directly inside the pages folder count as the app\'s own pages', () => {
