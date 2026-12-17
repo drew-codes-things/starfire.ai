@@ -32,7 +32,7 @@ contain one.
 **Debian, Ubuntu and relatives (.deb, recommended on Linux)**
 
 ```bash
-sudo apt install ./starfire_1.0.0_amd64.deb
+sudo apt install ./starfire_1.2.0_amd64.deb
 ```
 
 Run it from the folder that holds the file. This installs starfire under `/opt/starfire`, a `starfire` command, a menu
@@ -42,8 +42,8 @@ entry (Network) and the icon. Start it from the menu or with `starfire`.
 
 ```bash
 sudo apt install libfuse2t64     # only needed once, on Debian 13 and recent Ubuntu; older releases call it libfuse2
-chmod +x starfire-1.0.0-x86_64.AppImage
-./starfire-1.0.0-x86_64.AppImage
+chmod +x starfire-1.2.0-x86_64.AppImage
+./starfire-1.2.0-x86_64.AppImage
 ```
 
 To get a menu entry, copy the file to `~/Applications/starfire.AppImage` and add
@@ -52,11 +52,27 @@ To get a menu entry, copy the file to `~/Applications/starfire.AppImage` and add
 
 **Windows**
 
-Run `starfire-Setup-1.0.0.exe`. It installs for your user only (no administrator rights), lets you pick the folder and
+Run `starfire-Setup-1.2.0.exe`. It installs for your user only (no administrator rights), lets you pick the folder and
 starts starfire when it finishes. The installer is not signed, so Windows SmartScreen warns first: choose **More info**,
 then **Run anyway**.
 
-The `.deb`, the AppImage and the installer are attached to the desktop release on the
+**macOS**
+
+Open `starfire-1.2.0-x64.dmg` (Intel Macs) or `starfire-1.2.0-arm64.dmg` (Apple Silicon) and drag starfire to
+Applications. A `-mac.zip` of the same app is there too. Apple Silicon is untested: the Mac build has not been run on
+either kind of Mac yet. The app is not notarised, because that needs a paid Apple developer account, so macOS blocks it
+the first time:
+
+1. Open Applications, right-click **starfire** and choose **Open**, then **Open** again in the dialog.
+2. If macOS 15 or later only offers **Done**, open **System Settings > Privacy & Security**, scroll to the message
+   about starfire and choose **Open Anyway**, then confirm with your password.
+3. Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/starfire.app`.
+
+Never turn Gatekeeper off for this. The tray icon is in the menu bar, and clicking the Dock icon brings the window
+back. starfire asks for the microphone the first time you use the voice button in chat, and not before. The app
+carries no developer signature, so macOS may ask again after an update.
+
+The `.deb`, the AppImage, the installer and the disk image are attached to the desktop release on the
 [starfire.ai releases page](https://github.com/drew-codes-things/starfire.ai/releases), or you can build them yourself
 (see [Build](#build)).
 
@@ -245,8 +261,9 @@ accounts get no note.
 - The starfire web app updates with your server: when the server is updated, the app shows the new version the next time
   you open or reload it. Nothing to install.
 - The desktop shell itself (the window, tray, shortcut and link) has no built-in updater. For a new release, download it and
-  install it over the old one: `sudo apt install ./starfire_<new version>_amd64.deb`, replace the AppImage file, or run
-  the new Windows installer. Your address, shortcut and pairing are kept.
+  install it over the old one: `sudo apt install ./starfire_<new version>_amd64.deb`, replace the AppImage file, run
+  the new Windows installer, or drag the new app over the old one on a Mac (the Gatekeeper steps above are needed once
+  more). Your address, shortcut and pairing are kept.
 - When a newer starfire Desktop is out, the window shows "Version X is available" with a link that opens the release
   page in your browser. Dismiss hides it until the next version. Your starfire server looks the release up on GitHub
   (at most once every 6 hours, or again after 15 minutes when GitHub could not be reached) and the page checks shortly
@@ -397,6 +414,7 @@ shortcut there), toast notifications, and the Arty Desktop link (Arty Desktop 1.
 cd desktop
 npm ci
 ./build-app.sh        # runs the tests, then builds release/starfire-<version>-x86_64.AppImage and release/starfire_<version>_amd64.deb
+./build-app-mac.sh    # on a Mac only: runs the tests, then builds release/starfire-<version>-<arch>.dmg and -mac.zip for that Mac's processor
 ```
 
 `npm test` runs the unit tests (Node 20 or newer, nothing else to install). `npm start` runs the app from source.
