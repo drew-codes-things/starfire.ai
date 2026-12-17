@@ -1,5 +1,12 @@
-function createTray({ Tray, Menu, nativeImage, iconPath, actions, shortcutLabel }) {
-  const tray = new Tray(nativeImage.createFromPath(iconPath));
+function loadTrayImage({ nativeImage, platform, iconPath, templateIconPath }) {
+  if (platform !== 'darwin') return nativeImage.createFromPath(iconPath);
+  const image = nativeImage.createFromPath(templateIconPath);
+  image.setTemplateImage(true);
+  return image;
+}
+
+function createTray({ Tray, Menu, nativeImage, platform = process.platform, iconPath, templateIconPath, actions, shortcutLabel }) {
+  const tray = new Tray(loadTrayImage({ nativeImage, platform, iconPath, templateIconPath }));
   tray.setToolTip('starfire');
 
   function refresh() {
