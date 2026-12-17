@@ -4,6 +4,9 @@ const DESKTOP_UPDATE_FIRST_CHECK_MS = 5000;
 const DESKTOP_UPDATE_EVERY_MS = 24 * 60 * 60 * 1000;
 const DESKTOP_UPDATE_DISMISSED_KEY = 'sf_desktop_update_dismissed';
 const DESKTOP_RELEASE_PAGE = 'https://github.com/drew-codes-things/starfire.ai/releases/tag/desktop-v';
+const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
+const DESKTOP_ARCHITECTURES = new Set(['x64', 'arm64', 'ia32', 'arm']);
+const DESKTOP_ASSET_VERSION = '(\\d{1,6}(?:\\.\\d{1,6}){0,3})';
 const DESKTOP_VERSION_TEXT = /^(?:desktop-)?v?(\d{1,6}(?:\.\d{1,6}){0,3})$/;
 
 function desktopVersionParts(text) {
@@ -29,13 +32,36 @@ function desktopAppVersion(win) {
   return desktopVersionParts(version) ? version : '';
 }
 
+function desktopAppTarget(win) {
+  const desktopApp = win ? win.starfireDesktopApp : null;
+  if (!desktopApp || !DESKTOP_PLATFORMS.has(desktopApp.platform)) return null;
+  if (!DESKTOP_ARCHITECTURES.has(desktopApp.arch)) return null;
+  return { platform: desktopApp.platform, arch: desktopApp.arch };
+}
+
+function desktopAssetPattern(target) {
+  if (target.platform === 'darwin') return new RegExp(`^starfire-${DESKTOP_ASSET_VERSION}-${target.arch}(?:\\.dmg|-mac\\.zip)$`);
+  if (target.platform === 'win32') return new RegExp(`^starfire-Setup-${DESKTOP_ASSET_VERSION}\\.exe$`);
+  return new RegExp(`^starfire-${DESKTOP_ASSET_VERSION}(?:-[A-Za-z0-9_]+)?\\.AppImage$`);
+}
+
+function hasBuildFor(answer, target) {
+  if (!target || !Array.isArray(answer.assets)) return false;
+  const pattern = desktopAssetPattern(target);
+  return answer.assets.some((name) => {
+    const found = typeof name === 'string' ? pattern.exec(name) : null;
+    return found !== null && found[1] === answer.version;
+  });
+}
+
 function isDesktopReleasePage(url, version) {
   return typeof url === 'string' && url === DESKTOP_RELEASE_PAGE + version;
 }
 
-function desktopUpdateToShow(answer, currentVersion, dismissedVersion) {
+function desktopUpdateToShow(answer, currentVersion, dismissedVersion, target) {
   if (!answer || answer.check !== true || !isNewerDesktopVersion(answer.version, currentVersion)) return null;
   if (!isDesktopReleasePage(answer.url, answer.version) || answer.version === dismissedVersion) return null;
+  if (!hasBuildFor(answer, target)) return null;
   return { version: answer.version, url: answer.url };
 }
 
@@ -100,9 +126,9 @@ function createDesktopUpdateNotice({ document, writeDismissed }) {
   return { show };
 }
 
-async function checkDesktopUpdate({ fetchLatest, currentVersion, storage, notice, log }) {
+async function checkDesktopUpdate({ fetchLatest, currentVersion, target, storage, notice, log }) {
   try {
-    const update = desktopUpdateToShow(await fetchLatest(), currentVersion, readDismissedVersion(storage));
+    const update = desktopUpdateToShow(await fetchLatest(), currentVersion, readDismissedVersion(storage), target);
     if (update) notice.show(update);
     return update;
   } catch (error) {
@@ -113,9 +139,10 @@ async function checkDesktopUpdate({ fetchLatest, currentVersion, storage, notice
 
 function startDesktopUpdateCheck({ win, document, fetchLatest, storage, timers, log }) {
   const currentVersion = desktopAppVersion(win);
-  if (!currentVersion) return false;
+  const target = desktopAppTarget(win);
+  if (!currentVersion || !target) return false;
   const notice = createDesktopUpdateNotice({ document, writeDismissed: (version) => saveDismissedVersion(storage, version) });
-  const check = () => checkDesktopUpdate({ fetchLatest, currentVersion, storage, notice, log });
+  const check = () => checkDesktopUpdate({ fetchLatest, currentVersion, target, storage, notice, log });
   timers.setTimeout(check, DESKTOP_UPDATE_FIRST_CHECK_MS);
   timers.setInterval(check, DESKTOP_UPDATE_EVERY_MS);
   return true;
@@ -124,6 +151,6 @@ function startDesktopUpdateCheck({ win, document, fetchLatest, storage, timers, 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     DESKTOP_UPDATE_FIRST_CHECK_MS, DESKTOP_UPDATE_EVERY_MS, DESKTOP_UPDATE_DISMISSED_KEY,
-    isNewerDesktopVersion, desktopAppVersion, desktopUpdateToShow, createDesktopUpdateNotice, startDesktopUpdateCheck,
+    isNewerDesktopVersion, desktopAppVersion, desktopAppTarget, desktopUpdateToShow, createDesktopUpdateNotice, startDesktopUpdateCheck,
   };
 }

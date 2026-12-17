@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 import tracemalloc
 import zlib
@@ -29,6 +30,10 @@ RELEASE_PAGE = "https://github.com/drew-codes-things/starfire.ai/releases/tag/"
 def release(tag, draft=False, prerelease=False, **extra):
     return {"tag_name": tag, "draft": draft, "prerelease": prerelease,
             "html_url": "https://example.org/elsewhere", **extra}
+
+
+def asset(name):
+    return {"name": name, "browser_download_url": "https://example.org/elsewhere/" + name}
 
 
 PUBLISHED = [release("v1.2.0"), release("desktop-v1.0.0"), release("v1.1.0"), release("desktop-v1.1.0"),
@@ -68,12 +73,25 @@ class Clock:
 
 
 def test_the_newest_desktop_release_is_picked_from_the_desktop_tags_only():
-    assert desktop_updates.latest_desktop_release(PUBLISHED) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}
+    assert desktop_updates.latest_desktop_release(PUBLISHED) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}
+
+
+def test_the_names_of_the_release_files_come_along_and_only_plain_names_do():
+    names = ["starfire-1.1.0-arm64.dmg", "starfire-Setup-1.1.0.exe", "starfire-1.1.0-x86_64.AppImage"]
+    odd = [asset("../../evil"), asset("a b"), {"name": 5}, {"url": "x"}, "starfire.dmg", None, asset("x" * 129)]
+    entry = release("desktop-v1.1.0", assets=[asset(name) for name in names] + odd)
+    assert desktop_updates.latest_desktop_release([entry]) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": names}
+    assert desktop_updates.latest_desktop_release([release("desktop-v1.1.0", assets="starfire.dmg")])["assets"] == []
+
+
+def test_no_more_than_fifty_file_names_are_kept():
+    entry = release("desktop-v1.1.0", assets=[asset(f"starfire-{index}.dmg") for index in range(80)])
+    assert len(desktop_updates.latest_desktop_release([entry])["assets"]) == desktop_updates.MAX_ASSET_NAMES
 
 
 def test_versions_compare_as_numbers_not_as_text():
     found = desktop_updates.latest_desktop_release([release("desktop-v1.9.0"), release("desktop-v1.10.0")])
-    assert found == {"version": "1.10.0", "url": RELEASE_PAGE + "desktop-v1.10.0"}
+    assert found == {"version": "1.10.0", "url": RELEASE_PAGE + "desktop-v1.10.0", "assets": []}
 
 
 def test_drafts_pre_releases_odd_tags_and_odd_entries_are_skipped():
@@ -81,7 +99,7 @@ def test_drafts_pre_releases_odd_tags_and_odd_entries_are_skipped():
                 release("desktop-v7.0.0-beta"), release("desktop-v6"), release("desktop-vx.y"),
                 release("desktop-v5.0.0/../../evil"), {"tag_name": 5}, "desktop-v4.0.0", None, [],
                 release("v3.0.0"), release("desktop-v1.0.0")]
-    assert desktop_updates.latest_desktop_release(releases) == {"version": "6", "url": RELEASE_PAGE + "desktop-v6"}
+    assert desktop_updates.latest_desktop_release(releases) == {"version": "6", "url": RELEASE_PAGE + "desktop-v6", "assets": []}
     assert desktop_updates.latest_desktop_release([release("v2.0.0")]) is None
     assert desktop_updates.latest_desktop_release([]) is None
 
@@ -89,7 +107,7 @@ def test_drafts_pre_releases_odd_tags_and_odd_entries_are_skipped():
 def test_only_ascii_digits_make_a_desktop_version():
     assert desktop_updates.latest_desktop_release([release("desktop-v\u0661.\u0662")]) is None
     found = desktop_updates.latest_desktop_release([release("desktop-v\u0661.\u0662"), release("desktop-v\uff19.0"), release("desktop-v1.0")])
-    assert found == {"version": "1.0", "url": RELEASE_PAGE + "desktop-v1.0"}
+    assert found == {"version": "1.0", "url": RELEASE_PAGE + "desktop-v1.0", "assets": []}
 
 
 def test_a_release_list_that_is_not_a_list_is_a_failed_check():
@@ -100,7 +118,7 @@ def test_a_release_list_that_is_not_a_list_is_a_failed_check():
 
 def test_the_check_is_one_https_request_with_no_cookies_or_ids():
     seen = []
-    assert fetched(answering(seen=seen)) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}
+    assert fetched(answering(seen=seen)) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}
     assert len(seen) == 1
     sent = seen[0]
     assert sent.method == "GET"
@@ -163,7 +181,7 @@ def test_a_small_compressed_answer_is_refused_too():
 def test_the_default_transport_reaches_only_public_addresses(monkeypatch):
     seen = []
     monkeypatch.setattr(desktop_updates, "public_only_transport", lambda: answering(seen=seen))
-    assert asyncio.run(desktop_updates.fetch_latest()) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}
+    assert asyncio.run(desktop_updates.fetch_latest()) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}
     assert len(seen) == 1
 
 
@@ -189,7 +207,7 @@ def paged(pages, seen):
 def test_a_desktop_release_behind_a_full_page_of_server_releases_is_still_found():
     seen = []
     pages = [server_releases(desktop_updates.RELEASES_PER_PAGE), server_releases(5, 200) + [release("desktop-v1.1.0")]]
-    assert fetched(paged(pages, seen)) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}
+    assert fetched(paged(pages, seen)) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}
     assert [request.url.params["page"] for request in seen] == ["1", "2"]
     assert {request.url.params["per_page"] for request in seen} == {str(desktop_updates.RELEASES_PER_PAGE)}
 
@@ -200,7 +218,7 @@ def test_paging_stops_at_a_full_page_that_holds_a_desktop_release():
     later = [server_releases(desktop_updates.RELEASES_PER_PAGE, 100 * page) + [release(f"desktop-v9.{page}.0")]
              for page in range(2, 6)]
     assert len(first) == desktop_updates.RELEASES_PER_PAGE
-    assert fetched(paged([first, *later], seen)) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}
+    assert fetched(paged([first, *later], seen)) == {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}
     assert len(seen) == 1
 
 
@@ -253,7 +271,7 @@ def test_the_answer_is_kept_for_six_hours():
 
 def test_a_failed_check_logs_one_line_keeps_the_last_answer_and_waits_before_trying_again(caplog):
     clock = Clock()
-    outcomes = [{"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}, desktop_updates.ReleaseCheckFailed("GitHub answered 403"),
+    outcomes = [{"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}, desktop_updates.ReleaseCheckFailed("GitHub answered 403"),
                 httpx.ConnectError("offline")]
 
     async def fetch():
@@ -288,7 +306,7 @@ def test_callers_at_the_same_moment_share_one_check():
     async def fetch():
         calls.append(1)
         await asyncio.sleep(0.01)
-        return {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}
+        return {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}
 
     async def together():
         releases = desktop_updates.DesktopReleases(fetch=fetch, clock=Clock())
@@ -320,7 +338,7 @@ def checks(monkeypatch):
 
     async def fetch():
         calls.append(1)
-        return {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}
+        return {"version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}
     monkeypatch.setattr(desktop_updates, "releases", desktop_updates.DesktopReleases(fetch=fetch))
     return calls
 
@@ -334,7 +352,7 @@ def signed_in(app):
 def test_a_signed_in_page_learns_the_newest_desktop_release(app, checks):
     answer = signed_in(app).get("/api/desktop/latest")
     assert answer.status_code == 200
-    assert answer.json() == {"check": True, "version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0"}
+    assert answer.json() == {"check": True, "version": "1.1.0", "url": RELEASE_PAGE + "desktop-v1.1.0", "assets": []}
 
 
 def test_a_signed_out_caller_is_refused_and_nothing_is_fetched(app, checks):
@@ -346,7 +364,7 @@ def test_a_signed_out_caller_is_refused_and_nothing_is_fetched(app, checks):
 def test_the_setting_turns_the_check_off_and_nothing_is_fetched(app, checks, monkeypatch):
     monkeypatch.setattr(config, "desktop_update_check", False)
     answer = signed_in(app).get("/api/desktop/latest")
-    assert answer.json() == {"check": False, "version": None, "url": None}
+    assert answer.json() == {"check": False, "version": None, "url": None, "assets": []}
     assert checks == []
 
 
@@ -361,7 +379,7 @@ def test_an_unknown_release_answers_with_no_version(app, monkeypatch):
     async def fetch():
         raise desktop_updates.ReleaseCheckFailed("offline")
     monkeypatch.setattr(desktop_updates, "releases", desktop_updates.DesktopReleases(fetch=fetch))
-    assert signed_in(app).get("/api/desktop/latest").json() == {"check": True, "version": None, "url": None}
+    assert signed_in(app).get("/api/desktop/latest").json() == {"check": True, "version": None, "url": None, "assets": []}
 
 
 def test_the_server_serves_the_route_before_the_static_files():

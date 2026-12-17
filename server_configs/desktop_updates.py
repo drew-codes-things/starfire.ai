@@ -22,6 +22,8 @@ MAX_RELEASE_PAGES = 5
 RELEASE_PAGE = "https://github.com/drew-codes-things/starfire.ai/releases/tag/"
 DESKTOP_TAG_PREFIX = "desktop-v"
 DESKTOP_VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}")
+ASSET_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
+MAX_ASSET_NAMES = 50
 CHECK_EVERY_SECONDS = 6 * 60 * 60
 RETRY_AFTER_FAILURE_SECONDS = 15 * 60
 TIMEOUT_SECONDS = 5.0
@@ -36,7 +38,16 @@ class ReleaseCheckFailed(Exception):
     pass
 
 
-def desktop_release(entry) -> tuple[tuple[int, ...], str, str] | None:
+def asset_names(entry: dict) -> list[str]:
+    assets = entry.get("assets")
+    if not isinstance(assets, list):
+        return []
+    names = (asset.get("name") for asset in assets if isinstance(asset, dict))
+    plain = [name for name in names if isinstance(name, str) and ASSET_NAME.fullmatch(name)]
+    return plain[:MAX_ASSET_NAMES]
+
+
+def desktop_release(entry) -> tuple[tuple[int, ...], str, str, list[str]] | None:
     if not isinstance(entry, dict) or entry.get("draft") or entry.get("prerelease"):
         return None
     tag = entry.get("tag_name")
@@ -45,7 +56,7 @@ def desktop_release(entry) -> tuple[tuple[int, ...], str, str] | None:
     version = tag[len(DESKTOP_TAG_PREFIX):]
     if not DESKTOP_VERSION.fullmatch(version):
         return None
-    return tuple(int(part) for part in version.split(".")), version, tag
+    return tuple(int(part) for part in version.split(".")), version, tag, asset_names(entry)
 
 
 def latest_desktop_release(releases) -> dict | None:
@@ -54,8 +65,8 @@ def latest_desktop_release(releases) -> dict | None:
     found = [release for release in map(desktop_release, releases) if release is not None]
     if not found:
         return None
-    _, version, tag = max(found, key=lambda release: release[0])
-    return {"version": version, "url": RELEASE_PAGE + tag}
+    _, version, tag, assets = max(found, key=lambda release: release[0])
+    return {"version": version, "url": RELEASE_PAGE + tag, "assets": assets}
 
 
 async def read_capped(response: httpx.Response) -> bytes:
@@ -139,6 +150,8 @@ releases = DesktopReleases()
 @router.get("/desktop/latest")
 async def latest_desktop():
     if not config.desktop_update_check:
-        return {"check": False, "version": None, "url": None}
+        return {"check": False, "version": None, "url": None, "assets": []}
     found = await releases.latest()
-    return {"check": True, "version": found["version"] if found else None, "url": found["url"] if found else None}
+    if not found:
+        return {"check": True, "version": None, "url": None, "assets": []}
+    return {"check": True, **found}

@@ -4,7 +4,7 @@ const DESKTOP_VERSION = /^\d{1,6}(\.\d{1,6}){0,3}$/;
 const desktopVersion = ipcRenderer.sendSync('starfire-web:version');
 
 if (typeof desktopVersion === 'string' && DESKTOP_VERSION.test(desktopVersion)) {
-  contextBridge.exposeInMainWorld('starfireDesktopApp', { version: desktopVersion });
+  contextBridge.exposeInMainWorld('starfireDesktopApp', { version: desktopVersion, platform: process.platform, arch: process.arch });
 }
 
 const isOffered = ipcRenderer.sendSync('starfire-web:allowed') === true;
