@@ -8,11 +8,13 @@ const path = require('node:path');
 const STATIC = path.join(__dirname, '..', '..', 'static');
 const {
   DESKTOP_UPDATE_FIRST_CHECK_MS, DESKTOP_UPDATE_EVERY_MS, DESKTOP_UPDATE_DISMISSED_KEY,
-  isNewerDesktopVersion, desktopAppVersion, desktopUpdateToShow, createDesktopUpdateNotice, startDesktopUpdateCheck,
+  isNewerDesktopVersion, desktopAppVersion, desktopAppTarget, desktopUpdateToShow, createDesktopUpdateNotice, startDesktopUpdateCheck,
 } = require(path.join(STATIC, 'desktopUpdateLogic.js'));
 
 const RELEASE_PAGE = 'https://github.com/drew-codes-things/starfire.ai/releases/tag/';
-const NEWER = { check: true, version: '1.2.0', url: `${RELEASE_PAGE}desktop-v1.2.0` };
+const ALL_ASSETS = ['starfire-1.2.0-x64.dmg', 'starfire-1.2.0-x64-mac.zip', 'starfire-1.2.0-arm64.dmg', 'starfire-Setup-1.2.0.exe', 'starfire-1.2.0-x86_64.AppImage', 'starfire_1.2.0_amd64.deb'];
+const NEWER = { check: true, version: '1.2.0', url: `${RELEASE_PAGE}desktop-v1.2.0`, assets: ALL_ASSETS };
+const MAC_ARM = { platform: 'darwin', arch: 'arm64' };
 
 class FakeElement {
   constructor(tag) {
@@ -66,8 +68,8 @@ function timersFake() {
   };
 }
 
-function desktopWindow(version = '1.1.0') {
-  return { starfireDesktopApp: { version } };
+function desktopWindow(version = '1.1.0', target = MAC_ARM) {
+  return { starfireDesktopApp: { version, ...target } };
 }
 
 async function started({ win = desktopWindow(), answer = NEWER, storage = storageFake(), fail = null } = {}) {
@@ -121,19 +123,47 @@ test('the Desktop version comes only from the preload and only in its expected s
 });
 
 test('a notice is due only for a newer release on the starfire.ai release page that was not dismissed', () => {
-  assert.deepEqual(desktopUpdateToShow(NEWER, '1.1.0', ''), { version: '1.2.0', url: NEWER.url });
-  assert.equal(desktopUpdateToShow(NEWER, '1.2.0', ''), null);
-  assert.equal(desktopUpdateToShow(NEWER, '1.1.0', '1.2.0'), null);
-  assert.deepEqual(desktopUpdateToShow(NEWER, '1.1.0', '1.1.5'), { version: '1.2.0', url: NEWER.url });
+  assert.deepEqual(desktopUpdateToShow(NEWER, '1.1.0', '', MAC_ARM), { version: '1.2.0', url: NEWER.url });
+  assert.equal(desktopUpdateToShow(NEWER, '1.2.0', '', MAC_ARM), null);
+  assert.equal(desktopUpdateToShow(NEWER, '1.1.0', '1.2.0', MAC_ARM), null);
+  assert.deepEqual(desktopUpdateToShow(NEWER, '1.1.0', '1.1.5', MAC_ARM), { version: '1.2.0', url: NEWER.url });
   for (const answer of [null, undefined, 'x', {}, { ...NEWER, check: false }, { ...NEWER, version: null }, { ...NEWER, url: null },
     { ...NEWER, url: 'https://example.org/desktop-v1.2.0' }, { ...NEWER, url: 'javascript:alert(1)' },
     { ...NEWER, url: `${RELEASE_PAGE}desktop-v1.2.0"onclick` }, { ...NEWER, url: 'https://github.com/someone/else/releases/tag/desktop-v1.2.0' }]) {
-    assert.equal(desktopUpdateToShow(answer, '1.1.0', ''), null, JSON.stringify(answer));
+    assert.equal(desktopUpdateToShow(answer, '1.1.0', '', MAC_ARM), null, JSON.stringify(answer));
   }
 });
 
+test('the system comes from the preload and only in its expected shape', () => {
+  assert.deepEqual(desktopAppTarget(desktopWindow('1.1.0', MAC_ARM)), MAC_ARM);
+  assert.deepEqual(desktopAppTarget(desktopWindow('1.1.0', { platform: 'win32', arch: 'x64' })), { platform: 'win32', arch: 'x64' });
+  for (const target of [{}, { platform: 'freebsd', arch: 'x64' }, { platform: 'darwin', arch: 'ppc' }, { platform: 5, arch: 'x64' }, { platform: 'linux' }]) {
+    assert.equal(desktopAppTarget(desktopWindow('1.1.0', target)), null, JSON.stringify(target));
+  }
+  assert.equal(desktopAppTarget(null), null);
+});
+
+test('each system is offered only a release that has its own build', () => {
+  const only = (...assets) => ({ ...NEWER, assets });
+  const offered = (answer, target) => desktopUpdateToShow(answer, '1.1.0', '', target) !== null;
+  assert.equal(offered(only('starfire-1.2.0-arm64.dmg'), MAC_ARM), true);
+  assert.equal(offered(only('starfire-1.2.0-arm64-mac.zip'), MAC_ARM), true);
+  assert.equal(offered(only('starfire-1.2.0-x64.dmg'), MAC_ARM), false);
+  assert.equal(offered(only('starfire-1.2.0-x64.dmg'), { platform: 'darwin', arch: 'x64' }), true);
+  assert.equal(offered(only('starfire-Setup-1.2.0.exe', 'starfire-1.2.0-x86_64.AppImage'), MAC_ARM), false);
+  assert.equal(offered(only('starfire-Setup-1.2.0.exe'), { platform: 'win32', arch: 'x64' }), true);
+  assert.equal(offered(only('starfire-1.2.0-x64.dmg', 'starfire-1.2.0-x86_64.AppImage'), { platform: 'win32', arch: 'x64' }), false);
+  assert.equal(offered(only('starfire-1.2.0-x86_64.AppImage'), { platform: 'linux', arch: 'x64' }), true);
+  assert.equal(offered(only('starfire_1.2.0_amd64.deb', 'starfire-Setup-1.2.0.exe'), { platform: 'linux', arch: 'x64' }), false);
+  assert.equal(offered(only('starfire-1.1.9-arm64.dmg'), MAC_ARM), false);
+  assert.equal(offered(only(), MAC_ARM), false);
+  assert.equal(offered({ ...NEWER, assets: undefined }, MAC_ARM), false);
+  assert.equal(offered({ ...NEWER, assets: 'starfire-1.2.0-arm64.dmg' }, MAC_ARM), false);
+  assert.equal(offered(NEWER, null), false);
+});
+
 test('outside starfire Desktop nothing is scheduled and the server is never asked', async () => {
-  for (const win of [{}, { starfireDesktopApp: {} }, desktopWindow('nope')]) {
+  for (const win of [{}, { starfireDesktopApp: {} }, desktopWindow('nope'), desktopWindow('1.1.0', {})]) {
     const state = await started({ win });
     assert.equal(state.isStarted, false);
     assert.deepEqual(state.timers.later, []);
@@ -174,6 +204,11 @@ test('a newer release shows one plain notice with a link to the release page and
   assert.equal(state.doc.box.children.length, 1);
 });
 
+test('a release without a build for this system shows nothing', async () => {
+  const state = await runFirstCheck(await started({ answer: { ...NEWER, assets: ['starfire-Setup-1.2.0.exe'] } }));
+  assert.equal(noticeIn(state.doc), undefined);
+});
+
 test('dismissing hides the notice for that version only', async () => {
   const storage = storageFake();
   const state = await runFirstCheck(await started({ storage }));
@@ -182,7 +217,7 @@ test('dismissing hides the notice for that version only', async () => {
   assert.equal(storage.values[DESKTOP_UPDATE_DISMISSED_KEY], '1.2.0');
   await state.timers.repeats[0][0]();
   assert.equal(noticeIn(state.doc), undefined);
-  const later = await runFirstCheck(await started({ storage, answer: { ...NEWER, version: '1.3.0', url: `${RELEASE_PAGE}desktop-v1.3.0` } }));
+  const later = await runFirstCheck(await started({ storage, answer: { ...NEWER, version: '1.3.0', url: `${RELEASE_PAGE}desktop-v1.3.0`, assets: ['starfire-1.3.0-arm64.dmg'] } }));
   assert.equal(noticeIn(later.doc).find('span').textContent, 'Version 1.3.0 is available');
 });
 

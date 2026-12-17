@@ -30,7 +30,7 @@ function answerFor({ settings = UNLINKED, onMainPage = true, version = '1.1.0' }
   };
 }
 
-function loadPreload(answers) {
+function loadPreload(answers, system = { platform: 'darwin', arch: 'arm64' }) {
   const exposed = {};
   const sent = [];
   const electron = {
@@ -42,7 +42,7 @@ function loadPreload(answers) {
     },
   };
   const source = fs.readFileSync(path.join(ROOT, 'preload-web.js'), 'utf8');
-  vm.runInNewContext(`(function (require) { ${source} })`, {})((name) => {
+  vm.runInNewContext(`(function (require) { ${source} })`, { process: system })((name) => {
     assert.equal(name, 'electron');
     return electron;
   });
@@ -70,11 +70,13 @@ test('any other page, frame or window learns nothing', () => {
   assert.equal(answerFor({ settings: { ...UNLINKED, address: '' } })(frame(`${ADDRESS}/`)), '');
 });
 
-test('the preload hands the page the version alone, whether or not the Arty link is offered', () => {
+test('the preload hands the page the version and the system, whether or not the Arty link is offered', () => {
   for (const allowed of [false, true]) {
     const { exposed, sent } = loadPreload({ [WEB_CHANNELS.allowed]: allowed, [VERSION_CHANNEL]: '1.1.0' });
-    assert.deepEqual(Object.keys(exposed.starfireDesktopApp), ['version']);
+    assert.deepEqual(Object.keys(exposed.starfireDesktopApp), ['version', 'platform', 'arch']);
     assert.equal(exposed.starfireDesktopApp.version, '1.1.0');
+    assert.equal(exposed.starfireDesktopApp.platform, 'darwin');
+    assert.equal(exposed.starfireDesktopApp.arch, 'arm64');
     assert.deepEqual(Object.keys(exposed).sort(), allowed ? ['starfireDesktopApp', 'starfireDesktopLink'] : ['starfireDesktopApp']);
     const linkChannels = allowed ? [WEB_CHANNELS.allowed] : [WEB_CHANNELS.allowed, WEB_CHANNELS.unlinked];
     assert.deepEqual(sent, [VERSION_CHANNEL, ...linkChannels, NOTICE_CHANNELS.offered]);
