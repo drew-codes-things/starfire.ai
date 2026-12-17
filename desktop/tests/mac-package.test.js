@@ -14,12 +14,14 @@ test('the Mac build makes a disk image and a zip for the machine it runs on', ()
   assert.equal(pkg.build.dmg.artifactName, 'starfire-${version}-${arch}.${ext}');
 });
 
-test('the Mac app is unsigned by identity, with the hardened runtime and its entitlements', () => {
+test('the Mac app has no signing identity, so the after-sign hook signs it ad hoc with the hardened runtime and its entitlements', () => {
   assert.equal(pkg.build.mac.identity, null);
   assert.equal(pkg.build.mac.hardenedRuntime, true);
   assert.equal(pkg.build.mac.gatekeeperAssess, false);
   assert.equal(pkg.build.mac.entitlements, 'build/entitlements.mac.plist');
   assert.equal(pkg.build.mac.entitlementsInherit, 'build/entitlements.mac.plist');
+  assert.equal(pkg.build.afterSign, 'build/afterSign.js');
+  assert.ok(fs.existsSync(path.join(root, pkg.build.afterSign)));
 });
 
 test('the Mac app explains the microphone and asks for nothing else', () => {
@@ -28,10 +30,11 @@ test('the Mac app explains the microphone and asks for nothing else', () => {
   assert.ok(pkg.build.mac.extendInfo.NSMicrophoneUsageDescription.length > 20);
 });
 
-test('the entitlements allow the microphone and the Electron runtime, with no network or camera', () => {
-  for (const key of ['com.apple.security.device.audio-input', 'com.apple.security.cs.allow-jit', 'com.apple.security.cs.allow-unsigned-executable-memory', 'com.apple.security.cs.disable-library-validation']) {
+test('the entitlements allow the microphone and the JIT, with no network or camera', () => {
+  for (const key of ['com.apple.security.device.audio-input', 'com.apple.security.cs.allow-jit', 'com.apple.security.cs.disable-library-validation']) {
     assert.ok(entitlements.includes(`<key>${key}</key>`), key);
   }
+  assert.ok(!entitlements.includes('allow-unsigned-executable-memory'));
   assert.ok(!entitlements.includes('network.client'));
   assert.ok(!entitlements.includes('device.camera'));
   assert.ok(!entitlements.includes('apple-events'));

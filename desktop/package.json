@@ -75,6 +75,7 @@
       "artifactName": "starfire_${version}_${arch}.deb"
     },
     "afterPack": "build/afterPack.js",
+    "afterSign": "build/afterSign.js",
     "win": {
       "icon": "build/icon.png",
       "target": [

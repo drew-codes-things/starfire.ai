@@ -70,7 +70,8 @@ the first time:
 
 Never turn Gatekeeper off for this. The tray icon is in the menu bar, and clicking the Dock icon brings the window
 back. starfire asks for the microphone the first time you use the voice button in chat, and not before. The app
-carries no developer signature, so macOS may ask again after an update.
+carries only an ad hoc signature, so macOS may ask again after an update. Its entitlements are checked on the first
+Mac launch: the app runs without the unsigned-executable-memory one, but that has not been confirmed on a real Mac yet.
 
 The `.deb`, the AppImage, the installer and the disk image are attached to the desktop release on the
 [starfire.ai releases page](https://github.com/drew-codes-things/starfire.ai/releases), or you can build them yourself
