@@ -5,6 +5,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 
 from atomic_io import atomic_write_json, holds_file_lock, read_json_store
+from watch_state import WatchStateStore
 
 VALID_SCHEDULES = {"once", "daily", "weekly", "cron"}
 
@@ -25,6 +26,7 @@ class ScheduledTask:
     next_run: str = ""
     last_run: str = ""
     run_count: int = 0
+    watch: dict = field(default_factory=dict)
 
 @dataclass
 class TaskRun:
@@ -62,6 +64,7 @@ class TaskStore:
                 enabled_builtin_tools=item.get("enabled_builtin_tools", []),
                 next_run=item.get("next_run", ""), last_run=item.get("last_run", ""),
                 run_count=item.get("run_count", 0),
+                watch=item.get("watch") or {},
             ))
         return tasks
 
@@ -107,6 +110,7 @@ class TaskStore:
         if len(remaining) == len(tasks):
             return False
         self._save(remaining)
+        WatchStateStore(os.path.dirname(self.path)).delete(task_id)
         return True
 
 class TaskRunStore:

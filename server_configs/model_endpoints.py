@@ -11,6 +11,7 @@ from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 from config import config
 from logging_setup import logged_address, with_logged_addresses
 from providers import THIS_MACHINE_HOSTS, _detect_provider, _host_match, _ollama_api_root
+from remote_text import with_ordinary_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ async def _greets_as_arty_engine(client: httpx.AsyncClient, server_root: str) ->
     except httpx.HTTPError as error:
         logger.debug("no greeting from %s: %s", logged_address(server_root), with_logged_addresses(repr(error)))
         return False
-    return r.status_code == 200 and r.text.startswith(ARTY_ENGINE_GREETING)
+    return r.status_code == 200 and with_ordinary_encoding(r).text.startswith(ARTY_ENGINE_GREETING)
 
 
 async def _ollama_api_backend(client: httpx.AsyncClient, base_url: str) -> str | None:

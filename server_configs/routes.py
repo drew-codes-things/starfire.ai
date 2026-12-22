@@ -27,6 +27,7 @@ import auth_routes
 import auto_model
 import browser_open
 import builtin_tools
+import change_watch
 import chat_context
 import chat_session_store
 import citations
@@ -81,6 +82,7 @@ from model_endpoints import (LOCAL_SERVER_KINDS, OLLAMA_KIND, ModelEndpointStore
                              lists_ollama_models, ollama_tags_url)
 from ollama_runner import for_runner
 from providers import _host_match, build_models_url
+from remote_text import with_ordinary_encoding
 from task_scheduler import TaskScheduler, compute_next_run
 from upload_limits import MIB, require_room, room_on_disk, too_large
 from task_store import ScheduledTask
@@ -280,8 +282,8 @@ def _tool_context(base_url: str = "", api_key: str | None = None, model: str = "
         run_task_now=_run_task_as_scheduled,
     )
 
-async def _run_task_as_scheduled(task) -> None:
-    await scheduler.run_now(task)
+async def _run_task_as_scheduled(task) -> str:
+    return await scheduler.run_now(task)
 
 _INLINE_MEMORY_RE = re.compile(r"^remember\s*:\s*(.+)$", re.IGNORECASE)
 
@@ -1252,8 +1254,10 @@ class CreateTaskBody(BaseModel):
     model: str = ""
     enabled_mcp_servers: list[str] = []
     enabled_builtin_tools: list[str] = []
+    watch: change_watch.WatchBody | None = None
 
-def _task_chat_fn(endpoint_id, model, prompt, enabled_mcp_servers, enabled_builtin_tools):
+def _task_chat_fn(endpoint_id, model, prompt, enabled_mcp_servers, enabled_builtin_tools, woken: bool = False,
+                  web_chosen: bool = False):
     from agent_loop import run_chat_collected
 
     endpoint_id, model = _renamed_for_a_job(endpoint_id, model)
@@ -1265,6 +1269,9 @@ def _task_chat_fn(endpoint_id, model, prompt, enabled_mcp_servers, enabled_built
     api_key = _api_key_for(endpoint.id, endpoint.provider)
     ctx = _tool_context(base_url=endpoint.base_url, api_key=api_key, model=model, endpoint_id=endpoint.id,
                         policy=approval_policy.get())
+    ctx.untrusted_read = woken
+    if woken:
+        enabled_builtin_tools = builtin_tools.tools_for_a_woken_run(set(enabled_builtin_tools), web_chosen)
     tier = model_capabilities.tool_tier(endpoint.provider, model)
     if remote_rules.applies_to(endpoint, _all_endpoints):
         builtins = remote_rules.allowed_tools(set(enabled_builtin_tools) - builtin_tools.DESKTOP_TOOLS)
@@ -1348,7 +1355,8 @@ async def list_tasks():
         {"id": t.id, "name": t.name, "prompt": t.prompt, "schedule": t.schedule,
          "scheduled_time": t.scheduled_time, "scheduled_day": t.scheduled_day,
          "cron_expression": t.cron_expression, "status": t.status, "endpoint_id": t.endpoint_id,
-         "model": t.model, "next_run": t.next_run, "last_run": t.last_run, "run_count": t.run_count}
+         "model": t.model, "next_run": t.next_run, "last_run": t.last_run, "run_count": t.run_count,
+         **({"watch": change_watch.listed(tasks, user_data.current_user_id.get(), t.id, t.watch)} if t.watch else {})}
         for t in tasks.list()
     ]}
 
@@ -1361,8 +1369,18 @@ async def create_task(body: CreateTaskBody):
         _require_model(body.model, task_endpoint)
     if task_endpoint and body.model:
         await _require_listed_model(task_endpoint, body.model)
+    watch, secret = {}, ""
+    if body.watch:
+        problem = change_watch.problem_with(body.watch, body.schedule)
+        if problem:
+            raise HTTPException(400, problem)
+        if not change_watch.has_room_for_a_watch(tasks):
+            raise HTTPException(409, f"an account can have {change_watch.MAX_WATCHES_PER_ACCOUNT} watches; "
+                                     "delete one first")
+        watch, secret = change_watch.new_config(body.watch)
     try:
-        next_run = compute_next_run(body.schedule, body.scheduled_time, body.scheduled_day, body.cron_expression)
+        next_run = "" if watch.get("kind") == change_watch.WEBHOOK else compute_next_run(
+            body.schedule, body.scheduled_time, body.scheduled_day, body.cron_expression)
     except ValueError as e:
         raise HTTPException(400, str(e))
     task = tasks.add(ScheduledTask(
@@ -1370,9 +1388,26 @@ async def create_task(body: CreateTaskBody):
         scheduled_time=body.scheduled_time, scheduled_day=body.scheduled_day,
         cron_expression=body.cron_expression, endpoint_id=body.endpoint_id, model=body.model,
         enabled_mcp_servers=body.enabled_mcp_servers, enabled_builtin_tools=body.enabled_builtin_tools,
-        next_run=next_run,
+        next_run=next_run, watch=watch,
     ))
-    return {"id": task.id, "next_run": task.next_run}
+    created = {"id": task.id, "next_run": task.next_run}
+    if secret:
+        created["webhook"] = _webhook_with_secret(task.id, secret)
+    return created
+
+def _webhook_with_secret(task_id: str, secret: str) -> dict:
+    return {"path": change_watch.hook_path(user_data.current_user_id.get(), task_id), "secret": secret}
+
+@router.post("/tasks/{task_id}/webhook-secret")
+async def renew_webhook_secret(task_id: str):
+    task = tasks.get(task_id)
+    if not task:
+        raise HTTPException(404, "task not found")
+    if task.watch.get("kind") != change_watch.WEBHOOK:
+        raise HTTPException(400, "only a webhook automation has a secret")
+    watch, secret = change_watch.with_new_secret(task.watch)
+    tasks.update(task_id, watch=watch)
+    return {"webhook": _webhook_with_secret(task_id, secret)}
 
 @router.post("/tasks/{task_id}/pause")
 async def pause_task(task_id: str):
@@ -1392,8 +1427,8 @@ async def run_task_now(task_id: str):
     if not task:
         raise HTTPException(404, "task not found")
     _take_generation(counts_per_day=False)
-    await scheduler.run_now(task)
-    return {"ok": True}
+    note = await scheduler.run_now(task)
+    return {"ok": True, "note": note} if note else {"ok": True}
 
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str):
@@ -2894,7 +2929,7 @@ async def pull_model(body: dict):
                 async with client.stream("POST", ollama_url.rstrip("/") + "/api/pull",
                                            json={"model": model, "stream": True}) as r:
                     reported_error = False
-                    async for line in r.aiter_lines():
+                    async for line in with_ordinary_encoding(r).aiter_lines():
                         if not line.strip():
                             continue
                         try:

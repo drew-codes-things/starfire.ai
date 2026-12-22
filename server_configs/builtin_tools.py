@@ -427,6 +427,9 @@ STATE_CHANGING_ACTIONS = {
     "manage_memory": frozenset({"add", "edit", "delete"}),
     "manage_notes": frozenset({"add", "update", "delete", "toggle_item"}),
 }
+PRIVATE_READ_TOOLS = frozenset({"manage_email", "manage_notes", "manage_memory", "manage_tasks", "search_documents"})
+INTERNET_TOOLS = frozenset({"search_web", "deep_research", "find_image", "generate_audio"})
+TOOLS_NEVER_IN_A_WOKEN_RUN = frozenset({IMAGE_TOOL, VIDEO_TOOL, "github_cli"})
 TOOLS_THAT_ASK_FOR_THEMSELVES = frozenset({"run_shell", "edit_file", "github_cli", SCREEN_TOOL, BROWSER_TOOL, CONTROL_TOOL})
 MAX_APPROVAL_SUMMARY_CHARS = 20_000
 CARD_FIELDS_FIRST = ("action", "to", "account_id", "uid", "folder", "subject", "schedule", "scheduled_time",
@@ -469,7 +472,7 @@ class ToolContext:
     screen_images: list = field(default_factory=list)
     describe_screen: Callable[[dict], Awaitable[str | None]] | None = None
     plan_screen_viewing: Callable[[], Awaitable[screen_look.Viewing]] | None = None
-    run_task_now: Callable[[ScheduledTask], Awaitable[None]] | None = None
+    run_task_now: Callable[[ScheduledTask], Awaitable[str | None]] | None = None
     sources: citations.Ledger = field(default_factory=citations.Ledger)
 
     async def emit(self, event: dict) -> None:
@@ -569,6 +572,12 @@ def tools_for_account(enabled: set[str], ctx: ToolContext) -> set[str]:
     if not may_make_videos(ctx):
         usable.discard(VIDEO_TOOL)
     return usable
+
+def tools_for_a_woken_run(enabled: set[str], web_chosen: bool) -> set[str]:
+    usable = enabled - TOOLS_NEVER_IN_A_WOKEN_RUN
+    if web_chosen:
+        return usable - PRIVATE_READ_TOOLS
+    return usable - INTERNET_TOOLS if usable & PRIVATE_READ_TOOLS else usable
 
 def is_builtin_tool(name: str) -> bool:
     return name in _TOOL_NAMES
@@ -1191,8 +1200,7 @@ async def _manage_tasks(args: dict, ctx: ToolContext) -> str:
         if action == "run_now":
             if ctx.run_task_now is None:
                 return "error: tasks cannot be run from here; run it from the Tasks page"
-            await ctx.run_task_now(task)
-            return "ran"
+            return await ctx.run_task_now(task) or "ran"
     return f"error: unknown action '{action}'"
 
 async def _manage_email(args: dict, ctx: ToolContext) -> str:

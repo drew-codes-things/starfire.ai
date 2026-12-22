@@ -170,11 +170,13 @@ async function refreshTaskList() {
         `<button class="btn ghost" data-act="toggle">${t.status === 'active' ? 'pause' : 'resume'}</button>` +
         `<button class="btn ghost" data-act="run">run now</button>` +
         `<button class="endpoint-remove" type="button" title="Remove" aria-label="Remove">×</button>`;
+      showTaskWatch(li, t.watch, t.id);
       li.querySelector('[data-act="toggle"]').onclick = async () => {
         await fetch(`/api/tasks/${t.id}/${t.status === 'active' ? 'pause' : 'resume'}`, { method: 'POST' });
         await refreshTaskList();
       };
-      li.querySelector('[data-act="run"]').onclick = async () => {
+      const run = li.querySelector('[data-act="run"]');
+      if (run) run.onclick = async () => {
         await fetch(`/api/tasks/${t.id}/run`, { method: 'POST' });
         await refreshTaskList();
         await refreshTaskRunList();
@@ -224,7 +226,7 @@ settingsEls.createTaskBtn.onclick = async () => {
     const r = await fetch('/api/tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: settingsEls.taskName.value.trim(), prompt, schedule,
+        name: settingsEls.taskName.value.trim(), prompt, ...taskWatchBody(schedule),
         scheduled_time: settingsEls.taskTime.value.trim(),
         scheduled_day: settingsEls.taskDay.value.trim(),
         cron_expression: settingsEls.taskCron.value.trim(),
@@ -237,7 +239,7 @@ settingsEls.createTaskBtn.onclick = async () => {
       const { detail } = await r.json().catch(() => ({}));
       throw new Error(detail || 'create failed');
     }
-    settingsEls.taskCreateResult.textContent = 'created';
+    settingsEls.taskCreateResult.textContent = taskCreatedMessage(await r.json());
     settingsEls.taskCreateResult.className = 'settings-hint ok';
     settingsEls.taskName.value = '';
     settingsEls.taskPrompt.value = '';

@@ -10,7 +10,7 @@ STATIC = os.path.join(ROOT, "static")
 PAGES = ["index.html", "login.html", "setup.html"]
 APP_JS_PARTS = ["appState.js", "artyLiveLogic.js", "artyLive.js", "chatMessages.js", "codeBlocks.js", "chatCards.js", "desktopFilesLogic.js",
                 "desktopFiles.js", "chatSend.js", "helperTasks.js",
-                "settings.js", "settingsMemoryTasks.js", "settingsArtyMemory.js", "settingsArtyLater.js", "settingsAppKeys.js",
+                "settings.js", "settingsMemoryTasks.js", "taskWatch.js", "settingsArtyMemory.js", "settingsArtyLater.js", "settingsAppKeys.js",
                 "settingsEmail.js", "settingsNotes.js", "settingsModelAccess.js",
                 "settingsSystem.js", "compare.js", "palette.js",
                 "threadsLogic.js", "threads.js", "app.js"]

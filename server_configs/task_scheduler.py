@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
 
+import change_watch
 import user_data
 import work_scope
 from task_store import ScheduledTask, TaskRun, TaskRunStore, TaskStore
@@ -15,6 +17,8 @@ from thread_store import LOST, LOST_NOTE, STOPPED
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 30
+MAX_RUNS_AT_ONCE = 6
+MAX_RUNS_AT_ONCE_PER_ACCOUNT = 2
 _WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 def compute_next_run(schedule: str, scheduled_time: str = "", scheduled_day: str = "",
@@ -70,7 +74,7 @@ def settle_lost_runs(task_runs: TaskRunStore) -> None:
 def _finish_run(task_runs: TaskRunStore, run_id: str, scope: work_scope.WorkScope, **changes) -> None:
     task_runs.update(run_id, finished=datetime.now(timezone.utc).isoformat(), steps=list(scope.steps), **changes)
 
-async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn) -> None:
+async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn, prompt: str = "", **options) -> bool:
     started = datetime.now(timezone.utc).isoformat()
     parent = work_scope.current.get()
     run = task_runs.add(TaskRun(id="", task_id=task.id, started=started, status="running",
@@ -79,8 +83,8 @@ async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn) -> No
     scope.on_change = lambda: task_runs.update(run.id, steps=list(scope.steps))
 
     async def work() -> str:
-        return await chat_fn(task.endpoint_id, task.model, task.prompt,
-                             task.enabled_mcp_servers, task.enabled_builtin_tools)
+        return await chat_fn(task.endpoint_id, task.model, prompt or task.prompt,
+                             task.enabled_mcp_servers, task.enabled_builtin_tools, **options)
 
     with work_scope.entered(scope):
         job = asyncio.ensure_future(work())
@@ -89,15 +93,18 @@ async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn) -> No
         parent.when_stopped(live.stop)
     try:
         _finish_run(task_runs, run.id, scope, status="ok", output=await job)
+        return True
     except asyncio.CancelledError:
         if not scope.stop_requested:
             raise
         _finish_run(task_runs, run.id, scope, status=STOPPED, note="; ".join(scope.could_not_stop))
         if asyncio.current_task().cancelling():
             raise
+        return True
     except Exception as e:
         logger.warning("task %s (%s) failed: %s", task.id, task.name, e)
         _finish_run(task_runs, run.id, scope, status="error", output=str(e))
+        return False
     finally:
         live_runs.pop(run.id, None)
 
@@ -108,48 +115,165 @@ class TaskScheduler:
         self.chat_fn = chat_fn
         self.user_ids_fn = user_ids_fn
         self._stop = asyncio.Event()
+        self._started: set[str] = set()
+        self._slots = asyncio.Semaphore(MAX_RUNS_AT_ONCE)
+        self._account_slots = defaultdict(lambda: asyncio.Semaphore(MAX_RUNS_AT_ONCE_PER_ACCOUNT))
 
     async def run_loop(self):
-        while not self._stop.is_set():
-            try:
-                await self._tick()
-            except Exception as e:
-                logger.warning("task scheduler tick failed: %s", e)
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=TICK_SECONDS)
-            except asyncio.TimeoutError:
-                logger.debug("task scheduler woke after %ss", TICK_SECONDS)
+        ticks: set[asyncio.Task] = set()
+
+        def tick_ended(tick: asyncio.Task) -> None:
+            ticks.discard(tick)
+            if not tick.cancelled() and tick.exception():
+                logger.warning("task scheduler tick failed: %s", tick.exception())
+
+        try:
+            while not self._stop.is_set():
+                tick = asyncio.create_task(self._tick())
+                ticks.add(tick)
+                tick.add_done_callback(tick_ended)
+                try:
+                    await asyncio.wait_for(self._stop.wait(), timeout=TICK_SECONDS)
+                except asyncio.TimeoutError:
+                    logger.debug("task scheduler woke after %ss", TICK_SECONDS)
+        finally:
+            for tick in ticks:
+                tick.cancel()
+            await asyncio.gather(*ticks, return_exceptions=True)
 
     def stop(self):
         self._stop.set()
 
     async def _tick(self):
         if self.user_ids_fn is None:
-            await self._tick_current_user()
+            await asyncio.gather(*self._start_due_tasks())
             return
+        runs = []
         for user_id in self.user_ids_fn():
             with user_data.run_as(user_id):
                 try:
-                    await self._tick_current_user()
+                    runs += self._start_due_tasks()
                 except Exception as e:
                     logger.warning("task scheduler tick failed for user %s: %s", user_id, e)
+        await asyncio.gather(*runs)
 
-    async def _tick_current_user(self):
-        now = datetime.now(timezone.utc).isoformat()
+    def _start_due_tasks(self) -> list[asyncio.Task]:
+        runs = []
         for task in self.tasks.list():
-            if task.status != "active" or not task.next_run or task.next_run > now:
+            key = change_watch.run_key(self.tasks, task.id)
+            if key in self._started or not self._is_due(task):
                 continue
+            self._started.add(key)
+            run = asyncio.create_task(self._run_in_turn(task.id))
+            run.add_done_callback(lambda _finished, key=key: self._started.discard(key))
+            runs.append(run)
+        return runs
+
+    def _is_due(self, task: ScheduledTask | None) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        return task is not None and task.status == "active" and bool(task.next_run) and task.next_run <= now
+
+    async def _run_in_turn(self, task_id: str) -> None:
+        async with self._account_slots[self.tasks.path], self._slots:
+            try:
+                task = self.tasks.get(task_id)
+                if self._is_due(task):
+                    await self._run_due_task(task)
+            except Exception as e:
+                logger.warning("scheduled task %s failed: %s", task_id, e)
+
+    async def _run_due_task(self, task: ScheduledTask) -> None:
+        if task.schedule == change_watch.WEBHOOK_SCHEDULE:
+            await self._retry_webhook(task)
+        else:
             await self.run_now(task)
 
-    async def run_now(self, task: ScheduledTask) -> None:
-        await _run_task(task, self.task_runs, self.chat_fn)
-        updates = {
-            "last_run": datetime.now(timezone.utc).isoformat(),
-            "run_count": task.run_count + 1,
-        }
+    async def run_now(self, task: ScheduledTask) -> str:
+        if not task.watch:
+            await _run_task(task, self.task_runs, self.chat_fn)
+            self._record_run(task, woke=True)
+            return ""
+        if task.watch.get("kind") == change_watch.WEBHOOK:
+            return change_watch.BY_WEBHOOK
+        key = change_watch.run_key(self.tasks, task.id)
+        if not change_watch.claim(key):
+            return change_watch.BUSY
+        try:
+            return await self._check_then_wake(task)
+        finally:
+            change_watch.release(key)
+
+    async def _check_then_wake(self, task: ScheduledTask) -> str:
+        states = change_watch.state_store(self.tasks)
+        value, failure, change = "", None, None
+        try:
+            value = await change_watch.fetched_value(task.watch)
+        except change_watch.CheckFailed as error:
+            failure = error
+        if not self._still_wanted(task):
+            return change_watch.PAUSED if self.tasks.get(task.id) else ""
+        if failure:
+            change_watch.note_failure(states, task.id, failure)
+        else:
+            change = change_watch.compare(states, task.id, value, change_watch.source_of(task.watch))
+        if change:
+            await self.wake(task, change)
+        else:
+            self._record_run(task, woke=False)
+        return states.get(task.id).get("reason", "")
+
+    def _still_wanted(self, task: ScheduledTask) -> bool:
+        current = self.tasks.get(task.id)
+        return current is not None and current.status in ("active", task.status)
+
+    async def wake(self, task: ScheduledTask, change: change_watch.Change) -> None:
+        if not self._still_wanted(task):
+            return
+        states = change_watch.state_store(self.tasks)
+        change_watch.begin(states, change)
+        next_try = self._next_try(task, change)
+        self.tasks.update(task.id, next_run=next_try)
+        ran = await _run_task(task, self.task_runs, self.chat_fn, prompt=change.prompt(task.prompt),
+                              woken=True, web_chosen=bool(task.watch.get("web")))
+        if self.tasks.get(task.id) is None:
+            return
+        (change_watch.delivered if ran else change_watch.not_delivered)(states, change)
+        self._record_run(task, woke=True)
+        if not ran:
+            self.tasks.update(task.id, next_run=next_try)
+
+    def _next_try(self, task: ScheduledTask, change: change_watch.Change) -> str:
+        if change_watch.may_retry_soon(task.watch, change):
+            return change_watch.retry_time(change)
+        return self._next_scheduled_run(task)
+
+    def _next_scheduled_run(self, task: ScheduledTask) -> str:
+        if task.schedule == change_watch.WEBHOOK_SCHEDULE:
+            return ""
+        return compute_next_run(task.schedule, task.scheduled_time, task.scheduled_day, task.cron_expression)
+
+    async def _retry_webhook(self, task: ScheduledTask) -> None:
+        key = change_watch.run_key(self.tasks, task.id)
+        if not change_watch.claim(key):
+            return
+        try:
+            states = change_watch.state_store(self.tasks)
+            change = change_watch.undelivered(states, task.id, change_watch.source_of(task.watch))
+            if change:
+                await self.wake(task, change)
+            else:
+                self.tasks.update(task.id, next_run="")
+        finally:
+            change_watch.release(key)
+
+    def _record_run(self, task: ScheduledTask, woke: bool) -> None:
+        updates = {}
+        if woke:
+            current = self.tasks.get(task.id)
+            updates = {"last_run": datetime.now(timezone.utc).isoformat(),
+                       "run_count": (current or task).run_count + 1}
         if task.schedule == "once":
             updates["status"] = "paused"
         else:
-            updates["next_run"] = compute_next_run(task.schedule, task.scheduled_time,
-                                                     task.scheduled_day, task.cron_expression)
+            updates["next_run"] = self._next_scheduled_run(task)
         self.tasks.update(task.id, **updates)

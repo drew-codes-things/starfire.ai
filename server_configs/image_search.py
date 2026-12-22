@@ -6,6 +6,7 @@ import httpx
 
 from deep_research import _block_unsafe_redirects, _resolves_to_public_address
 from public_fetch import public_only_client
+from remote_text import with_ordinary_encoding
 
 SEARCH_URL = "https://duckduckgo.com/"
 RESULTS_URL = "https://duckduckgo.com/i.js"
@@ -36,7 +37,7 @@ async def search(query: str, max_results: int = 10, client: httpx.AsyncClient | 
     try:
         page = await client.get(SEARCH_URL, params={"q": query, "iax": "images", "ia": "images"})
         page.raise_for_status()
-        match = _VQD_RE.search(page.text)
+        match = _VQD_RE.search(with_ordinary_encoding(page).text)
         if not match:
             raise ImageSearchError("image search is unavailable right now (no search token in the response)")
         listing = await client.get(

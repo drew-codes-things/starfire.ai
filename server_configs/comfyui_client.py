@@ -11,6 +11,7 @@ import httpx
 
 from atomic_io import discard_temp_file
 from logging_setup import logged_address, with_logged_addresses
+from remote_text import with_ordinary_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,8 @@ async def _queue_and_wait(base_url: str, workflow: dict) -> dict:
             r.raise_for_status()
             prompt_id = r.json()["prompt_id"]
     except httpx.HTTPStatusError as e:
-        raise RuntimeError(f"ComfyUI rejected the workflow ({e.response.status_code}): {e.response.text[:400]}") from e
+        raise RuntimeError(f"ComfyUI rejected the workflow ({e.response.status_code}): "
+                           f"{with_ordinary_encoding(e.response).text[:400]}") from e
     except httpx.HTTPError as e:
         raise RuntimeError(f"could not reach ComfyUI: {e}") from e
     except KeyError as e:

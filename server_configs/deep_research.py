@@ -17,6 +17,7 @@ import citations
 import web_search
 from mcp_oauth import is_public_address
 from public_fetch import public_only_client
+from remote_text import ordinary_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +28,6 @@ MAX_PAGE_BYTES = 2 * 1024 * 1024
 PAGE_DEADLINE_SECONDS = 10.0
 READ_AT_ONCE = 64 * 1024
 MAX_TAG_CHARS = 128 * 1024
-TEXT_CHARSETS = frozenset({"utf-8", "utf8", "us-ascii", "ascii", "iso-8859-1", "latin1", "iso-8859-2", "iso-8859-15",
-                           "windows-1250", "windows-1251", "windows-1252", "koi8-r", "shift_jis", "euc-jp", "gb2312",
-                           "gbk", "gb18030", "big5", "euc-kr"})
 GZIP_ONLY = zlib.MAX_WBITS | 16
 GONE_STATUSES = (404, 410)
 PAGE_REQUEST = {"User-Agent": "Mozilla/5.0 (compatible; starfire.ai)", "Accept-Encoding": "gzip"}
@@ -125,8 +123,8 @@ async def _sent_bytes(client: httpx.AsyncClient, url: str) -> tuple[bytes, bool,
             body += chunk
             if len(body) >= MAX_PAGE_BYTES:
                 break
-        charset = (r.charset_encoding or "").lower()
-    return bytes(body[:MAX_PAGE_BYTES]), zipped, charset if charset in TEXT_CHARSETS else "utf-8"
+        charset = ordinary_encoding(r.charset_encoding)
+    return bytes(body[:MAX_PAGE_BYTES]), zipped, charset
 
 def _page_text(sent: bytes, zipped: bool, charset: str, deadline: float) -> tuple[str, bool]:
     body = zlib.decompressobj(GZIP_ONLY).decompress(sent, MAX_PAGE_BYTES) if zipped else sent

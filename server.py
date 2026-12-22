@@ -52,6 +52,7 @@ import arty_memory
 import auth
 import auth_routes
 import caller_watch
+import change_hooks
 import desktop_files
 import desktop_updates
 import remote_rules
@@ -172,6 +173,7 @@ async def health():
 app.include_router(auth_routes.router)
 app.include_router(routes.router)
 app.include_router(thread_routes.router)
+app.include_router(change_hooks.router)
 app.include_router(arty_devices.router)
 app.include_router(arty_cli_remote.router)
 app.include_router(arty_memory.router)

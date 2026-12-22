@@ -832,6 +832,20 @@
                 <input id="taskDay" type="text" aria-label="Weekday" placeholder="Weekday (weekly)" class="field-medium" autocomplete="off" spellcheck="false" />
                 <input id="taskCron" type="text" aria-label="Cron expression" placeholder="Cron expression" autocomplete="off" spellcheck="false" />
               </div>
+              <div class="settings-row">
+                <select aria-label="Only when something changes" id="taskWatchKind">
+                  <option value="">Ask every time</option>
+                  <option value="page">Only when a web page changes</option>
+                  <option value="json">Only when a JSON value changes</option>
+                  <option value="webhook">Only when a webhook value changes</option>
+                </select>
+                <input id="taskWatchUrl" type="text" aria-label="Address to check" placeholder="https://address to check" autocomplete="off" spellcheck="false" hidden />
+                <input id="taskWatchField" type="text" aria-label="Field to compare" placeholder="Field, e.g. data.price" class="field-medium" autocomplete="off" spellcheck="false" hidden />
+              </div>
+              <div id="taskWatchChoices" hidden>
+                <label class="theme-toggle"><input type="checkbox" id="taskWatchWeb" />Let it use the web instead of my own data</label>
+                <p class="settings-hint">The changed value comes from outside, so a run it starts gets either your mail, notes, memory, documents and tasks or the tools that reach the internet, never both. Your own data wins unless you tick this. Making pictures and videos and the GitHub tool are off in such a run.</p>
+              </div>
               <div class="settings-row" id="taskToolCheckboxes"></div>
               <div class="settings-row">
                 <button type="button" class="btn send" id="createTaskBtn">Create</button>
@@ -1342,6 +1356,7 @@
   <script src="helperTasks.js"></script>
   <script src="settings.js"></script>
   <script src="settingsMemoryTasks.js"></script>
+  <script src="taskWatch.js"></script>
   <script src="settingsArtyMemory.js"></script>
   <script src="settingsArtyLater.js"></script>
   <template data-addon-slot="scripts"></template>

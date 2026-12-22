@@ -1548,6 +1548,7 @@ button.chip:hover { background: var(--hover); }
 }
 .endpoint-row .endpoint-label { flex: 1; min-width: 120px; color: var(--text); overflow-wrap: anywhere; }
 .endpoint-row .endpoint-meta { color: var(--faint); font-size: var(--fs-xs); }
+.endpoint-row .task-watch { flex-basis: 100%; overflow-wrap: anywhere; }
 .endpoint-row .endpoint-remove {
   display: inline-flex;
   align-items: center;

@@ -20,6 +20,9 @@
   lost in a restart shows as lost. A file edit is refused if the file changed after it was proposed.
 - **Ask another chat**: one saved chat can ask another of the same account. The answer is quoted text that joins a
   chat only when you add it. Deleting either chat deletes the question and the answer.
+- **Change-only automations**: an automation can first check a web page, one JSON field or a webhook body field and ask
+  the model only when the value changed. A run woken that way gets either your own data or the internet tools, never
+  both. See [Automations](docs/automations.md#only-when-something-changes).
 - **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
   messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
   window is named separately when known), the point where
@@ -42,6 +45,9 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **Encodings named by the other side**: text from web pages, mail, search results and model servers is read with
+  ordinary encodings only, and research pages are read outside the server's main loop with a time limit. A page or mail
+  naming a slow encoding could freeze the server for seconds.
 - **Who can make pictures**: `generate_image` is offered only to admins and accounts given the image model, and
   `generate_video` only to admins; a call from any other account is refused on the server (chat, scheduled tasks
   and every tool loop), checked again on every call. Before, any account could use them.

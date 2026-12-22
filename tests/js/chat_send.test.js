@@ -36,7 +36,7 @@ function chatPage(messages, putAnswer = { ok: true, kept_answers: [] }) {
     appendMessageRow: () => ({ content: row, actions: {}, row }), addActionButtons: nothing, releaseComposer: nothing,
     createStreamRenderer: () => { let text = ''; return { push: more => { text += more; }, finish: nothing, text: () => text }; },
     printLine: text => page.printed.push(text), watchArtyHeld: nothing, tellDesktopTheReplyIsReady: nothing,
-    describeNewSession: nothing, verifyCodeBlocks: nothing,
+    describeNewSession: nothing, verifyCodeBlocks: nothing, linkCitations: nothing, citedSources: () => [],
   };
   vm.createContext(page);
   ['persistSession', 'assistantMessage', 'streamReply'].forEach(name => vm.runInContext(functionSource(name), page));

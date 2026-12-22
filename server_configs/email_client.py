@@ -17,6 +17,7 @@ from email.utils import formatdate, make_msgid
 
 from email_store import EmailAccount
 from mcp_oauth import is_public_address
+from remote_text import decoded_text
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ def _decode(value: str | None) -> str:
     decoded = []
     for text, enc in parts:
         if isinstance(text, bytes):
-            decoded.append(text.decode(enc or "utf-8", errors="replace"))
+            decoded.append(decoded_text(text, enc))
         else:
             decoded.append(text)
     return "".join(decoded)
@@ -371,12 +372,16 @@ def _strip_html(html: str) -> str:
     stripper.feed(html)
     return "".join(stripper.parts)
 
+def _named_charset(part: "email_pkg.message.Message") -> str:
+    named = part.get_param("charset", "")
+    return named[-1] if isinstance(named, tuple) else named
+
 def _body_text(msg: "email_pkg.message.Message") -> str:
     if not msg.is_multipart():
         payload = msg.get_payload(decode=True)
         if payload is None:
             return msg.get_payload() or ""
-        text = payload.decode(msg.get_content_charset() or "utf-8", errors="replace")
+        text = decoded_text(payload, _named_charset(msg))
         return _strip_html(text) if msg.get_content_type() == "text/html" else text
 
     plain = html = None
@@ -387,7 +392,7 @@ def _body_text(msg: "email_pkg.message.Message") -> str:
         payload = part.get_payload(decode=True)
         if payload is None:
             continue
-        text = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+        text = decoded_text(payload, _named_charset(part))
         if ctype == "text/plain" and plain is None:
             plain = text
         elif ctype == "text/html" and html is None:

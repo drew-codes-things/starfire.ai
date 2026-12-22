@@ -6,6 +6,8 @@ from html import unescape
 
 import httpx
 
+from remote_text import with_ordinary_encoding
+
 logger = logging.getLogger(__name__)
 
 _RESULT_RE = re.compile(
@@ -37,7 +39,7 @@ async def search(query: str, max_results: int = 5) -> list[dict]:
         return []
 
     results = []
-    for match in _RESULT_RE.finditer(r.text):
+    for match in _RESULT_RE.finditer(with_ordinary_encoding(r).text):
         results.append({
             "title": _strip_tags(match.group("title")),
             "url": match.group("url"),

@@ -14,6 +14,7 @@ import httpx
 
 from atomic_io import atomic_write_json
 from providers import _detect_provider, build_headers, build_models_url
+from remote_text import with_ordinary_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,8 @@ async def upload_to_endpoint(store: AttachmentStore, attachment: Attachment, bas
     if response.status_code in (404, 405):
         raise AttachmentError(f"{label} can't take {attachment.kind} files - send them to Arty instead")
     if response.is_error:
-        raise AttachmentError(f"{label} rejected {attachment.name}: {response.status_code} {response.text[:200]}")
+        raise AttachmentError(f"{label} rejected {attachment.name}: {response.status_code} "
+                              f"{with_ordinary_encoding(response).text[:200]}")
     remote_id = response.json().get("id")
     if not remote_id:
         raise AttachmentError(f"{label} didn't return an id for {attachment.name}")

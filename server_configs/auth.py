@@ -50,6 +50,7 @@ MAX_PASSWORD_BYTES = 72
 SETUP_CODE_BYTES = 12
 PUBLIC_PREFIXES = ("/assets/", "/vendor/fonts/")
 APP_KEY_PREFIX = "/v1/"
+HOOK_PREFIX = "/hooks/"
 APP_KEY_PATHS = frozenset({"/v1/models", "/v1/chat/completions"})
 ROLES = ("admin", "user")
 UNUSED_HASH = bcrypt.hashpw(b"starfire-timing-equaliser", bcrypt.gensalt()).decode()
@@ -638,6 +639,8 @@ def install(app: FastAPI, users: UserStore, sessions: SessionStore) -> None:
             return JSONResponse({"error": {"message": "starfire offers GET /v1/models and POST /v1/chat/completions",
                                            "type": "not_found", "code": "not_found"}}, status_code=404)
         if is_public(path):
+            return await call_next(request)
+        if request.method == "POST" and path.startswith(HOOK_PREFIX) and not has_dot_segment(path):
             return await call_next(request)
         user = current_user(request, users, sessions)
         if user:

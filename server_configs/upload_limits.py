@@ -22,6 +22,7 @@ SMALL_BODY_PREFIXES = (
     ("/api/notes", 8 * MIB),
     ("/v1/", 4 * MIB),
     ("/api/desktop-files/", 4 * MIB),
+    ("/hooks/", 64 * KIB),
 )
 
 

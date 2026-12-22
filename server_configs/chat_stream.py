@@ -11,6 +11,7 @@ from main_model import main_model
 from helper_tasks import thinks_by_default
 from ollama_runner import fixed_context, for_runner
 from providers import _detect_provider, build_chat_url, build_headers, build_tools_param
+from remote_text import with_ordinary_encoding
 
 MAX_ERROR_CHARS = 500
 NO_ERROR_DETAILS = "the model server gave no details"
@@ -209,6 +210,7 @@ async def _capped_lines(r: httpx.Response, max_bytes: int):
         yield "".join(unfinished)
 
 def _lines(r: httpx.Response, max_bytes: int | None):
+    with_ordinary_encoding(r)
     return r.aiter_lines() if max_bytes is None else _capped_lines(r, max_bytes)
 
 def _sse_line(payload: dict) -> bytes:
