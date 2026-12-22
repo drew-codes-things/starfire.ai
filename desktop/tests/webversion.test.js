@@ -94,7 +94,7 @@ test('the main process answers with its own app version', () => {
   const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
   assert.match(main, /registerVersionAnswer\(\{ ipcMain, controller, isMainWindow: \(event\) => windows\.isMainContents\(event\.sender\), version: app\.getVersion\(\) \}\)/);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.2.0');
+  assert.equal(pkg.version, '1.3.0');
 });
 
 test('the main process still makes no outside request for the version', () => {

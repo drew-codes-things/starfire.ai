@@ -14,7 +14,7 @@
   which has to be installed on that computer, under its allow, ask and deny rules and its sandbox. Every command and every edit waits for **Allow once**
   in a window of the desktop app that shows the exact command or change. Files outside the folder and files that keep
   secrets, such as `.env`, are refused, and an online model is only used after a clear warning. Without ArtyCode there is a
-  look-only file viewer. Needs this server version and a starfire Desktop newer than 1.2.0. See
+  look-only file viewer. Needs this server version and starfire Desktop 1.3.0 or newer. See
   [the desktop guide](desktop/README.md#6c-work-on-a-folder-on-this-computer).
 - **Threads**: a view of handed-off work (replies the server is writing, task runs and questions between chats) with
   each tool step, the approvals it is waiting for and **Stop**. Stop now also cancels the running tool, including a
@@ -123,6 +123,15 @@
 - **Notes**: an impossible due date ("tomorrow at 25") answers 400 with the reason, not 500.
 - **Memory**: an edited memory is searched by its new meaning.
 - The warning for a model list that cannot be read names the connection's host and port as well as its label.
+
+### starfire Desktop 1.3.0
+Changes since desktop-v1.2.0:
+- A version for macOS, for Intel Macs and for Macs with Apple processors, with a menu bar icon, Dock click and a
+  microphone question at first use. It is not notarised, and it has not been tried on a real Mac yet.
+  [How to open it](desktop/README.md#1-install).
+- Work on a folder on this computer, through ArtyCode, with every command and edit waiting for your approval.
+- The page offers an update only when the release has a build for your system.
+- GitHub builds the Linux, Windows and Mac packages when a `desktop-v` tag is pushed.
 
 ## 1.3.0 - 2026-11-27
 
