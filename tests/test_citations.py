@@ -430,6 +430,40 @@ def test_a_long_page_reads_the_same_in_pieces_as_in_one(monkeypatch):
     assert in_pieces.count(paragraph("orchard", 3)) == 6 and "no" not in in_pieces.split()
 
 
+SMALL_PIECE = 64
+
+
+def feed_like_a_parser_that_holds_text_back(parser, data):
+    parser.held_back = getattr(parser, "held_back", "") + data
+    threshold = getattr(parser, "_parse_threshold", 1)
+    if len(parser.held_back) < threshold:
+        return
+    parser.rawdata, parser.held_back = parser.rawdata + parser.held_back, ""
+    unread = len(parser.rawdata)
+    parser.goahead(0)
+    parser._parse_threshold = 1 if len(parser.rawdata) < unread else len(parser.rawdata)
+
+
+@pytest.mark.parametrize("holds_text_back", [False, True], ids=["installed-parser", "parser-that-holds-text-back"])
+@pytest.mark.parametrize("opening,closing", [
+    ("<script>", "</script>"), ("<style>", "</style>"), ("<!-- ", " -->"), ("<![CDATA[ ", " ]]>"),
+    ("<title>", "</title>"), ("<textarea>", "</textarea>"),
+], ids=["script", "style", "comment", "cdata", "title", "textarea"])
+def test_a_long_block_cut_at_a_piece_border_loses_nothing_after_it(monkeypatch, opening, closing, holds_text_back):
+    if holds_text_back:
+        monkeypatch.setattr(deep_research._TextExtractor, "feed", feed_like_a_parser_that_holds_text_back, raising=False)
+    block = opening + "a > b " * 100 + closing + "<p>the end</p>"
+    for offset in (0, 1, 2, len(opening), SMALL_PIECE // 2, SMALL_PIECE - 1):
+        lead = "<p>" + "x" * (SMALL_PIECE - offset - len("<p></p>")) + "</p>" if offset < SMALL_PIECE - 7 else ""
+        page = lead + block
+        monkeypatch.setattr(deep_research, "READ_AT_ONCE", len(page))
+        in_one = deep_research._extract_text(page)
+        monkeypatch.setattr(deep_research, "READ_AT_ONCE", SMALL_PIECE)
+
+        assert deep_research._extract_text(page) == in_one, offset
+        assert in_one.endswith("the end")
+
+
 def test_a_compressed_page_is_read_but_never_beyond_the_size_limit(monkeypatch):
     web_page(monkeypatch, gzip.compress(PAGE.encode()), {"Content-Encoding": "gzip"})
     assert checked(paragraph("harbour", 3)) == "same"

@@ -73,6 +73,10 @@ class _TextExtractor(HTMLParser):
         if not self._skip:
             self.parts.append(data.replace("\0", ""))
 
+    def read_what_is_held_back(self):
+        self._parse_threshold = 0
+        self.feed("")
+
     def is_stuck_in_a_tag(self) -> bool:
         return self.cdata_elem is None and len(self.rawdata) > MAX_TAG_CHARS and self.rawdata[1].isalpha()
 
@@ -94,6 +98,8 @@ def _extract_text(html: str, deadline: float = math.inf) -> str:
             extractor.feed(piece)
             if extractor.is_stuck_in_a_tag():
                 break
+        else:
+            extractor.read_what_is_held_back()
     except AssertionError as error:
         logger.debug("stopped reading a page at markup the HTML parser rejects: %s", error)
     blocks = (" ".join(block.split()) for block in " ".join(extractor.parts).split("\0"))
