@@ -27,6 +27,7 @@ import piper_tts
 import remote_rules
 import screen_look
 import shell_tool
+import tool_selection
 import user_data
 import web_search
 from api_key_manager import APIKeyManager
@@ -473,6 +474,7 @@ class ToolContext:
     desktop_screen: bool = False
     desktop_browser: bool = False
     desktop_control: bool = False
+    tool_request: tool_selection.Request | None = None
     control_steps: int = 0
     host_limits: HostLimits = HostLimits()
     events: "asyncio.Queue | None" = None

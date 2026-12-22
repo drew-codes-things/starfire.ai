@@ -348,7 +348,7 @@ def chat_asking_for_a_picture(app, monkeypatch, email):
 
     monkeypatch.setattr(agent_loop, "stream_chat_once", scripted_model)
     reply = login(app, email).post("/api/chat_stream", json={
-        "endpoint_id": endpoint.id, "model": "gpt-4o", "messages": [{"role": "user", "content": "draw an apple"}],
+        "endpoint_id": endpoint.id, "model": "gpt-4o", "messages": [{"role": "user", "content": "draw an apple, then animate it"}],
         "enabled_builtin_tools": ["generate_image", "generate_video"]})
     events = [json.loads(line[len("data:"):]) for line in reply.text.splitlines() if line.startswith("data:")]
     return reply.status_code, offered, [event["tool_result"]["result"] for event in events if "tool_result" in event]

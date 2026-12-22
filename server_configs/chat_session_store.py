@@ -14,7 +14,8 @@ MAX_TAG_LENGTH = 32
 MAX_KEPT_REPLY_DIGESTS = 1000
 MAX_KEPT_COMPACTIONS = 5
 ADDED_ANSWER_FIELD = "answerId"
-SERVER_ONLY_FIELDS = frozenset({"id", "starfire_replies", "compactions"})
+SERVER_ONLY_FIELDS = frozenset({"id", "starfire_replies", "compactions", "used_tools",
+                                "loaded_groups"})
 
 def reply_digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
@@ -44,6 +45,8 @@ class ChatSession:
     untrusted_content: bool = False
     starfire_replies: list[str] = field(default_factory=list)
     compactions: list[dict] = field(default_factory=list)
+    used_tools: list[str] = field(default_factory=list)
+    loaded_groups: dict[str, str] = field(default_factory=dict)
     created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -72,6 +75,8 @@ class ChatSessionStore:
                 untrusted_content=item.get("untrusted_content") is True,
                 starfire_replies=digests_in(item.get("starfire_replies")),
                 compactions=[c for c in item.get("compactions") or [] if isinstance(c, dict)],
+                used_tools=[t for t in item.get("used_tools") or [] if isinstance(t, str)],
+                loaded_groups={g: k for g, k in (item.get("loaded_groups") or {}).items() if isinstance(k, str)},
                 created=item.get("created", ""), updated=item.get("updated", ""),
             ))
         return sessions

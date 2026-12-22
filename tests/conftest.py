@@ -11,6 +11,7 @@ import auth_routes
 import auto_model
 import connection_health
 import routes
+import tool_selection
 import user_data
 from api_key_manager import APIKeyManager
 from auth import LOGIN_ATTEMPT_WINDOW_SECONDS, LOGIN_ATTEMPTS_PER_ADDRESS, LoginLimiter
@@ -24,6 +25,7 @@ def separate_data_folder(tmp_path, monkeypatch):
     data_dir = str(tmp_path)
     monkeypatch.setattr(config, "data_dir", data_dir)
     monkeypatch.setattr(routes, "auto_model_settings", auto_model.AutoModelSettings(data_dir))
+    monkeypatch.setattr(routes, "server_tool_selection", tool_selection.ToolSelectionStore(data_dir))
     for module in (routes, arty_devices):
         monkeypatch.setattr(module, "endpoints", ModelEndpointStore(data_dir))
         monkeypatch.setattr(module, "api_keys", APIKeyManager(data_dir))

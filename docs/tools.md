@@ -119,3 +119,23 @@ parameter count (the `7b`, `14b` in its name) and tells you in a banner above th
 | full | 12B and up, and every hosted provider | everything you enabled |
 
 The thresholds are two constants at the top of `server_configs/model_capabilities.py`.
+
+## Only the tools a request needs
+
+Every tool a chat may use costs tokens in every request. starfire picks, without asking a model, the
+groups of tools a turn needs from your own words in the chat, what you attached, the tools already
+used in the chat and the tools you switched on while it was open. Web search and memory always go
+along. A small `load_tools` tool lists the groups left out, so the model can ask for one and use it
+in the same reply. Asking changes nothing about what is allowed: account roles, blocked tools,
+per-chat switches and approval cards work as before.
+
+The choice goes by keywords in English. A message in another language, or a request no rule
+understands, gets every tool. An unusual wording can still miss a group, and then it is up to the
+model to ask for it. Text in files, web pages, mail and tool results does not choose tools.
+
+**Settings → Tools → Which tools are sent** turns this off for your account, and an admin can turn
+it off for the whole server; either one means every tool is always sent. Scheduled tasks, app keys,
+small local models (the basic tier above), models that bring their own tools and connections under
+remote rules are not affected. A group the model asked for stays for the next two turns. After three
+rounds spent only asking for tools, every tool the chat may use is sent. The server log records each
+time how many tools and about how many tokens were sent and saved.

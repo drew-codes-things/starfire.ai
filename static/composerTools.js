@@ -52,7 +52,14 @@ function refreshActiveTools() {
   }
 }
 
-TOOL_TOGGLES.forEach(([id]) => { const el = $(id); if (el) el.addEventListener('change', refreshActiveTools); });
+TOOL_TOGGLES.forEach(([id]) => {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener('change', () => {
+    noteToolSwitch(toolsSwitchedOnHere, toolNameOfToggle(id), el.checked);
+    refreshActiveTools();
+  });
+});
 
 function plusMenuItems() {
   return [...$('plusMenu').querySelectorAll('[role="menuitem"], #plusMenuTools input')]

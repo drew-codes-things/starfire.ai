@@ -101,7 +101,7 @@ ROUTES_BY_NEED = {
         "POST /api/pending-shell/{pending_id}/reject", "GET /api/pending-edits",
         "POST /api/pending-edits/{edit_id}/reject", "GET /api/comfyui/status", "GET /api/custom-workflows",
         "POST /api/citations/check-page", "POST /api/threads/{thread_id}/stop", "GET /api/desktop-files/model",
-        "POST /api/desktop-files/chat/completions",
+        "POST /api/desktop-files/chat/completions", "GET /api/tool-selection", "PUT /api/tool-selection",
     ),
     ("chats.read",): (
         "GET /api/chat/sessions", "GET /api/chat/sessions/export", "GET /api/chat/tags",

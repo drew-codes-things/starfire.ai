@@ -1005,3 +1005,15 @@ test('a rule that deletes or archives asks first, because it acts on the mail al
   assert.equal(await logic.confirmRuleForExistingMail('mark_read', 'INBOX', async () => { throw new Error('asked'); }), true);
   assert.deepEqual(asked, ['Add and archive']);
 });
+
+test('a tool switched on in this chat is named in the request until it is switched off', () => {
+  const { toolNameOfToggle, noteToolSwitch, switchedOnToolsField } = require('../../static/uiLogic.js');
+  const switchedOn = new Set();
+  assert.deepEqual(switchedOnToolsField(switchedOn), {});
+  assert.deepEqual(['toggleSearchWeb', 'toggleGithubCli', 'toggleManageEmail'].map(toolNameOfToggle),
+    ['search_web', 'github_cli', 'manage_email']);
+  noteToolSwitch(switchedOn, 'manage_email', true);
+  assert.deepEqual(switchedOnToolsField(switchedOn), { switched_on_tools: ['manage_email'] });
+  noteToolSwitch(switchedOn, 'manage_email', false);
+  assert.deepEqual(switchedOnToolsField(switchedOn), {});
+});

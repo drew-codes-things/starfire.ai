@@ -346,6 +346,7 @@ async function refreshMcpServerList() {
       if (signInAgain) signInAgain.onclick = () => startMcpSignIn({ server_id: s.id }, signInAgain);
       li.querySelector('input[type="checkbox"]').onchange = e => {
         if (e.target.checked) enabledMcpServers.add(s.id); else enabledMcpServers.delete(s.id);
+        noteToolSwitch(toolsSwitchedOnHere, s.id, e.target.checked);
         saveEnabledMcpServers();
       };
       li.querySelector('.endpoint-remove').onclick = async () => {
@@ -801,3 +802,49 @@ settingsEls.toggleEditApproval.addEventListener('change', () => {
   saveApprovalPolicy({ require_edit_approval: settingsEls.toggleEditApproval.checked }, settingsEls.toggleEditApproval);
 });
 loadApprovalPolicy();
+
+function showToolSelection(settings) {
+  settingsEls.toggleOnlyNeededTools.checked = settings.account !== false;
+  settingsEls.toggleOnlyNeededToolsServer.checked = settings.server !== false;
+  settingsEls.toggleOnlyNeededTools.disabled = settings.server === false;
+}
+
+function showToolSelectionProblem(message) {
+  settingsEls.toolSelectionResult.hidden = !message;
+  settingsEls.toolSelectionResult.textContent = message;
+}
+
+async function loadToolSelection() {
+  showToolSelection({});
+  try {
+    const r = await fetch('/api/tool-selection');
+    if (!r.ok) throw new Error('server error ' + r.status);
+    showToolSelection(await r.json());
+    showToolSelectionProblem('');
+  } catch (e) {
+    showToolSelectionProblem('could not load this setting: ' + e.message);
+  }
+}
+
+async function saveToolSelection(change, toggle) {
+  try {
+    const r = await fetch('/api/tool-selection', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+    });
+    const answer = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(answer.detail || 'server error ' + r.status);
+    showToolSelection(answer);
+    showToolSelectionProblem('');
+  } catch (e) {
+    toggle.checked = !toggle.checked;
+    showToolSelectionProblem('not saved: ' + e.message);
+  }
+}
+
+settingsEls.toggleOnlyNeededTools.addEventListener('change', () => {
+  saveToolSelection({ account: settingsEls.toggleOnlyNeededTools.checked }, settingsEls.toggleOnlyNeededTools);
+});
+settingsEls.toggleOnlyNeededToolsServer.addEventListener('change', () => {
+  saveToolSelection({ server: settingsEls.toggleOnlyNeededToolsServer.checked }, settingsEls.toggleOnlyNeededToolsServer);
+});
+loadToolSelection();

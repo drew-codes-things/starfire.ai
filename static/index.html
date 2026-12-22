@@ -498,6 +498,23 @@
 
           <div class="settings-panel" data-panel="tools" hidden>
             <div class="settings-card">
+              <h3>Which tools are sent</h3>
+              <p class="settings-hint">Sending only what a request needs uses fewer tokens and answers sooner. The model can still ask for any other tool you switched on. Turn it off to always send every tool.</p>
+              <div class="settings-row">
+                <label class="theme-toggle">
+                  <input type="checkbox" id="toggleOnlyNeededTools" />
+                  <span>Only the tools a request needs, for my account</span>
+                </label>
+              </div>
+              <div class="settings-row admin-only">
+                <label class="theme-toggle">
+                  <input type="checkbox" id="toggleOnlyNeededToolsServer" />
+                  <span>Allow it for everyone on this server</span>
+                </label>
+              </div>
+              <p class="settings-hint error" id="toolSelectionResult" hidden></p>
+            </div>
+            <div class="settings-card">
               <h3>Built-in tools</h3>
               <div class="settings-row">
                 <label class="theme-toggle">

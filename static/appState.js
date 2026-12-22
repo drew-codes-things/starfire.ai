@@ -260,6 +260,9 @@ const settingsEls = {
   toggleEditFile: $('toggleEditFile'),
   editApprovalRow: $('editApprovalRow'),
   toggleEditApproval: $('toggleEditApproval'),
+  toggleOnlyNeededTools: $('toggleOnlyNeededTools'),
+  toggleOnlyNeededToolsServer: $('toggleOnlyNeededToolsServer'),
+  toolSelectionResult: $('toolSelectionResult'),
   toggleRunShell: $('toggleRunShell'),
   shellApprovalRow: $('shellApprovalRow'),
   toggleShellApproval: $('toggleShellApproval'),
@@ -361,6 +364,8 @@ function saveEnabledMcpServers() {
   try { localStorage.setItem('sf_mcp_enabled', JSON.stringify([...enabledMcpServers])); } catch (_) {}
   checkModelToolCapability();
 }
+
+const toolsSwitchedOnHere = new Set();
 
 let enabledBuiltinTools = new Set();
 try { enabledBuiltinTools = new Set(JSON.parse(localStorage.getItem('sf_builtin_tools_enabled') || '[]')); } catch (_) {}

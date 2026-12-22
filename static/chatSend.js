@@ -267,6 +267,7 @@ async function sendWhileBusy(text, model, extra) {
         enabled_mcp_servers: modelHasOwnTools(model) ? [] : [...enabledMcpServers],
         enabled_builtin_tools: modelHasOwnTools(model) ? [] : [...enabledBuiltinTools],
         earlier_untrusted_content: sideChatContext(sideChat, messages).some(m => m.untrustedRead === true),
+        ...switchedOnToolsField(toolsSwitchedOnHere),
         names_a_model: true,
         turn_id:     turn.turnId,
         ...(desktopScreen ? { desktop_screen: true } : {}),
@@ -636,6 +637,7 @@ function exportChat(format = 'md') {
 
 function clearChat() {
   discardSideChat();
+  toolsSwitchedOnHere.clear();
   messages = [];
   currentSessionId = null;
   noteChatProject('');
@@ -811,6 +813,7 @@ async function openSession(id) {
     currentSessionId = id;
     try { localStorage.setItem('sf_current_session', id); } catch (_) {}
     discardSideChat();
+    toolsSwitchedOnHere.clear();
     messages = session.messages || [];
     showSessionControls(session);
     showModelChoice(session);

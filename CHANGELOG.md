@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- **Only the tools a request needs**: a chat turn sends the tool groups its words call for, plus a short list the
+  model can load more from, which saves tokens. On by default; turn it off under **Settings > Tools**, per account
+  or (admins) for the whole server.
 - **Source numbers**: replies that use your documents, web search or deep research cite passages as `[n]`; select a
   number to see that passage highlighted, with a PDF opened at its page, and whether the source has since changed or
   been deleted. Uploaded PDFs are now kept (they count towards the document storage limit).

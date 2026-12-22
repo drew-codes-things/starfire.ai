@@ -22,6 +22,7 @@ from project_store import ProjectStore
 from prompt_store import PromptStore
 from task_store import TaskRunStore, TaskStore
 from thread_store import ThreadStore
+from tool_selection import ToolSelectionStore
 from usage_store import UsageStore
 
 USERS_SUBDIR = "users"
@@ -61,6 +62,7 @@ def build_stores(data_dir: str) -> SimpleNamespace:
         approval_policy=ApprovalPolicyStore(data_dir),
         model_choice=ModelChoiceStore(data_dir),
         threads=ThreadStore(data_dir),
+        tool_selection=ToolSelectionStore(data_dir),
     )
 
 

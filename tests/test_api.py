@@ -25,6 +25,7 @@ from note_store import NoteStore, NoteTemplateStore
 from prompt_store import PromptStore
 from task_store import TaskRunStore, TaskStore
 from thread_store import ThreadStore
+from tool_selection import ToolSelectionStore
 from version import VERSION
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
@@ -44,6 +45,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "memory", MemoryStore(data_dir))
     monkeypatch.setattr(routes, "mcp_servers", McpServerStore(data_dir))
     monkeypatch.setattr(routes, "approval_policy", ApprovalPolicyStore(data_dir))
+    monkeypatch.setattr(routes, "account_tool_selection", ToolSelectionStore(data_dir))
     app = FastAPI()
     app.include_router(routes.router)
     return TestClient(app)

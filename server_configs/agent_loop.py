@@ -1,13 +1,16 @@
 import asyncio
 import contextlib
+import itertools
 import json
 import logging
 
 import builtin_tools
+import chat_context
 import content_screen
 import file_edit_tool
 import screen_checks
 import screen_look
+import tool_selection
 import user_data
 import work_scope
 from chat_stream import (CUT_OFF_KIND, CUT_OFF_NOTE, THINKING_ONLY_NOTE, _sse_line, cut_off_events,
@@ -40,18 +43,26 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
     if max_tools is not None:
         tools = tools[:max_tools]
     offered = frozenset(tool["function"]["name"] for tool in tools)
+    tool_request = getattr(ctx, "tool_request", None)
+    selection = tool_selection.Selection(tools, tool_request) if tool_request is not None and tools else None
+    sent = tools
+    if selection:
+        sent = selection.tools()
+        _log_the_tools_sent(sent, tools)
     working_messages = list(messages)
+    free_loading_rounds = 0
+    tools_have_run = False
     if builtin_tools.has_read_untrusted_content(ctx):
         yield _sse_line(UNTRUSTED_READ_EVENT)
 
-    for round_number in range(max_rounds + 1):
+    for round_number in itertools.count():
         text = ""
         tool_calls: list[dict] = []
         failure = None
         cut_off = None
 
         async for kind, payload in stream_chat_once(base_url, api_key, model, working_messages,
-                                                      system, options, tools, **chat_id_argument):
+                                                      system, options, sent, **chat_id_argument):
             if kind == "delta":
                 text += payload
                 yield _sse_line({"delta": payload})
@@ -65,7 +76,7 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                 failure = payload
 
         if failure is not None:
-            for event in _failure_events(failure, tools_have_run=round_number > 0):
+            for event in _failure_events(failure, tools_have_run=tools_have_run):
                 yield _sse_line(event)
             return
 
@@ -81,7 +92,10 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
             yield _sse_line({"done": True})
             return
 
-        if round_number == max_rounds:
+        if selection and selection.would_only_load(tool_calls):
+            free_loading_rounds += 1
+
+        if round_number >= max_rounds + free_loading_rounds:
             yield _sse_line({"delta": _round_limit_note(tool_calls, max_rounds)})
             yield _sse_line({"done": True})
             return
@@ -97,6 +111,12 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
         })
 
         for call in tool_calls:
+            if selection and call["name"] == tool_selection.LOADER_NAME:
+                working_messages.append({
+                    "role": "tool", "tool_call_id": call["id"], "content": selection.load(call["arguments"]),
+                })
+                continue
+            tools_have_run = True
             yield _sse_line({"tool_start": call["name"]})
             result = ""
             scope = work_scope.current.get()
@@ -106,6 +126,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
             if refusal:
                 result = refusal
             else:
+                if selection:
+                    selection.note_used(call["name"])
                 async with contextlib.aclosing(_execute_tool(call, ctx, usable_server_ids)) as running:
                     async for kind, payload in running:
                         if kind == "event":
@@ -125,6 +147,16 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
             })
         for image in builtin_tools.take_screen_images(ctx):
             working_messages.append(await _screen_message(base_url, image, ctx))
+        if free_loading_rounds == tool_selection.MAX_FREE_LOADING_ROUNDS:
+            selection.load_everything()
+        if selection and (now_sent := selection.tools()) != sent:
+            sent = now_sent
+            _log_the_tools_sent(sent, tools)
+
+def _log_the_tools_sent(sent: list[dict], full: list[dict]) -> None:
+    sent_tokens, full_tokens = chat_context.tools_tokens(sent), chat_context.tools_tokens(full)
+    logger.info("tools: sent %d for %d the chat may use, about %d tokens, about %d saved",
+                len(sent), len(full), sent_tokens, full_tokens - sent_tokens)
 
 async def _screen_message(base_url: str, image: dict, ctx: "builtin_tools.ToolContext") -> dict:
     describe = getattr(ctx, "describe_screen", None)

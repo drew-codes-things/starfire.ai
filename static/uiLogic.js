@@ -968,6 +968,19 @@ function dataProblemsText(problems) {
   return `Admin: starfire could not read ${count}. ${files.join(' · ')}`;
 }
 
+function toolNameOfToggle(toggleId) {
+  return toggleId.replace(/^toggle/, '').replace(/[A-Z]/g, (letter, at) => (at ? '_' : '') + letter.toLowerCase());
+}
+
+function noteToolSwitch(switchedOn, name, on) {
+  if (on) switchedOn.add(name);
+  else switchedOn.delete(name);
+}
+
+function switchedOnToolsField(switchedOn) {
+  return switchedOn.size ? { switched_on_tools: [...switchedOn] } : {};
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     attachedFileBlock, dataProblemsText, existingMailRuleQuestion, confirmRuleForExistingMail,
@@ -993,6 +1006,6 @@ if (typeof module !== 'undefined' && module.exports) {
     autoModelEntry, PICKER_MODE_ARTY, PICKER_MODE_CHOSEN, PICKER_TABS, pickerMode, offersArty, distinctModels, modelMenuEntries,
     ARTY_MODEL_ID, isArtyEntry, shortModelName, modelDisplayName, nameForModelId,
     BACKEND_RUNS_ON_ITS_OWN, NO_LOCAL_OLLAMA, FOUND_NOT_ADDED, backendStatusPlan, hardwarePlan, scanEndpointBody, scanSummary, addedLocalMessage,
-    artyMemoryRows, connectionHealthBadge,
+    artyMemoryRows, connectionHealthBadge, toolNameOfToggle, noteToolSwitch, switchedOnToolsField,
   };
 }

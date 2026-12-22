@@ -88,6 +88,7 @@ from remote_text import with_ordinary_encoding
 from task_scheduler import TaskScheduler, compute_next_run
 from upload_limits import MIB, require_room, room_on_disk, too_large
 from task_store import ScheduledTask
+import tool_selection
 import user_data
 import work_scope
 from version import VERSION
@@ -127,6 +128,8 @@ chat_folders = user_data.PerUser("chat_folders")
 prompts = user_data.PerUser("prompts")
 projects = user_data.PerUser("projects")
 approval_policy = user_data.PerUser("approval_policy")
+account_tool_selection = user_data.PerUser("tool_selection")
+server_tool_selection = tool_selection.ToolSelectionStore(config.data_dir)
 model_access_store = model_access.ModelAccessStore(config.data_dir)
 generation_quota = GenerationQuota()
 model_choice = user_data.PerUser("model_choice")
@@ -1959,6 +1962,7 @@ class ChatBody(BaseModel):
     desktop_browser: bool = False
     desktop_control: bool = False
     desktop_control_off: str = ""
+    switched_on_tools: list[str] = []
     memory_commands: bool = False
     session_id: str = ""
     project_id: str | None = None
@@ -2064,6 +2068,49 @@ def _scope_to_project(ctx: builtin_tools.ToolContext, project: Project) -> None:
     stores = projects.stores(project.id)
     ctx.account_memory, ctx.memory = ctx.memory, stores.memory
     ctx.documents = ProjectDocuments(project.id, stores.documents, ctx.documents)
+
+def _sends_only_needed_tools() -> bool:
+    return server_tool_selection.only_needed() and account_tool_selection.only_needed()
+
+def _tool_request(model: str, session_id: str, messages: list[dict],
+                  switched_on: list[str]) -> tool_selection.Request | None:
+    if _brings_own_tools(model) or not _sends_only_needed_tools():
+        return None
+    session = chat_sessions.get(session_id) if session_id else None
+    asked = [message for message in messages if message.get("role") == "user"]
+    turns = tool_selection.turn_keys(messages)
+    turns_before = turns[-1 - tool_selection.TURNS_A_LOADED_GROUP_STAYS:-1]
+    loaded_groups = session.loaded_groups if session else {}
+    return tool_selection.Request(
+        turn_key=turns[-1] if turns else "",
+        kept={name for name, turn in loaded_groups.items() if turn in turns_before},
+        words=tool_selection.user_words(asked),
+        attachment_kinds=set().union(*(_attachment_kinds(message) for message in asked)),
+        used=set(session.used_tools) if session else set(),
+        switched_on=set(switched_on),
+        mcp_labels={server.id: server.name for server in mcp_servers.list()},
+    )
+
+def _remember_tools_of_the_turn(user_id: str | None, session_id: str, request: tool_selection.Request) -> None:
+    with user_data.run_as(user_id):
+        session = chat_sessions.get(session_id)
+        if not session:
+            return
+        used = sorted(request.ran | set(session.used_tools))
+        loaded = {**session.loaded_groups, **dict.fromkeys(request.loaded_by_model, request.turn_key)}
+        if used != sorted(session.used_tools) or loaded != session.loaded_groups:
+            chat_sessions.update(session_id, used_tools=used, loaded_groups=loaded)
+
+async def _remembering_the_tools_used(generator, request: tool_selection.Request, session_id: str):
+    user_id = user_data.current_user_id.get()
+    remembered = (set(), set())
+    async for chunk in generator:
+        if (request.ran, request.loaded_by_model) != remembered:
+            remembered = (set(request.ran), set(request.loaded_by_model))
+            _remember_tools_of_the_turn(user_id, session_id, request)
+        yield chunk
+    if (request.ran, request.loaded_by_model) != remembered:
+        _remember_tools_of_the_turn(user_id, session_id, request)
 
 def _remember_command_text(body: ChatBody, pattern: re.Pattern = _INLINE_MEMORY_RE) -> str | None:
     if not body.memory_commands or not body.messages:
@@ -2446,10 +2493,15 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         ctx.desktop_browser = browser_offered
         ctx.desktop_control = builtin_tools.CONTROL_TOOL in offered_builtin_tools
         rounds = {"max_rounds": desktop_control.CONTROL_TOOL_ROUNDS} if ctx.desktop_control else {}
+        request = None if ruled or tier != "full" else _tool_request(model, body.session_id, body.messages,
+                                                                     body.switched_on_tools)
+        ctx.tool_request = request
         generator = run_chat_with_tools(endpoint.base_url, api_key, model, messages,
                                           system, options, set(enabled_mcp_servers),
                                           offered_builtin_tools, ctx,
                                           max_tools=model_capabilities.tool_cap_for_tier(tier), **rounds, **chat_id_argument)
+        if body.session_id and request:
+            generator = _remembering_the_tools_used(generator, request, body.session_id)
         if body.session_id:
             generator = _marking_the_chat_untrusted(generator, ctx, body.session_id)
     else:
@@ -2868,7 +2920,7 @@ def _window_and_source(endpoint, model: str, options: dict | None, messages: lis
     reported = _reported_window(messages)
     return (reported, "last reply") if reported else (None, "unknown")
 
-def _offered_tool_schemas(endpoint, model: str, body: ContextBody, project: Project | None) -> list[dict]:
+def _offered_tool_schemas(endpoint, model: str, body: ContextBody, project: Project | None, session) -> list[dict]:
     builtins = set(body.enabled_builtin_tools) - builtin_tools.DESKTOP_TOOLS
     mcp_ids = set(_project_mcp_servers(project, body.enabled_mcp_servers))
     provider = endpoint.provider if endpoint else ""
@@ -2882,7 +2934,11 @@ def _offered_tool_schemas(endpoint, model: str, body: ContextBody, project: Proj
     usable_mcp = mcp_ids if ctx.may_use_host_tools else set()
     schemas = builtin_tools.schemas_for(usable) + mcp_manager.get_all_openai_schemas(usable_mcp)
     cap = model_capabilities.tool_cap_for_tier(tier)
-    return schemas[:cap] if cap is not None else schemas
+    schemas = schemas[:cap] if cap is not None else schemas
+    ruled = bool(endpoint) and remote_rules.applies_to(endpoint, _all_endpoints)
+    chooses = schemas and tier == "full" and not ruled
+    request = _tool_request(model, session.id, session.messages, []) if chooses else None
+    return tool_selection.Selection(schemas, request).tools() if request else schemas
 
 @router.post("/chat/sessions/{session_id}/context")
 async def chat_context_breakdown(session_id: str, body: ContextBody):
@@ -2895,8 +2951,8 @@ async def chat_context_breakdown(session_id: str, body: ContextBody):
     system = with_instructions(project, body.system if body.system is not None else session.system_prompt)
     return {"session_id": session.id, "model": model,
             **chat_context.context_breakdown(session.messages, _system_with_private_note(system, model),
-                                             _offered_tool_schemas(endpoint, model, body, project), window, source,
-                                             chat_context.trim_window(fixed, options), len(session.compactions))}
+                                             _offered_tool_schemas(endpoint, model, body, project, session), window,
+                                             source, chat_context.trim_window(fixed, options), len(session.compactions))}
 
 async def _summary_reply(endpoint, model: str, messages: list[dict]) -> str:
     from agent_loop import run_chat_collected
@@ -3355,6 +3411,28 @@ async def update_approval_policy(body: ApprovalPolicyBody):
     _require_host_tool_access("change when shell commands and file edits need approval")
     return _policy_view(approval_policy.update(require_shell_approval=body.require_shell_approval,
                                                require_edit_approval=body.require_edit_approval))
+
+class ToolSelectionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account: bool | None = None
+    server: bool | None = None
+
+def _tool_selection_view() -> dict:
+    return {"account": account_tool_selection.only_needed(), "server": server_tool_selection.only_needed()}
+
+@router.get("/tool-selection")
+async def get_tool_selection():
+    return _tool_selection_view()
+
+@router.put("/tool-selection")
+async def update_tool_selection(body: ToolSelectionBody):
+    if body.server is not None:
+        _require_host_tool_access("choose which tools this server sends")
+        server_tool_selection.set_only_needed(body.server)
+    if body.account is not None:
+        account_tool_selection.set_only_needed(body.account)
+    return _tool_selection_view()
 
 @router.get("/pending-shell")
 async def list_pending_shell():
