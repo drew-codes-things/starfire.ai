@@ -20,6 +20,23 @@ indexed for the model to search. Enable "Search my documents" in Settings → To
 can pull in relevant passages while answering. Same keyword-search-by-default,
 semantic-when-available behavior as Memory above.
 
+### Source numbers
+
+When a reply uses your documents, web search or deep research, the model is asked to cite passages as `[1]`,
+`[2]` and so on. Select a number to see the passage it stands for, highlighted. For a PDF the panel also shows
+the file at that page (the highlight is in the extracted text, not drawn on the PDF). It says so when the
+document has been deleted, or when a cited web page has changed or gone. Checking a web page makes the server
+fetch it again; an account can run two such checks at once. A web search result shows only the summary the model
+was given. A bracketed number that belongs to the document or page itself, such as its own `[2]`, is given to the
+model as `(2)` so that it cannot be mistaken for a source number; the panel shows the original text.
+
+The passages a reply cites are saved with that chat. They stay there after the document is deleted: to remove them
+too, delete the chats that cite it.
+
+Replies written before this, and files attached straight to a message, have no clickable numbers. Documents
+uploaded before this keep working but show no page or PDF; upload them again to get both. The copies kept for
+this (the extracted text, and the original of a PDF) count towards the account's document storage limit.
+
 ## Notes
 
 Settings → Notes is a to-do list / notes app - plain notes or checklists, with due dates,

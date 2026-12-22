@@ -364,6 +364,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
   liveChatStats.redraw();
   let readUntrusted = false;
   let streamError = null;
+  const sources = [];
 
   const onEvent = obj => {
     if (turn.stopped) return;
@@ -410,13 +411,18 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
     } else if (obj.usage) {
       noteRoundUsage(replyMeter, obj.usage);
       liveChatStats.follow(replyMeter);
+    } else if (obj.sources) {
+      sources.push(...obj.sources);
     } else if (obj.untrusted_read) {
       readUntrusted = true;
     } else if (obj.error) {
       streamError = obj.error;
     }
   };
-  const replyRecordNow = () => ({ ...replyRecord(replyMeter), ...(autoRole ? { auto: autoRole } : {}) });
+  const replyRecordNow = () => {
+    const cited = citedSources(renderer.text(), sources);
+    return { ...replyRecord(replyMeter), ...(autoRole ? { auto: autoRole } : {}), ...(cited.length ? { sources: cited } : {}) };
+  };
 
   try {
     const r = await open(turn.signal);
@@ -434,6 +440,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
       aiLine.classList.remove('streaming');
       decorateCodeBlocks(aiLine, renderer.text());
       showInlineMedia(aiLine);
+      linkCitations(aiLine, sources);
     }
     setStatus('ready', replyLabel());
     const fullText = renderer ? renderer.text() : '';
@@ -464,6 +471,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
       aiLine.classList.remove('streaming');
       decorateCodeBlocks(aiLine, renderer.text());
       showInlineMedia(aiLine);
+      linkCitations(aiLine, sources);
       const fullText = renderer.text();
       if (fullText) {
         messages[aiIdx] = assistantMessage(fullText, replyModel, readUntrusted, replyRecordNow());
@@ -542,6 +550,7 @@ async function continueResponse(idx) {
       liveChatStats.follow(continueMeter);
       added += obj.delta;
       contentEl.innerHTML = markdownRender(kept + separator + added);
+      linkCitations(contentEl, target.sources);
     });
     showInlineMedia(contentEl);
     if (streamError) throw new Error(streamError);

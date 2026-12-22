@@ -157,7 +157,7 @@ async function verifyCodeBlocks(container, aiIdx, model) {
   msg.code_checks = checks;
   if (replacements.length) {
     msg.content = replaceCodeBlocks(text, replacements);
-    if (container.isConnected) renderAiContent(container, msg.content, checks);
+    if (container.isConnected) renderAiContent(container, msg.content, checks, msg.sources);
   }
   persistSession();
 }

@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- **Source numbers**: replies that use your documents, web search or deep research cite passages as `[n]`; select a
+  number to see that passage highlighted, with a PDF opened at its page, and whether the source has since changed or
+  been deleted. Uploaded PDFs are now kept (they count towards the document storage limit).
 - **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
   messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
   window is named separately when known), the point where

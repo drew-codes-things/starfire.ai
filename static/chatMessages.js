@@ -402,11 +402,12 @@ function showInlineMedia(container) {
   }
 }
 
-function renderAiContent(content, text, checks) {
+function renderAiContent(content, text, checks, sources) {
   content.innerHTML = markdownRender(text);
   if (window.hljs) content.querySelectorAll('pre code').forEach(b => window.hljs.highlightElement(b));
   decorateCodeBlocks(content, text, checks);
   showInlineMedia(content);
+  linkCitations(content, sources);
 }
 
 function addActionButton(actions, label, title, onClick) {
@@ -508,7 +509,7 @@ function autosizeEditTextarea(ta) {
 function renderStaticMessage(role, msg, idx) {
   const text = role === 'user' ? (msg.display ?? msg.content) : msg.content;
   const { row, content, actions } = appendMessageRow(role, idx, msg.model ? replyModelLabel({ ...msg, model: nameForModelId(msg.model, models) }) : msg.model, msg.files, msg.attachments, msg.created);
-  if (role === 'ai') renderAiContent(content, text, msg.code_checks);
+  if (role === 'ai') renderAiContent(content, text, msg.code_checks, msg.sources);
   else content.textContent = text;
   addActionButtons(role, row, actions, idx);
 }

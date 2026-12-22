@@ -12,7 +12,10 @@
   (host/port/username, match/action config - all non-secret; the app password itself is
   encrypted in `data/api_keys.json` alongside provider API keys), `notes.json` /
   `note_templates.json`, `chat_sessions.json`, `chat_folders.json`, `presets.json`,
-  `prompts.json`, `usage.json`, `generated_files.json` + `generated/`, and `attachments/`.
+  `prompts.json`, `usage.json`, `generated_files.json` + `generated/`, `attachments/`, and `document_files/`
+  (the extracted text of each knowledge document and the original of each PDF, removed with the document).
+  The passages a reply cited are kept in `chat_sessions.json` and stay there after the document is deleted,
+  until the chat is deleted.
 - `data/comfyui_config.json` / `data/piper_config.json` / `data/custom_workflows.json` - local
   image/audio/video generation config (see [local generation](media-generation.md)); non-secret, no API keys
   involved.

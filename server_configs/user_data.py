@@ -28,7 +28,7 @@ PER_USER_FILES = (
     "note_templates.json", "tasks.json", "task_runs.json", "email_accounts.json", "email_rules.json",
     "presets.json", "prompts.json", "usage.json", "generated_files.json", "openwebui_imported.json",
 )
-PER_USER_DIRS = ("generated", "attachments")
+PER_USER_DIRS = ("generated", "attachments", "document_files")
 USER_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 current_user_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("starfire_user_id", default=None)

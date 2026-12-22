@@ -28,6 +28,8 @@ import browser_open
 import builtin_tools
 import chat_context
 import chat_session_store
+import citations
+import deep_research
 import code_check
 import desktop_control
 import content_screen
@@ -1110,7 +1112,7 @@ async def list_documents():
         for d in documents.list()
     ]}
 
-DOCUMENT_STORAGE_FACTOR = 2
+DOCUMENT_STORAGE_FACTOR = 3
 
 @router.post("/documents")
 async def add_document(file: UploadFile):
@@ -1181,6 +1183,53 @@ async def get_document_text(document_id: str):
     filename, text = found
     truncated = len(text) > MAX_DOCUMENT_CONTEXT_CHARS
     return {"filename": filename, "text": text[:MAX_DOCUMENT_CONTEXT_CHARS], "truncated": truncated}
+
+CITATION_CONTEXT_CHARS = 600
+FRAMED_BY_THIS_SITE = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN",
+                       "Content-Security-Policy": "frame-ancestors 'self'"}
+
+@router.get("/documents/{document_id}/passage")
+async def get_document_passage(document_id: str, start: int | None = None, end: int | None = None):
+    held = documents.reading(document_id)
+    if not held:
+        raise HTTPException(404, "document not found")
+    text = held["text"]
+    found = {"filename": held["filename"], "pdf": held["pdf"], "text": None}
+    if text is None or start is None or end is None or not 0 <= start < end <= len(text):
+        return found
+    return {**found, "text": text[start:end], "page": citations.page_of(held["pages"], start),
+            "before": text[max(0, start - CITATION_CONTEXT_CHARS):start],
+            "after": text[end:end + CITATION_CONTEXT_CHARS]}
+
+@router.get("/documents/{document_id}/file")
+async def get_document_file(document_id: str):
+    path = documents.pdf_path(document_id)
+    if not path:
+        raise HTTPException(404, "document not found")
+    return FileResponse(path, media_type="application/pdf", filename=f"{document_id}.pdf",
+                        content_disposition_type="inline",
+                        headers={**FRAMED_BY_THIS_SITE, "Cache-Control": "private, no-store"})
+
+class CitedPageBody(BaseModel):
+    url: str = Field(max_length=citations.MAX_URL_CHARS)
+    text: str = Field(min_length=1, max_length=citations.PARAGRAPH_CHARS * 2)
+
+MAX_PAGE_CHECKS_AT_ONCE = 6
+MAX_PAGE_CHECKS_PER_ACCOUNT = 2
+page_check_slots = code_check.CheckSlots(MAX_PAGE_CHECKS_AT_ONCE, MAX_PAGE_CHECKS_PER_ACCOUNT)
+
+@router.post("/citations/check-page")
+async def check_cited_page(body: CitedPageBody):
+    account = user_data.current_user_id.get() or ""
+    try:
+        page_check_slots.take(account)
+    except code_check.ChecksBusy:
+        raise HTTPException(429, "too many page checks right now - try again in a moment")
+    started = time.monotonic()
+    try:
+        return {"status": await deep_research.page_status(body.url, body.text)}
+    finally:
+        page_check_slots.give_back(account, time.monotonic() - started)
 
 @router.delete("/documents/{document_id}")
 async def delete_document(document_id: str):

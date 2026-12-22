@@ -7,6 +7,7 @@ import re
 import uuid
 from dataclasses import asdict, dataclass
 
+import citations
 import embeddings as embeddings_module
 import lexical_search
 from atomic_io import atomic_write_json, holds_file_lock, json_from_store, set_aside_unreadable
@@ -14,6 +15,7 @@ from model_endpoints import local_backend_url
 
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
+FILES_DIR = "document_files"
 
 logger = logging.getLogger(__name__)
 
@@ -44,16 +46,27 @@ def split_into_chunks(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CH
 
 MAX_PDF_PAGES = 2000
 
-def extract_text(filename: str, raw: bytes) -> str:
-    ext = os.path.splitext(filename)[1].lower()
-    if ext == ".pdf":
+def is_pdf(filename: str) -> bool:
+    return os.path.splitext(filename)[1].lower() == ".pdf"
+
+def _page_text(page) -> str:
+    plain = page.extract_text() or ""
+    try:
+        laid_out = page.extract_text(extraction_mode="layout") or ""
+    except Exception as error:
+        logger.debug("a PDF page could not be laid out, so its paragraph gaps are not marked: %s", error)
+        return plain
+    return citations.with_paragraph_gaps(plain, laid_out)
+
+def extract_pages(filename: str, raw: bytes) -> list[str]:
+    if is_pdf(filename):
         from pypdf import PdfReader
         from io import BytesIO
         reader = PdfReader(BytesIO(raw))
         if len(reader.pages) > MAX_PDF_PAGES:
             raise ValueError(f"that PDF has more than {MAX_PDF_PAGES} pages")
-        return "\n\n".join(page.extract_text() or "" for page in reader.pages)
-    return raw.decode("utf-8", errors="replace")
+        return [_page_text(page) for page in reader.pages]
+    return [raw.decode("utf-8", errors="replace")]
 
 @dataclass
 class DocumentChunk:
@@ -62,6 +75,8 @@ class DocumentChunk:
     text: str
     chunk_index: int
     embedding: list[float] | None = None
+    start: int | None = None
+    end: int | None = None
 
 @dataclass
 class Document:
@@ -73,6 +88,46 @@ class Document:
 class DocumentStore:
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "documents.json")
+        self.files = os.path.join(data_dir, FILES_DIR)
+
+    def _text_path(self, document_id: str) -> str:
+        return os.path.join(self.files, f"{document_id}.json")
+
+    def _pdf_path(self, document_id: str) -> str:
+        return os.path.join(self.files, f"{document_id}.pdf")
+
+    def _keep_original(self, document_id: str, filename: str, raw: bytes, text: str, pages: list[int]) -> None:
+        os.makedirs(self.files, exist_ok=True)
+        atomic_write_json(self._text_path(document_id), {"text": text, "pages": pages})
+        if is_pdf(filename):
+            with open(self._pdf_path(document_id), "wb") as out:
+                out.write(raw)
+
+    def _remove_original(self, document_id: str) -> None:
+        for path in (self._text_path(document_id), self._pdf_path(document_id)):
+            if os.path.isfile(path):
+                os.remove(path)
+
+    def _known(self, document_id: str) -> dict | None:
+        return next((d for d in self._load_raw()["documents"] if d["id"] == document_id), None)
+
+    def reading(self, document_id: str) -> dict | None:
+        doc = self._known(document_id)
+        if not doc:
+            return None
+        held = {"filename": doc["filename"], "text": None, "pages": [], "pdf": False}
+        try:
+            kept = json_from_store(self._text_path(document_id))
+        except (OSError, ValueError):
+            return held
+        return {**held, "text": kept["text"], "pages": kept["pages"],
+                "pdf": os.path.isfile(self._pdf_path(document_id))}
+
+    def pdf_path(self, document_id: str) -> str | None:
+        if not self._known(document_id):
+            return None
+        path = self._pdf_path(document_id)
+        return path if os.path.isfile(path) else None
 
     def _start_again_without(self, reason: str) -> dict:
         aside = set_aside_unreadable(self.path)
@@ -98,11 +153,14 @@ class DocumentStore:
         return [Document(**d) for d in raw["documents"]]
 
     def stored_bytes(self) -> int:
-        return os.path.getsize(self.path) if os.path.exists(self.path) else 0
+        kept = sum(entry.stat().st_size for entry in os.scandir(self.files)) if os.path.isdir(self.files) else 0
+        return kept + (os.path.getsize(self.path) if os.path.exists(self.path) else 0)
 
     @holds_file_lock()
     def add(self, filename: str, raw_bytes: bytes) -> Document:
-        text = extract_text(filename, raw_bytes)
+        pages = extract_pages(filename, raw_bytes)
+        text = "\n\n".join(pages)
+        page_starts = [sum(len(page) + 2 for page in pages[:i]) for i in range(len(pages))]
         pieces = split_into_chunks(text)
         if not pieces:
             raise ValueError("no extractable text in this file")
@@ -112,10 +170,17 @@ class DocumentStore:
         doc = Document(id=uuid.uuid4().hex[:12], filename=filename,
                         added=datetime.now(timezone.utc).isoformat(), chunk_count=len(pieces))
         data["documents"].append(asdict(doc))
-        for i, piece in enumerate(pieces):
-            chunk = DocumentChunk(id=uuid.uuid4().hex[:12], document_id=doc.id, text=piece, chunk_index=i)
+        spans = citations.chunk_spans(text, pieces, CHUNK_OVERLAP)
+        for i, (piece, (start, end)) in enumerate(zip(pieces, spans)):
+            chunk = DocumentChunk(id=uuid.uuid4().hex[:12], document_id=doc.id, text=piece, chunk_index=i,
+                                  start=start, end=end)
             data["chunks"].append(asdict(chunk))
-        self._save_raw(data)
+        try:
+            self._keep_original(doc.id, filename, raw_bytes, text, page_starts)
+            self._save_raw(data)
+        except BaseException:
+            self._remove_original(doc.id)
+            raise
         return doc
 
     @holds_file_lock()
@@ -126,6 +191,7 @@ class DocumentStore:
             return False
         data["documents"] = remaining_docs
         data["chunks"] = [c for c in data["chunks"] if c["document_id"] != document_id]
+        self._remove_original(document_id)
         self._save_raw(data)
         return True
 
@@ -160,7 +226,8 @@ class DocumentStore:
         doc_names = {d["id"]: d["filename"] for d in data["documents"]}
         return [
             {"text": by_id[i]["text"], "document_id": by_id[i]["document_id"],
-             "filename": doc_names.get(by_id[i]["document_id"], "unknown")}
+             "filename": doc_names.get(by_id[i]["document_id"], "unknown"),
+             "start": by_id[i].get("start"), "end": by_id[i].get("end")}
             for i in ranked_ids[:k] if i in by_id
         ]
 

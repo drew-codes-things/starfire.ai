@@ -108,6 +108,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                         else:
                             result = payload
             yield _sse_line({"tool_result": {"name": call["name"], "result": _result_for_page(call["name"], result)}})
+            if sources := builtin_tools.take_sources(ctx):
+                yield _sse_line({"sources": sources})
             if (builtin_tools.reads_untrusted_content(call["name"], call["arguments"])
                     and builtin_tools.mark_untrusted_content_read(ctx)):
                 yield _sse_line(UNTRUSTED_READ_EVENT)

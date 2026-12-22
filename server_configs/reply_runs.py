@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import AsyncIterator, Callable
 
 from chat_stream import _sse_line
+from citations import cited_sources
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ def _events(chunks: list[bytes]):
 
 def finished_reply(chunks: list[bytes], model: str, endpoint_id: str = "") -> dict | None:
     parts: list[str] = []
+    sources: list = []
     reply = {"role": "assistant", "model": model, **({"endpointId": endpoint_id} if endpoint_id else {})}
     for event in _events(chunks):
         if event.get("error"):
@@ -80,10 +82,14 @@ def finished_reply(chunks: list[bytes], model: str, endpoint_id: str = "") -> di
             if isinstance(choice.get("endpoint_id"), str) and choice["endpoint_id"]:
                 reply["endpointId"] = choice["endpoint_id"]
             reply["auto"] = choice.get("role")
+        if isinstance(event.get("sources"), list):
+            sources.extend(event["sources"])
         if event.get("untrusted_read"):
             reply["untrustedRead"] = True
     if not "".join(parts):
         return None
+    if cited := cited_sources("".join(parts), sources):
+        reply["sources"] = cited
     return {**reply, "content": "".join(parts), "created": datetime.now(timezone.utc).isoformat()}
 
 

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import browser_open
 import comfyui_client
 import date_parsing
+import citations
 import deep_research
 import desktop_control
 import email_client
@@ -68,7 +69,8 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_documents",
-            "description": "Search the user's uploaded documents for relevant passages.",
+            "description": "Search the user's uploaded documents for relevant passages. Each passage has a "
+                           "source number; after a sentence that uses one, cite it as [n].",
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
@@ -150,7 +152,8 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_web",
-            "description": "Search the web and return a short list of results (title, url, snippet).",
+            "description": "Search the web and return a short list of results (title, url, snippet). Each "
+                           "result has a source number; after a sentence that uses one, cite it as [n].",
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
@@ -181,7 +184,8 @@ TOOL_SCHEMAS = [
             "name": "deep_research",
             "description": "Research a question: search the web, read the top sources, and "
                             "return a synthesized, cited report. Slower and more thorough than "
-                            "search_web - use it for open-ended research questions, not quick lookups.",
+                            "search_web - use it for open-ended research questions, not quick lookups. "
+                            "Keep the report's [n] citation numbers as they are when you use it.",
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
@@ -466,6 +470,7 @@ class ToolContext:
     describe_screen: Callable[[dict], Awaitable[str | None]] | None = None
     plan_screen_viewing: Callable[[], Awaitable[screen_look.Viewing]] | None = None
     run_task_now: Callable[[ScheduledTask], Awaitable[None]] | None = None
+    sources: citations.Ledger = field(default_factory=citations.Ledger)
 
     async def emit(self, event: dict) -> None:
         if self.events is not None:
@@ -592,7 +597,7 @@ async def call_builtin_tool(name: str, arguments: dict, ctx: ToolContext) -> str
     if name == "manage_memory":
         return await _manage_memory(arguments, ctx.memory)
     if name == "search_documents":
-        return await _search_documents(arguments, ctx.documents)
+        return await _search_documents(arguments, ctx.documents, ctx.sources)
     if name == "manage_tasks":
         return await _manage_tasks(arguments, ctx)
     if name == "manage_email":
@@ -600,7 +605,7 @@ async def call_builtin_tool(name: str, arguments: dict, ctx: ToolContext) -> str
     if name == "manage_notes":
         return _manage_notes(arguments, ctx.notes)
     if name == "search_web":
-        return await _search_web(arguments)
+        return await _search_web(arguments, ctx.sources)
     if name == "github_cli":
         return await _github_cli(arguments, ctx)
     if name == "deep_research":
@@ -798,7 +803,7 @@ async def _deep_research(args: dict, ctx: ToolContext) -> str:
     async def chat_fn(prompt: str) -> str:
         return await _model_reply(prompt, ctx, checked=query)
 
-    return await deep_research.research(query, chat_fn)
+    return await deep_research.research(query, chat_fn, getattr(ctx, "sources", None))
 
 
 def _ctx_endpoint(ctx: ToolContext):
@@ -1086,14 +1091,24 @@ async def _find_image(args: dict, ctx: ToolContext) -> str:
         "width": found.get("width"), "height": found.get("height"), "candidates": found.get("candidates"),
     })
 
-async def _search_web(args: dict) -> str:
+def take_sources(ctx: ToolContext) -> list[dict]:
+    ledger = getattr(ctx, "sources", None)
+    return ledger.take_new() if ledger else []
+
+async def _search_web(args: dict, ledger: citations.Ledger) -> str:
     query = args.get("query", "")
     if not query:
         return "error: query is required"
     results = await web_search.search(query)
     if not results:
         return "no results found"
-    return json.dumps(results)
+    return json.dumps([
+        citations.numbered({"title": citations.without_source_numbers(r["title"]),
+                            "url": citations.model_url(r["url"]),
+                            "snippet": citations.without_source_numbers(r["snippet"])},
+                           ledger.add("snippet", r["snippet"], r["title"], url=r["url"]) if r["snippet"] else None)
+        for r in results
+    ])
 
 async def _manage_memory(args: dict, memory: MemoryStore) -> str:
     action = args.get("action")
@@ -1123,14 +1138,14 @@ async def _manage_memory(args: dict, memory: MemoryStore) -> str:
         return json.dumps([{"id": e.id, "text": e.text, "category": e.category} for e in results])
     return f"error: unknown action '{action}'"
 
-async def _search_documents(args: dict, documents: DocumentStore) -> str:
+async def _search_documents(args: dict, documents: DocumentStore, ledger: citations.Ledger | None = None) -> str:
     query = args.get("query", "")
     if not query:
         return "error: query is required"
     results = await documents.search(query)
     if not results:
         return "no matching passages found"
-    return json.dumps(results)
+    return json.dumps(citations.document_passages(results, documents.reading, ledger or citations.Ledger()))
 
 async def _manage_tasks(args: dict, ctx: ToolContext) -> str:
     action = args.get("action")
