@@ -29,25 +29,33 @@ function whenSeen(element, onSeen) {
   observer.observe(element);
 }
 
+const currentGuards = new WeakMap();
+
+function holdAnswers(card, buttons, guard, onAnswerable = () => {}) {
+  currentGuards.set(card, guard);
+  card.classList.add(ANSWER_WAITING_CLASS);
+  buttons.forEach((button) => button.setAttribute('aria-disabled', 'true'));
+  whenSeen(card, () => {
+    guard.see();
+    setTimeout(() => {
+      onAnswerable();
+      if (currentGuards.get(card) !== guard) return;
+      card.classList.remove(ANSWER_WAITING_CLASS);
+      buttons.forEach((button) => button.removeAttribute('aria-disabled'));
+    }, ANSWER_PAUSE_MS);
+  });
+}
+
 function flashNewQuestion(card, buttons, guard) {
   const flash = document.createElement('span');
   flash.className = 'new-question';
   flash.setAttribute('role', 'status');
   flash.textContent = NEW_QUESTION;
-  card.classList.add(ANSWER_WAITING_CLASS);
   card.append(flash);
-  buttons.forEach((button) => button.setAttribute('aria-disabled', 'true'));
-  whenSeen(card, () => {
-    guard.see();
-    setTimeout(() => {
-      card.classList.remove(ANSWER_WAITING_CLASS);
-      flash.remove();
-      buttons.forEach((button) => button.removeAttribute('aria-disabled'));
-    }, ANSWER_PAUSE_MS);
-  });
+  holdAnswers(card, buttons, guard, () => flash.remove());
   return card;
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { ANSWER_PAUSE_MS, NEW_QUESTION, answerGuard, flashNewQuestion };
+  module.exports = { ANSWER_PAUSE_MS, NEW_QUESTION, answerGuard, flashNewQuestion, holdAnswers };
 }

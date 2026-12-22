@@ -167,6 +167,38 @@ and has a delete-all (you type "delete all" to confirm). A conversation you have
 message in yet is also kept as a local draft (browser `localStorage`) so a crash or an
 offline moment before the first backend save doesn't lose it.
 
+## Threads
+
+**Threads** in the sidebar lists handed-off work for your account: replies the server is writing in saved chats,
+scheduled task runs and questions sent between chats. Each shows its tool steps, any command or file edit waiting for
+your approval (in full, with hidden characters spelled out) and **Stop**. An approval covers that one request only and
+stops working once it is answered, times out or its work is stopped. A request that has just appeared or moved takes
+no answer for a second, so a key press or click meant for something else cannot approve it.
+
+Stop cancels the running tool and any task it started; where a tool had already sent something away (mail, `gh`, an MCP
+server, a picture job, the desktop) it says that it may still finish. Without the sandbox, Stop also ends the programs
+the running command moved into the background, and says so when it cannot or when an earlier command left one behind; a
+program that detached and also cleared its environment or changed user cannot be found. A stopped reply is saved with
+what was written so far and marked as stopped. Progress is kept across reloads and restarts, and work a restart cut off
+shows as lost.
+
+Temporary and side chats are not listed; stopping a reply there cancels its running tool too, but without the warning
+about what may still finish. Deleting a chat stops its running work and removes its replies, questions and answers from
+the list.
+
+### Asking another chat
+
+In **Threads**, ask a second saved chat a question from the chat you have open. The asked chat's model reads that chat's
+text (not its attachments, and without tools) and answers. The asked chat is not changed. The answer shows as quoted
+text and joins the asking chat only when you add it; a chat holding quoted text asks before any later change is made by
+a tool. An added answer stays when an older copy of the chat is saved from another page, and can be added again after you
+delete it. The question and the chat's text pass the same checks as a normal message to that model. Turning the account
+off stops a waiting question.
+
+A chat cannot ask itself or a chat that already depends on its answers, answers pass on at most 3 chats deep,
+questions are limited to 4000 characters, answers to 8000, and 6 questions a minute. Models that bring their own tools
+and memory, such as Arty, do not answer these questions.
+
 ## Prompts
 
 Workspace → Prompts stores reusable prompts under a `/command`. Typing `/command` in the chat

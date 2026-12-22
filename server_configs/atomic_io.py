@@ -120,6 +120,9 @@ def set_aside_copies(data_dir: str) -> list[tuple[str, str]]:
             found.append((aside, aside.rsplit(SET_ASIDE_MARK, 1)[0]))
     return found
 
+def set_aside_copies_of(path: str) -> list[str]:
+    return glob.glob(f"{glob.escape(path)}{SET_ASIDE_MARK}*")
+
 def _parsed_store(path: str, expected_type: type):
     with open(path, "r", encoding="utf-8") as f:
         raw = json.load(f)

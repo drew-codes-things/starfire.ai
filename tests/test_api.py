@@ -24,6 +24,7 @@ from memory_store import MemoryStore
 from note_store import NoteStore, NoteTemplateStore
 from prompt_store import PromptStore
 from task_store import TaskRunStore, TaskStore
+from thread_store import ThreadStore
 from version import VERSION
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
@@ -33,6 +34,7 @@ pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 def client(tmp_path, monkeypatch):
     data_dir = str(tmp_path)
     monkeypatch.setattr(routes, "chat_sessions", ChatSessionStore(data_dir))
+    monkeypatch.setattr(routes.thread_tracking, "records", ThreadStore(data_dir))
     monkeypatch.setattr(routes, "chat_folders", FolderStore(data_dir))
     monkeypatch.setattr(routes, "notes", NoteStore(data_dir))
     monkeypatch.setattr(routes, "note_templates", NoteTemplateStore(data_dir))

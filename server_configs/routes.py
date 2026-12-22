@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 import zipfile
 from dataclasses import asdict, dataclass
 from typing import Annotated
@@ -51,6 +52,8 @@ import ollama_manager
 import pc_session
 import screen_look
 import shell_tool
+import task_scheduler
+import thread_tracking
 from agent_loop import run_chat_with_tools
 from attachments import AttachmentError, AttachmentNoRoom, expand_attachments
 from api_key_manager import APIKeyManager
@@ -82,6 +85,7 @@ from task_scheduler import TaskScheduler, compute_next_run
 from upload_limits import MIB, require_room, room_on_disk, too_large
 from task_store import ScheduledTask
 import user_data
+import work_scope
 from version import VERSION
 
 logger = logging.getLogger(__name__)
@@ -1297,6 +1301,9 @@ async def _ruled_collected(endpoint, api_key, model, messages, checked: str | No
     text = await run_chat_collected(endpoint.base_url, api_key, model, remote_rules.kept_messages(messages, ruled),
                                     system=remote_rules.system_with_rules(ruled, PRIVATE_INSTRUCTIONS_NOTE),
                                     enabled_server_ids=set(), **settings)
+    return await _reply_under_the_rules(text, ruled, caller, messages)
+
+async def _reply_under_the_rules(text: str, ruled, caller, messages: list[dict]) -> str:
     text = await remote_rules.off_the_loop(remote_rules.without_rules_text, text,
                                            remote_rules.rules_text(ruled, caller.everything(),
                                                                    remote_rules.earlier_replies(messages)))
@@ -1396,6 +1403,7 @@ async def delete_task(task_id: str):
 
 @router.get("/tasks/{task_id}/runs")
 async def get_task_runs(task_id: str):
+    task_scheduler.settle_lost_runs(task_runs)
     return {"runs": [
         {"id": r.id, "started": r.started, "finished": r.finished, "status": r.status, "output": r.output}
         for r in task_runs.for_task(task_id)
@@ -1403,6 +1411,7 @@ async def get_task_runs(task_id: str):
 
 @router.get("/tasks/runs/recent")
 async def get_recent_runs():
+    task_scheduler.settle_lost_runs(task_runs)
     return {"runs": [
         {"id": r.id, "task_id": r.task_id, "started": r.started, "finished": r.finished,
          "status": r.status, "output": r.output}
@@ -2135,17 +2144,36 @@ async def _while_the_account_is_open(generator, user_id: str):
 
 def _save_finished_reply(model: str, written_under_arty_s_rules: bool = False, endpoint_id: str = ""):
     def save(run, completed: bool) -> None:
-        reply = finished_reply(run.chunks, model, endpoint_id) if completed else None
-        if not reply:
+        stopped = not completed and run.scope.stop_requested
+        reply = finished_reply(run.chunks, model, endpoint_id) if completed or stopped else None
+        if not reply or not _account_is_open(run.user_id):
             return
+        if stopped:
+            reply["stopped"] = True
         with user_data.run_as(run.user_id):
             chat_sessions.place_reply(run.session_id, run.reply_index, reply, trusted=written_under_arty_s_rules)
     return save
+
+async def _stop_when_the_account_closes(run) -> None:
+    while not run.finished:
+        if not _account_is_open(run.user_id):
+            run.scope.report(CLOSED_ACCOUNT_STOPPED_REPLY)
+            reply_runs.stop(run.user_id, run.id)
+            return
+        await asyncio.sleep(ACCOUNT_RECHECK_SECONDS)
 
 async def _reply_stream(run):
     yield _sse_line({"reply": run.summary()})
     async for chunk in reply_runs.follow(run):
         yield chunk
+
+async def _ending_its_tools_with_the_reader(generator):
+    work_scope.current.set(work_scope.WorkScope(uuid.uuid4().hex, ends_with_its_reader=True))
+    try:
+        async for chunk in generator:
+            yield chunk
+    finally:
+        await generator.aclose()
 
 async def _stopped_turn_stream():
     yield _sse_line({"done": True})
@@ -2159,20 +2187,35 @@ def _event_stream(generator) -> StreamingResponse:
     return StreamingResponse(generator, media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "Connection": "keep-alive"})
 
-async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, messages: list[dict], api_key,
-                                   options: dict | None, input_text: str, ruled_connection: bool) -> StreamingResponse:
-    declined = await screen_checks.declined_request(model, _with_system(body.system, messages), arty_checks_it=ruled_connection)
+@dataclass(frozen=True)
+class CheckedRequest:
+    messages: list[dict]
+    system: str | None = None
+    ruled: remote_rules.ArtyRules | None = None
+    caller: remote_rules.CallerText = remote_rules.CallerText()
+    declined: str | None = None
+
+async def _what_may_leave(endpoint, model: str, system: str | None, messages: list[dict], session_id: str,
+                          ruled_connection: bool) -> CheckedRequest:
+    declined = await screen_checks.declined_request(model, _with_system(system, messages), arty_checks_it=ruled_connection)
     if declined:
-        return StreamingResponse(_synthetic_reply(declined), media_type="text/event-stream")
-    caller = remote_rules.caller_text(messages, also=(body.system or "",),
-                                      starfire_wrote=_starfire_replies_in(body.session_id)) \
+        return CheckedRequest(messages, declined=declined)
+    caller = remote_rules.caller_text(messages, also=(system or "",), starfire_wrote=_starfire_replies_in(session_id)) \
         if ruled_connection else remote_rules.CallerText()
     ruled = await _remote_rules_for(endpoint, model, messages, caller)
-    messages = remote_rules.kept_messages(messages, ruled)
+    kept = remote_rules.kept_messages(messages, ruled)
     if ruled and ruled.declined:
-        return StreamingResponse(_synthetic_reply(ruled.declined), media_type="text/event-stream")
-    system = remote_rules.system_with_rules(ruled, body.system, PRIVATE_INSTRUCTIONS_NOTE) if ruled \
-        else _system_with_private_note(body.system, model)
+        return CheckedRequest(kept, declined=ruled.declined)
+    checked_system = remote_rules.system_with_rules(ruled, system, PRIVATE_INSTRUCTIONS_NOTE) if ruled \
+        else _system_with_private_note(system, model)
+    return CheckedRequest(kept, checked_system, ruled, caller)
+
+async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, messages: list[dict], api_key,
+                                   options: dict | None, input_text: str, ruled_connection: bool) -> StreamingResponse:
+    leaving = await _what_may_leave(endpoint, model, body.system, messages, body.session_id, ruled_connection)
+    if leaving.declined:
+        return StreamingResponse(_synthetic_reply(leaving.declined), media_type="text/event-stream")
+    messages, system, ruled, caller = leaving.messages, leaving.system, leaving.ruled, leaving.caller
     if body.session_id and any(_carries_untrusted_content(m) for m in body.messages):
         _remember_untrusted_content(user_data.current_user_id.get(), body.session_id)
     chat_id = _arty_chat_id(endpoint, body.session_id)
@@ -2242,11 +2285,11 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         generator = _with_first_events([{"model_choice": pick.event()}], generator)
     owner = user_data.current_user_id.get()
     if not body.session_id:
-        return _event_stream(_while_the_account_is_open(generator, owner))
+        return _event_stream(_while_the_account_is_open(_ending_its_tools_with_the_reader(generator), owner))
     try:
         run = reply_runs.start(owner, body.session_id, body.reply_index, _while_the_account_is_open(generator, owner),
-                               _save_finished_reply(model, written_under_arty_s_rules=ruled is not None,
-                                                      endpoint_id=endpoint.id),
+                               thread_tracking.tracking(_save_finished_reply(
+                                   model, written_under_arty_s_rules=ruled is not None, endpoint_id=endpoint.id)),
                                turn_id=body.turn_id)
     except TurnStopped:
         await generator.aclose()
@@ -2254,6 +2297,7 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
     except TooManyReplies as error:
         await generator.aclose()
         raise HTTPException(429, str(error))
+    thread_tracking.reply_started(run)
     return _event_stream(_reply_stream(run))
 
 async def _response_or_heartbeats(answering: asyncio.Future) -> StreamingResponse:
@@ -2371,6 +2415,7 @@ ChatParamName = Annotated[str, Field(min_length=1, max_length=MAX_CHAT_PARAM_NAM
 class UpdateChatSessionBody(BaseModel):
     title: str | None = None
     messages: list[dict] | None = None
+    removed_answers: list[str] = []
     endpoint_id: str | None = None
     model: str | None = None
     pinned: bool | None = None
@@ -2494,7 +2539,9 @@ async def unarchive_all_chat_sessions():
 async def delete_all_chat_sessions(confirm: str = ""):
     if confirm != "delete-all":
         raise HTTPException(400, "pass confirm=delete-all to delete every chat")
-    return {"deleted": chat_sessions.delete_all()}
+    deleted = chat_sessions.delete_all()
+    _drop_threads_without_a_chat()
+    return {"deleted": deleted}
 
 @router.get("/chat/tags")
 async def list_chat_tags():
@@ -2520,12 +2567,13 @@ async def get_chat_session(session_id: str):
 
 @router.put("/chat/sessions/{session_id}")
 async def update_chat_session(session_id: str, body: UpdateChatSessionBody):
-    fields = body.model_dump(exclude_unset=True)
+    fields = body.model_dump(exclude_unset=True, exclude={"removed_answers"})
     if fields.get("folder_id") and not chat_folders.get(fields["folder_id"]):
         raise HTTPException(404, "folder not found")
-    if not chat_sessions.update(session_id, **fields):
+    kept_answers = chat_sessions.update_keeping_answers(session_id, body.removed_answers, **fields)
+    if kept_answers is None:
         raise HTTPException(404, "session not found")
-    return {"ok": True}
+    return {"ok": True, "kept_answers": kept_answers}
 
 COMPACT_DECLINED = "The summary could not be made because the content checks declined it, so nothing was changed."
 COMPACT_NOT_HERE = "Arty keeps its own memory of this chat, so it cannot be compacted here. Pick another model to compact it."
@@ -2665,7 +2713,12 @@ async def undo_chat_compaction(session_id: str):
 async def delete_chat_session(session_id: str):
     if not chat_sessions.delete(session_id):
         raise HTTPException(404, "session not found")
+    _drop_threads_without_a_chat()
     return {"ok": True}
+
+def _drop_threads_without_a_chat() -> None:
+    for record in thread_tracking.records.keep_chats({session.id for session in chat_sessions.all()}):
+        reply_runs.stop(user_data.current_user_id.get(), record.id)
 
 class FolderBody(BaseModel):
     name: str
@@ -3166,6 +3219,9 @@ async def approve_pending_edit(edit_id: str):
     edit = file_edit_tool.get_pending(edit_id, owner)
     if not edit:
         raise HTTPException(404, "no pending edit with that id (already approved/rejected, or the server restarted)")
+    if file_edit_tool.changed_since_staged(edit):
+        file_edit_tool.remove_pending(edit_id, owner)
+        raise HTTPException(409, "the file changed after this edit was proposed, so nothing was written")
     result = file_edit_tool.apply_edit(edit["path"], edit["content"], _host_limits())
     file_edit_tool.remove_pending(edit_id, owner)
     if not result["ok"]:

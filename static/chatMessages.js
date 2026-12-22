@@ -464,7 +464,7 @@ async function deleteMessage(idx) {
     text: 'This cannot be undone.', okLabel: 'Delete', danger: true,
   });
   if (!ok || busy || messages[idx] !== target) return;
-  messages.splice(idx, count);
+  messages.splice(idx, count).forEach(message => { if (message.answerId) removedAnswers.add(message.answerId); });
   rerenderInPlace();
   persistSession();
 }

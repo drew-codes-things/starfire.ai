@@ -34,6 +34,9 @@ class TaskRun:
     finished: str = ""
     status: str = "running"
     output: str = ""
+    steps: list[dict] = field(default_factory=list)
+    note: str = ""
+    parent_id: str = ""
 
 class TaskStore:
     def __init__(self, data_dir: str):
@@ -121,7 +124,8 @@ class TaskRunStore:
             runs.append(TaskRun(
                 id=item["id"], task_id=item["task_id"], started=item.get("started", ""),
                 finished=item.get("finished", ""), status=item.get("status", "running"),
-                output=item.get("output", ""),
+                output=item.get("output", ""), steps=item.get("steps") or [], note=item.get("note", ""),
+                parent_id=item.get("parent_id", ""),
             ))
         return runs
 

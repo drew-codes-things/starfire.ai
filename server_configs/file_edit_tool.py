@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import logging
 import os
 import uuid
 
+import work_scope
 from host_sandbox import HostLimits
 
 logger = logging.getLogger(__name__)
@@ -70,9 +72,22 @@ _pending: dict[str, dict] = {}
 
 def stage(path: str, content: str, diff_text: str, owner: str | None, untrusted: bool = False) -> str:
     edit_id = uuid.uuid4().hex[:12]
+    scope = work_scope.current.get()
     _pending[edit_id] = {"id": edit_id, "owner": owner, "path": path, "content": content, "diff": diff_text,
-                         "untrusted": untrusted}
+                         "untrusted": untrusted, "before": _digest_of(path), "work": scope.id if scope else ""}
+    if scope:
+        scope.when_stopped(lambda: _pending.pop(edit_id, None))
     return edit_id
+
+def _digest_of(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    except OSError as error:
+        return type(error).__name__
+
+def changed_since_staged(edit: dict) -> bool:
+    return _digest_of(edit["path"]) != edit["before"]
 
 def get_pending(edit_id: str, owner: str | None) -> dict | None:
     edit = _pending.get(edit_id)

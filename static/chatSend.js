@@ -22,16 +22,23 @@ async function persistSession() {
       onChatChanged();
     }
     const folderId = isNewSession ? takePendingFolderId() : '';
-    await fetch('/api/chat/sessions/' + currentSessionId, {
+    const sessionId = currentSessionId;
+    const saved = messages;
+    const removed = [...removedAnswers];
+    const r = await fetch('/api/chat/sessions/' + sessionId, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        messages, endpoint_id: model ? model.endpoint_id : '', model: model ? model.id : '',
+        messages, removed_answers: removed, endpoint_id: model ? model.endpoint_id : '', model: model ? model.id : '',
         ...currentChatControls(),
         ...(folderId ? { folder_id: folderId } : {}),
       }),
     });
     try { localStorage.removeItem('sf_draft_messages'); } catch (_) {}
     refreshSidebar();
+    if (!r.ok) return;
+    removed.forEach(id => removedAnswers.delete(id));
+    const { kept_answers: kept } = await r.json();
+    if (messages === saved && sessionId === currentSessionId && addKeptAnswers(messages, kept)) rerenderAll();
   } catch (_) {
 
   }
@@ -216,7 +223,7 @@ async function sendWhileBusy(text, model, extra) {
   const sessionId = isTemporaryChat() ? '' : currentSessionId || '';
   const aiIdx = messages.length;
   const giveBack = () => {
-    messages.splice(userIdx, 1);
+    messages.splice(messages.indexOf(userMessage), 1);
     rerenderAll();
     if (sentFromComposer && !els.input.value) {
       els.input.value = text;
@@ -374,6 +381,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
   let readUntrusted = false;
   let streamError = null;
   const sources = [];
+  let stoppedElsewhere = false;
 
   const onEvent = obj => {
     if (turn.stopped) return;
@@ -426,6 +434,8 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
       sources.push(...obj.sources);
     } else if (obj.untrusted_read) {
       readUntrusted = true;
+    } else if (obj.stopped) {
+      stoppedElsewhere = true;
     } else if (obj.error) {
       streamError = obj.error;
     }
@@ -445,6 +455,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
     if (leavingPage) return;
 
     if (streamError) throw Object.assign(new Error(streamError), { fromServer: true });
+    if (stoppedElsewhere) throw Object.assign(new Error('stopped'), { name: 'AbortError' });
 
     if (aiLine) {
       renderer.finish();
@@ -485,7 +496,8 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
       linkCitations(aiLine, sources);
       const fullText = renderer.text();
       if (fullText) {
-        messages[aiIdx] = assistantMessage(fullText, replyModel, readUntrusted, replyRecordNow());
+        messages[aiIdx] = assistantMessage(fullText, replyModel, readUntrusted,
+          { ...replyRecordNow(), ...(aborted ? { stopped: true } : {}) });
         if (aiActions) addActionButtons('ai', aiRow, aiActions, aiIdx);
       }
     } else if (!aborted) {
@@ -565,6 +577,7 @@ async function continueResponse(idx) {
     });
     showInlineMedia(contentEl);
     if (streamError) throw new Error(streamError);
+    delete target.stopped;
     setStatus('ready', modelDisplayName(model));
   } catch (e) {
     if (e.name !== 'AbortError') {

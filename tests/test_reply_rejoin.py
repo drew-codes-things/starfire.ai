@@ -178,7 +178,7 @@ def test_a_reply_stops_without_being_saved_when_its_account_is_disabled_or_remov
         assert [message["role"] for message in saved_messages(sam_id, session_id)] == ["user"]
 
 
-def test_a_stopped_reply_is_not_saved_by_the_server(app, held_replies):
+def test_a_stopped_reply_is_saved_once_by_the_server_and_marked_as_stopped(app, held_replies):
     endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
     sam_id = auth_routes.users.find_by_email("sam@example.com").id
     with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
@@ -198,7 +198,35 @@ def test_a_stopped_reply_is_not_saved_by_the_server(app, held_replies):
         asking.join(WAIT_SECONDS)
         assert wait_for(lambda: sam.get(f"/api/chat/sessions/{session_id}").json().get("running_reply") is None)
 
-    assert [message["role"] for message in saved_messages(sam_id, session_id)] == ["user"]
+    assert events(answer["response"].text)[-1] == {"stopped": True}
+    [_, reply] = saved_messages(sam_id, session_id)
+    assert (reply["role"], reply["content"], reply["stopped"]) == ("assistant", "first part", True)
+
+
+def test_a_stopped_reply_the_page_already_saved_is_not_added_again(app, held_replies):
+    endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
+    sam_id = auth_routes.users.find_by_email("sam@example.com").id
+    with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
+        signed_in(sam, "sam@example.com")
+        session_id, question = chat_with_question(sam)
+        asking = ask_in_thread(sam, endpoint, session_id, question, "turn-p", {})
+        assert wait_for(lambda: sam.get(f"/api/chat/sessions/{session_id}").json().get("running_reply"))
+        page_copy = question + [{"role": "assistant", "content": "first", "stopped": True}]
+        sam.put(f"/api/chat/sessions/{session_id}", json={"messages": page_copy})
+        assert sam.post("/api/chat/turns/turn-p/stop").json() == {"stopped": True}
+        asking.join(WAIT_SECONDS)
+    assert saved_messages(sam_id, session_id) == page_copy
+
+
+def test_a_finished_reply_is_not_marked_as_stopped(app, held_replies):
+    endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
+    sam_id = auth_routes.users.find_by_email("sam@example.com").id
+    held_replies.set()
+    with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
+        signed_in(sam, "sam@example.com")
+        session_id, question = chat_with_question(sam)
+        ask_in_thread(sam, endpoint, session_id, question, "turn-f", {}).join(WAIT_SECONDS)
+    assert "stopped" not in saved_messages(sam_id, session_id)[1]
 
 
 def test_a_reply_for_a_chat_that_does_not_exist_is_refused(app, held_replies):
@@ -290,7 +318,7 @@ def ask_in_thread(client, endpoint, session_id, question, turn_id, answer):
     return asking
 
 
-def test_a_turn_stopped_while_the_run_is_writing_is_cancelled_and_not_saved(app, held_replies):
+def test_a_turn_stopped_while_the_run_is_writing_is_cancelled_and_kept_as_stopped(app, held_replies):
     endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
     sam_id = auth_routes.users.find_by_email("sam@example.com").id
     with TestClient(app, base_url="https://testserver", headers=HEADERS) as sam:
@@ -301,7 +329,8 @@ def test_a_turn_stopped_while_the_run_is_writing_is_cancelled_and_not_saved(app,
         assert sam.post("/api/chat/turns/turn-a/stop").json() == {"stopped": True}
         asking.join(WAIT_SECONDS)
         assert wait_for(lambda: sam.get(f"/api/chat/sessions/{session_id}").json().get("running_reply") is None)
-    assert [message["role"] for message in saved_messages(sam_id, session_id)] == ["user"]
+    [_, reply] = saved_messages(sam_id, session_id)
+    assert (reply["content"], reply["stopped"]) == ("first part", True)
 
 
 def test_a_turn_stopped_during_the_checks_never_starts_or_places_a_reply(app, held_replies, monkeypatch):

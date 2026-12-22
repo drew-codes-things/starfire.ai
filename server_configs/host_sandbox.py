@@ -8,7 +8,10 @@ import signal
 import subprocess
 import threading
 import time
+import uuid
 from dataclasses import dataclass
+
+import work_scope
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +22,11 @@ SHELL = "/bin/sh"
 READ_CHUNK_BYTES = 4096
 SANDBOX_PROBE_TIMEOUT_SECONDS = 10
 SANDBOX_RETRY_SECONDS = 300
+PROC_DIR = "/proc"
+RUN_MARK_NAME = "STARFIRE_RUN"
+KILL_ROUNDS = 20
+KILL_PAUSE_SECONDS = 0.05
+MAY_STILL_RUN = "a program the command started may still be running"
 SYSTEM_FOLDERS = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc/alternatives")
 SYSTEM_FILES = ("/etc/ld.so.cache",)
 ISOLATION_FLAGS = ("--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
@@ -155,6 +163,39 @@ def _stop_group(proc: asyncio.subprocess.Process) -> None:
         logger.debug("process group %s had already ended", proc.pid)
 
 
+def _processes_marked(mark: str) -> list[int] | None:
+    try:
+        names = os.listdir(PROC_DIR)
+    except OSError as error:
+        logger.debug("running programs cannot be listed here: %s", error)
+        return None
+    wanted = f"{RUN_MARK_NAME}={mark}".encode()
+    found = []
+    for name in filter(str.isdigit, names):
+        try:
+            with open(os.path.join(PROC_DIR, name, "environ"), "rb") as f:
+                environ = f.read()
+        except OSError:
+            continue
+        if wanted in environ.split(b"\0"):
+            found.append(int(name))
+    return found
+
+
+async def _end_everything_marked(mark: str) -> bool:
+    for _ in range(KILL_ROUNDS):
+        left = _processes_marked(mark)
+        if not left:
+            return left is not None
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError as error:
+                logger.debug("process %s could not be ended: %s", pid, error)
+        await asyncio.sleep(KILL_PAUSE_SECONDS)
+    return False
+
+
 async def _read_capped(stream: asyncio.StreamReader, max_bytes: int) -> tuple[bytes, bool]:
     collected = bytearray()
     while chunk := await stream.read(READ_CHUNK_BYTES):
@@ -171,19 +212,37 @@ async def _discard_rest(stream: asyncio.StreamReader) -> None:
 
 async def run_capped(argv: list[str], cwd: str | None, env: dict[str, str], timeout_seconds: float,
                      max_bytes: int) -> CappedRun:
+    mark = uuid.uuid4().hex
+    scope = work_scope.current.get()
+
+    async def stop_everything() -> None:
+        _stop_group(proc)
+        if not await _end_everything_marked(mark) and scope:
+            scope.report(MAY_STILL_RUN)
+
+    def report_what_is_left() -> None:
+        if _processes_marked(mark) != []:
+            scope.report(MAY_STILL_RUN)
+
     proc = await asyncio.create_subprocess_exec(
-        *argv, cwd=cwd or None, env=env, stdin=asyncio.subprocess.DEVNULL,
+        *argv, cwd=cwd or None, env={**env, RUN_MARK_NAME: mark}, stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
     )
     try:
-        output, truncated = await asyncio.wait_for(_read_capped(proc.stdout, max_bytes), timeout=timeout_seconds)
-    except asyncio.TimeoutError:
-        _stop_group(proc)
-        await _discard_rest(proc.stdout)
-        await proc.wait()
-        return CappedRun(None, b"", False, True)
-    if truncated:
-        _stop_group(proc)
-        await _discard_rest(proc.stdout)
-    returncode = await proc.wait()
+        try:
+            output, truncated = await asyncio.wait_for(_read_capped(proc.stdout, max_bytes), timeout=timeout_seconds)
+        except asyncio.TimeoutError:
+            await stop_everything()
+            await _discard_rest(proc.stdout)
+            await proc.wait()
+            return CappedRun(None, b"", False, True)
+        if truncated:
+            await stop_everything()
+            await _discard_rest(proc.stdout)
+        returncode = await proc.wait()
+    except asyncio.CancelledError:
+        await stop_everything()
+        raise
+    if scope:
+        scope.when_stopped(report_what_is_left)
     return CappedRun(returncode, output, truncated, False)

@@ -778,7 +778,14 @@ function autoPickLabel(modelName, role) {
 }
 
 function replyModelLabel(message) {
-  return autoPickLabel(message.model || '', message.auto);
+  const label = autoPickLabel(message.model || '', message.auto);
+  return message.stopped ? `${label} \u00b7 stopped` : label;
+}
+
+function addKeptAnswers(messages, kept) {
+  const missing = (kept || []).filter(({ message }) => !messages.some(known => known.answerId === message.answerId));
+  missing.forEach(({ index, message }) => messages.splice(index, 0, message));
+  return missing.length > 0;
 }
 
 const PICKER_MODE_ARTY = 'arty';
@@ -982,7 +989,7 @@ if (typeof module !== 'undefined' && module.exports) {
     failureMessage, requestReplyStop, requestTurnStop, createReplyTurn, newTurnId, releasingOnFailure,
     NO_EMAIL_ACCOUNTS, ruleAccountChoices,
     AUTO_MODEL_ID, AUTO_MODEL_NAME, AUTO_MODEL_HINT, AUTO_CHOICE, isAutoChoice, modelChoiceToShow,
-    fixedContextNote, paramFieldState, chatOptionsFor, autoRoleChoices, autoPickLabel, replyModelLabel,
+    fixedContextNote, paramFieldState, chatOptionsFor, autoRoleChoices, autoPickLabel, replyModelLabel, addKeptAnswers,
     autoModelEntry, PICKER_MODE_ARTY, PICKER_MODE_CHOSEN, PICKER_TABS, pickerMode, offersArty, distinctModels, modelMenuEntries,
     ARTY_MODEL_ID, isArtyEntry, shortModelName, modelDisplayName, nameForModelId,
     BACKEND_RUNS_ON_ITS_OWN, NO_LOCAL_OLLAMA, FOUND_NOT_ADDED, backendStatusPlan, hardwarePlan, scanEndpointBody, scanSummary, addedLocalMessage,

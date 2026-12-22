@@ -13,6 +13,7 @@ TAG_QUERY_PREFIX = "tag:"
 MAX_TAG_LENGTH = 32
 MAX_KEPT_REPLY_DIGESTS = 1000
 MAX_KEPT_COMPACTIONS = 5
+ADDED_ANSWER_FIELD = "answerId"
 SERVER_ONLY_FIELDS = frozenset({"id", "starfire_replies", "compactions"})
 
 def reply_digest(text: str) -> str:
@@ -156,6 +157,34 @@ class ChatSessionStore:
         if found:
             self._save(sessions)
         return found
+
+    @holds_file_lock()
+    def update_keeping_answers(self, session_id: str, removed_answers: list[str], **fields) -> list[dict] | None:
+        session = self.get(session_id)
+        if not session:
+            return None
+        kept = []
+        if fields.get("messages") is not None:
+            messages = list(fields["messages"])
+            expected = [*removed_answers, *(m.get(ADDED_ANSWER_FIELD) for m in messages)]
+            for index, message in enumerate(session.messages):
+                if message.get(ADDED_ANSWER_FIELD) and message[ADDED_ANSWER_FIELD] not in expected:
+                    kept.append({"index": min(index, len(messages)), "message": message})
+                    messages.insert(index, message)
+            fields["messages"] = messages
+        return kept if self.update(session_id, **fields) else None
+
+    @holds_file_lock()
+    def append_message(self, session_id: str, message: dict, untrusted_content: bool = False) -> bool:
+        sessions = self._load()
+        session = next((s for s in sessions if s.id == session_id), None)
+        if not session:
+            return False
+        session.messages.append(message)
+        session.untrusted_content = session.untrusted_content or untrusted_content
+        session.updated = datetime.now(timezone.utc).isoformat()
+        self._save(sessions)
+        return True
 
     @holds_file_lock()
     def place_reply(self, session_id: str, reply_index: int, reply: dict, trusted: bool = False) -> bool:

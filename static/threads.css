@@ -1,0 +1,29 @@
+.threads-modal { max-width: 720px; }
+.threads-list { list-style: none; display: flex; flex-direction: column; gap: var(--s-3); }
+.thread-card { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--s-3); min-width: 0; }
+.thread-title { font-size: var(--fs-md); overflow-wrap: anywhere; }
+.thread-status, .thread-note, .thread-steps { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.thread-steps { padding-left: var(--s-5); }
+.thread-question { white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread-answer {
+  max-height: 30vh;
+  overflow: auto;
+  border-left: 3px solid var(--line);
+  padding-left: var(--s-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.thread-approval pre { max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-2); }
+.thread-actions .btn {
+  flex-shrink: 1;
+  height: auto;
+  min-height: var(--control-h-sm);
+  max-width: 100%;
+  padding-block: var(--s-1);
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ask-form { display: flex; flex-direction: column; gap: var(--s-2); margin-bottom: var(--s-4); }
+.ask-form select, .ask-form textarea { width: 100%; }

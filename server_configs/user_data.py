@@ -20,6 +20,7 @@ from note_store import DEFAULT_TEMPLATES, NoteStore, NoteTemplateStore
 from preset_store import PresetStore
 from prompt_store import PromptStore
 from task_store import TaskRunStore, TaskStore
+from thread_store import ThreadStore
 from usage_store import UsageStore
 
 USERS_SUBDIR = "users"
@@ -57,6 +58,7 @@ def build_stores(data_dir: str) -> SimpleNamespace:
         attachment_store=AttachmentStore(data_dir),
         approval_policy=ApprovalPolicyStore(data_dir),
         model_choice=ModelChoiceStore(data_dir),
+        threads=ThreadStore(data_dir),
     )
 
 
@@ -83,6 +85,9 @@ class UserDataRegistry:
                     stores.note_templates.add(**template)
             self._cache[user_id] = stores
         return stores
+
+    def has_data_for(self, user_id: str) -> bool:
+        return os.path.isdir(self.dir_for(user_id))
 
     def user_ids(self) -> list[str]:
         if not os.path.isdir(self.users_dir):

@@ -9,6 +9,7 @@
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="vendor/fonts.css" />
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="threads.css" />
   <link rel="stylesheet" href="vendor/highlight-themes.css" />
   <link rel="stylesheet" href="citations.css" />
   <script>
@@ -90,6 +91,7 @@
         <nav class="sidebar-nav" aria-label="Workspace">
           <button class="sidebar-link" type="button" data-open-tab="presets"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>Workspace</span></button>
           <button class="sidebar-link" type="button" data-open-tab="notes"><svg class="icon" aria-hidden="true"><use href="#i-note"/></svg><span>Notes</span></button>
+          <button class="sidebar-link" type="button" id="threadsBtn" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-columns"/></svg><span>Threads</span></button>
           <a class="sidebar-link admin-only" href="/arty-cli.html"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg><span>Arty CLI</span></a>
         </nav>
       </div>
@@ -1188,6 +1190,29 @@
     </div>
   </div>
 
+  <div class="modal-overlay" id="threadsModal" hidden>
+    <div class="modal threads-modal" role="dialog" aria-modal="true" aria-labelledby="threadsTitle">
+      <div class="modal-header">
+        <span id="threadsTitle" tabindex="-1">Threads</span>
+        <button class="btn ghost modal-close" id="threadsCloseBtn" type="button" title="Close" aria-label="Close threads"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <form class="ask-form" id="askForm">
+          <label for="askChatSelect">Ask another chat, from the chat you have open</label>
+          <select id="askChatSelect"></select>
+          <textarea id="askQuestion" rows="2" maxlength="4000" aria-label="Question for the other chat" placeholder="Your question"></textarea>
+          <p class="settings-hint">The other chat is not changed. Its answer shows here as quoted text, and joins a chat only when you add it.</p>
+          <p class="thread-note" id="askProblem" role="alert"></p>
+          <button class="btn send" type="submit" id="askSendBtn">Ask</button>
+        </form>
+        <p class="thread-note" id="threadsProblem" role="alert"></p>
+        <p class="thread-note" id="threadsEmpty" hidden>Nothing has been handed off yet.</p>
+        <ul class="threads-list" id="threadsList"></ul>
+        <div class="sr-only" id="threadsAnnouncer" role="status"></div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="dialogModal" hidden>
     <div class="modal dialog-modal" role="alertdialog" aria-modal="true" aria-labelledby="dialogTitle" aria-describedby="dialogText">
       <div class="modal-header"><span id="dialogTitle"></span></div>
@@ -1327,6 +1352,8 @@
   <script src="settingsSystem.js"></script>
   <script src="compare.js"></script>
   <script src="palette.js"></script>
+  <script src="threadsLogic.js"></script>
+  <script src="threads.js"></script>
   <script src="app.js"></script>
   <script src="workspaceCore.js"></script>
   <script src="sidebar.js"></script>

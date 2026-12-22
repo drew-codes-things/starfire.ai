@@ -58,6 +58,7 @@ import remote_rules
 import routes
 import security_headers
 import static_files
+import thread_routes
 import upload_limits
 import user_data
 from config import config
@@ -112,6 +113,7 @@ async def lifespan(app: FastAPI):
     for user_id in routes.registry.user_ids():
         with user_data.run_as(user_id):
             pruned += routes.attachment_store.prune()
+            thread_routes.forget_threads_of_deleted_chats()
     if pruned:
         print(f"  starfire.ai  ->  removed {pruned} attachment(s) older than 30 days")
 
@@ -169,6 +171,7 @@ async def health():
 
 app.include_router(auth_routes.router)
 app.include_router(routes.router)
+app.include_router(thread_routes.router)
 app.include_router(arty_devices.router)
 app.include_router(arty_cli_remote.router)
 app.include_router(arty_memory.router)

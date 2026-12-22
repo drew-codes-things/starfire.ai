@@ -5,6 +5,7 @@ import os
 import time
 import uuid
 
+import work_scope
 from host_sandbox import CappedRun, HostLimits, run_capped, scrubbed_env, shell_argv
 
 TIMEOUT_SECONDS = 120
@@ -18,10 +19,14 @@ _pending: dict[str, dict] = {}
 def stage(command: str, cwd: str | None, owner: str | None, tool: str = "run_shell", untrusted: bool = False,
           unsandboxed: bool = False) -> str:
     pending_id = uuid.uuid4().hex[:12]
+    scope = work_scope.current.get()
     _pending[pending_id] = {
+        "work": scope.id if scope else "",
         "id": pending_id, "owner": owner, "command": command, "cwd": cwd or "", "tool": tool, "untrusted": untrusted,
         "unsandboxed": unsandboxed, "created": time.time(), "future": asyncio.get_running_loop().create_future(),
     }
+    if scope:
+        scope.when_stopped(lambda: _pending.pop(pending_id, None))
     return pending_id
 
 
@@ -34,11 +39,16 @@ async def wait_for_decision(pending_id: str) -> bool | None:
     entry = _pending.get(pending_id)
     if not entry:
         return None
+    scope = work_scope.current.get()
+    if scope:
+        scope.waiting_for_approval = True
     try:
         return await asyncio.wait_for(asyncio.shield(entry["future"]), timeout=APPROVAL_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         return None
     finally:
+        if scope:
+            scope.waiting_for_approval = False
         _pending.pop(pending_id, None)
 
 

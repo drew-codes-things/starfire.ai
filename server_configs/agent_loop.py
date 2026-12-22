@@ -9,6 +9,7 @@ import file_edit_tool
 import screen_checks
 import screen_look
 import user_data
+import work_scope
 from chat_stream import (CUT_OFF_KIND, CUT_OFF_NOTE, THINKING_ONLY_NOTE, _sse_line, cut_off_events,
                          stream_chat_once)
 from mcp_manager import mcp_manager
@@ -20,6 +21,7 @@ UNTRUSTED_READ_EVENT = {"untrusted_read": True}
 TOOL_RESULT_DISPLAY_CHARS = 2000
 FAILED_AFTER_TOOLS = "failed_after_tools"
 TOOLS_STOPPED_WITH_THE_REPLY = frozenset({builtin_tools.CONTROL_TOOL})
+STOP_CONFIRM_SECONDS = 3
 FAILED_AFTER_TOOLS_NOTE = "\n\n(The model stopped with an error after the tools ran, so this reply ends here.)"
 UNNAMED_MODEL_ERROR = "the model stopped with an error that gave no detail"
 
@@ -97,6 +99,9 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
         for call in tool_calls:
             yield _sse_line({"tool_start": call["name"]})
             result = ""
+            scope = work_scope.current.get()
+            if scope:
+                scope.start_step(call["name"])
             refusal = _refuse_tool_not_offered(call["name"], offered)
             if refusal:
                 result = refusal
@@ -107,6 +112,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                             yield _sse_line(payload)
                         else:
                             result = payload
+            if scope:
+                scope.finish_step(failed=result.startswith("error"))
             yield _sse_line({"tool_result": {"name": call["name"], "result": _result_for_page(call["name"], result)}})
             if sources := builtin_tools.take_sources(ctx):
                 yield _sse_line({"sources": sources})
@@ -185,6 +192,7 @@ async def _call_tool(call: dict, ctx: "builtin_tools.ToolContext", usable_server
 
 async def _execute_tool(call: dict, ctx: "builtin_tools.ToolContext", usable_server_ids: frozenset[str] = frozenset()):
     events = getattr(ctx, "events", None)
+    scope = work_scope.current.get()
     task = asyncio.ensure_future(_call_tool(call, ctx, usable_server_ids))
     try:
         if events is None:
@@ -204,8 +212,18 @@ async def _execute_tool(call: dict, ctx: "builtin_tools.ToolContext", usable_ser
             yield "result", task.result()
             return
     finally:
-        if not task.done() and call.get("name") in TOOLS_STOPPED_WITH_THE_REPLY:
+        stopping = scope is not None and (scope.stop_requested or scope.ends_with_its_reader)
+        if not task.done() and (stopping or call.get("name") in TOOLS_STOPPED_WITH_THE_REPLY):
             task.cancel()
+            if stopping:
+                await _confirm_stopped(task, call.get("name"), scope)
+
+async def _confirm_stopped(task: asyncio.Future, tool: str, scope: work_scope.WorkScope) -> None:
+    done, _ = await asyncio.wait({task}, timeout=STOP_CONFIRM_SECONDS)
+    if not done:
+        scope.report(f"{tool} did not stop and may still be running")
+    elif not task.cancelled():
+        scope.report(f"{tool} finished before it could be stopped")
 
 async def run_chat_collected(base_url: str, api_key: str | None, model: str, messages: list[dict],
                               system: str | None = None, options: dict | None = None,

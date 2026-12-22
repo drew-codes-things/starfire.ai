@@ -338,6 +338,7 @@ const settingsEls = {
 };
 
 let messages = [];
+const removedAnswers = new Set();
 let busy     = false;
 let models   = [];
 let accountModelChoice = AUTO_CHOICE;

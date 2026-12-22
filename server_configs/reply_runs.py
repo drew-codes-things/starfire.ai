@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncIterator, Callable
 
+import work_scope
 from chat_stream import _sse_line
 from citations import cited_sources
 
@@ -45,6 +46,7 @@ class ReplyRun:
     finished_at: float | None = None
     task: asyncio.Task | None = None
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)
+    scope: work_scope.WorkScope | None = None
 
     @property
     def finished(self) -> bool:
@@ -129,7 +131,7 @@ class ReplyRuns:
         run = next((r for r in self._running(user_id) if r.turn_id == turn_id), None)
         if not run or not run.task:
             return False
-        run.task.cancel()
+        _cancel(run)
         return True
 
     def _forget_old(self) -> None:
@@ -162,19 +164,24 @@ class ReplyRuns:
         run = ReplyRun(id=uuid.uuid4().hex, user_id=user_id, session_id=session_id, reply_index=reply_index,
                        turn_id=turn_id)
         self._runs[run.id] = run
-        run.task = asyncio.create_task(self._drive(run, chunks, on_finished))
-        run.task.add_done_callback(lambda _: self._settle_if_never_started(run, chunks))
+        run.scope = work_scope.WorkScope(run.id)
+        with work_scope.entered(run.scope):
+            run.task = asyncio.create_task(self._drive(run, chunks, on_finished))
+        run.task.add_done_callback(lambda _: self._settle_if_never_started(run, chunks, on_finished))
         return run
 
-    def _settle_if_never_started(self, run: ReplyRun, chunks: AsyncIterator[bytes]) -> None:
+    def _settle_if_never_started(self, run: ReplyRun, chunks: AsyncIterator[bytes],
+                                 on_finished: Callable[[ReplyRun, bool], None]) -> None:
         if run.finished:
             return
-        task = asyncio.get_running_loop().create_task(self._settle(run, chunks))
+        task = asyncio.get_running_loop().create_task(self._settle(run, chunks, on_finished))
         self._settling.add(task)
         task.add_done_callback(self._settling.discard)
 
-    async def _settle(self, run: ReplyRun, chunks: AsyncIterator[bytes]) -> None:
+    async def _settle(self, run: ReplyRun, chunks: AsyncIterator[bytes],
+                      on_finished: Callable[[ReplyRun, bool], None]) -> None:
         await _close(chunks)
+        _report_finish(on_finished, run, False)
         await self._finish(run)
 
     async def _add(self, run: ReplyRun, chunk: bytes) -> None:
@@ -201,6 +208,8 @@ class ReplyRuns:
                 completed = True
         except asyncio.CancelledError:
             logger.info("reply %s was stopped", run.id)
+            if run.scope.stop_requested:
+                await self._add(run, _sse_line({"stopped": True}))
         except Exception:
             logger.exception("reply %s failed while it was being written", run.id)
             await self._add(run, _sse_line({"error": BROKE_OFF}))
@@ -222,7 +231,7 @@ class ReplyRuns:
         run = self.get(user_id, run_id)
         if not run or run.finished or not run.task:
             return False
-        run.task.cancel()
+        _cancel(run)
         return True
 
     async def follow(self, run: ReplyRun) -> AsyncIterator[bytes]:
@@ -236,6 +245,11 @@ class ReplyRuns:
                 yield chunk
             if done:
                 return
+
+
+def _cancel(run: ReplyRun) -> None:
+    run.scope.stop()
+    run.task.cancel()
 
 
 async def _close(chunks: AsyncIterator[bytes]) -> None:

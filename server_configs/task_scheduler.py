@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
 
 import user_data
+import work_scope
 from task_store import ScheduledTask, TaskRun, TaskRunStore, TaskStore
+from thread_store import LOST, LOST_NOTE, STOPPED
 
 logger = logging.getLogger(__name__)
 
@@ -47,16 +50,56 @@ def compute_next_run(schedule: str, scheduled_time: str = "", scheduled_day: str
 
     raise ValueError(f"unknown schedule type: {schedule}")
 
+@dataclass
+class LiveRun:
+    owner: str | None
+    job: asyncio.Task
+    scope: work_scope.WorkScope
+
+    def stop(self) -> None:
+        self.scope.stop()
+        self.job.cancel()
+
+live_runs: dict[str, LiveRun] = {}
+
+def settle_lost_runs(task_runs: TaskRunStore) -> None:
+    for run in task_runs.recent():
+        if run.status == "running" and run.id not in live_runs:
+            task_runs.update(run.id, status=LOST, note=LOST_NOTE, finished=datetime.now(timezone.utc).isoformat())
+
+def _finish_run(task_runs: TaskRunStore, run_id: str, scope: work_scope.WorkScope, **changes) -> None:
+    task_runs.update(run_id, finished=datetime.now(timezone.utc).isoformat(), steps=list(scope.steps), **changes)
+
 async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn) -> None:
     started = datetime.now(timezone.utc).isoformat()
-    run = task_runs.add(TaskRun(id="", task_id=task.id, started=started, status="running"))
+    parent = work_scope.current.get()
+    run = task_runs.add(TaskRun(id="", task_id=task.id, started=started, status="running",
+                                parent_id=parent.id if parent else ""))
+    scope = work_scope.WorkScope(run.id)
+    scope.on_change = lambda: task_runs.update(run.id, steps=list(scope.steps))
+
+    async def work() -> str:
+        return await chat_fn(task.endpoint_id, task.model, task.prompt,
+                             task.enabled_mcp_servers, task.enabled_builtin_tools)
+
+    with work_scope.entered(scope):
+        job = asyncio.ensure_future(work())
+    live = live_runs[run.id] = LiveRun(user_data.current_user_id.get(), job, scope)
+    if parent:
+        parent.when_stopped(live.stop)
     try:
-        output = await chat_fn(task.endpoint_id, task.model, task.prompt,
-                                task.enabled_mcp_servers, task.enabled_builtin_tools)
-        task_runs.update(run.id, status="ok", output=output, finished=datetime.now(timezone.utc).isoformat())
+        _finish_run(task_runs, run.id, scope, status="ok", output=await job)
+    except asyncio.CancelledError:
+        if not scope.stop_requested:
+            raise
+        _finish_run(task_runs, run.id, scope, status=STOPPED, note="; ".join(scope.could_not_stop))
+        if asyncio.current_task().cancelling():
+            raise
     except Exception as e:
         logger.warning("task %s (%s) failed: %s", task.id, task.name, e)
-        task_runs.update(run.id, status="error", output=str(e), finished=datetime.now(timezone.utc).isoformat())
+        _finish_run(task_runs, run.id, scope, status="error", output=str(e))
+    finally:
+        live_runs.pop(run.id, None)
 
 class TaskScheduler:
     def __init__(self, tasks: TaskStore, task_runs: TaskRunStore, chat_fn, user_ids_fn=None):

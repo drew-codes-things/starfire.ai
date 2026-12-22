@@ -13,6 +13,13 @@
   secrets, such as `.env`, are refused, and an online model is only used after a clear warning. Without ArtyCode there is a
   look-only file viewer. Needs this server version and a starfire Desktop newer than 1.2.0. See
   [the desktop guide](desktop/README.md#6c-work-on-a-folder-on-this-computer).
+- **Threads**: a view of handed-off work (replies the server is writing, task runs and questions between chats) with
+  each tool step, the approvals it is waiting for and **Stop**. Stop now also cancels the running tool, including a
+  shell command, and says when something had already started and may still finish; in a temporary or side chat it
+  cancels the tool but cannot show that warning. A stopped reply keeps what was written so far, marked as stopped. Work
+  lost in a restart shows as lost. A file edit is refused if the file changed after it was proposed.
+- **Ask another chat**: one saved chat can ask another of the same account. The answer is quoted text that joins a
+  chat only when you add it. Deleting either chat deletes the question and the answer.
 - **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
   messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
   window is named separately when known), the point where
