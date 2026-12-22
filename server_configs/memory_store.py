@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -8,7 +7,7 @@ from datetime import datetime, timezone
 
 import embeddings as embeddings_module
 import lexical_search
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 from model_endpoints import local_backend_url
 
 VALID_CATEGORIES = {"fact", "identity", "preference", "contact", "task"}
@@ -36,15 +35,8 @@ class MemoryStore:
         self.path = os.path.join(data_dir, "memory.json")
 
     def _load(self) -> list[MemoryEntry]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         entries = []
         for item in raw:
@@ -100,8 +92,9 @@ class MemoryStore:
         found = False
         for e in entries:
             if e.id == memory_id:
-                if text is not None:
+                if text is not None and text.strip() != e.text:
                     e.text = text.strip()
+                    e.embedding = []
                 if category is not None and category in VALID_CATEGORIES:
                     e.category = category
                 found = True
@@ -188,19 +181,20 @@ class MemoryStore:
                 continue
             vector = await embeddings_module.embed(entry.text, ollama_url)
             if vector:
-                new_vectors[entry.id] = vector
+                new_vectors[entry.id] = (entry.text, vector)
         stored = self._store_embeddings(new_vectors) if new_vectors else set()
         for entry in entries:
             if entry.id in stored:
-                entry.embedding = new_vectors[entry.id]
+                entry.embedding = new_vectors[entry.id][1]
 
     @holds_file_lock()
-    def _store_embeddings(self, vectors: dict[str, list[float]]) -> set[str]:
+    def _store_embeddings(self, vectors: dict[str, tuple[str, list[float]]]) -> set[str]:
         entries = self._load()
         stored = set()
         for entry in entries:
-            if entry.id in vectors:
-                entry.embedding = vectors[entry.id]
+            embedded_text, vector = vectors.get(entry.id, (None, None))
+            if vector and embedded_text == entry.text:
+                entry.embedding = vector
                 stored.add(entry.id)
         if stored:
             self._save(entries)

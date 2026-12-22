@@ -5,6 +5,8 @@ import math
 
 import httpx
 
+from logging_setup import logged_address, with_logged_addresses
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_EMBED_MODEL = "nomic-embed-text"
@@ -22,7 +24,8 @@ async def embed(text: str, ollama_base_url: str, model: str = DEFAULT_EMBED_MODE
         vector = r.json().get("embedding")
         return vector if isinstance(vector, list) and vector else None
     except httpx.HTTPError as error:
-        logger.warning("could not get an embedding from %s: %s", ollama_base_url, error)
+        logger.warning("could not get an embedding from %s: %s", logged_address(ollama_base_url),
+                       with_logged_addresses(error))
         return None
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:

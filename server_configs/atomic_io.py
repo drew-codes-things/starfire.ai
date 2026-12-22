@@ -1,4 +1,5 @@
 import functools
+import glob
 import json
 import logging
 import os
@@ -10,6 +11,10 @@ logger = logging.getLogger(__name__)
 
 _locks_by_path: dict[str, threading.RLock] = {}
 _locks_by_path_guard = threading.Lock()
+_unopenable_stores: dict[str, str] = {}
+_unopenable_stores_guard = threading.Lock()
+SET_ASIDE_PATTERNS = ("*.unreadable-*", os.path.join("users", "*", "*.unreadable-*"))
+SET_ASIDE_MARK = ".unreadable-"
 
 def lock_for(path: str) -> threading.RLock:
     resolved = os.path.realpath(path)
@@ -33,9 +38,6 @@ def discard_temp_file(path: str) -> None:
     except OSError as error:
         logger.warning("could not remove temp file %s: %s", path, error)
 
-def report_unreadable_store(path: str, error: Exception) -> None:
-    logger.error("could not read %s, so it is treated as empty and the next save replaces it: %s", path, error)
-
 def atomic_write_json(path: str, data) -> None:
     directory, name = os.path.split(os.path.abspath(path))
     descriptor, tmp_file = tempfile.mkstemp(dir=directory, prefix=f".{name}.", suffix=".tmp")
@@ -50,6 +52,110 @@ def atomic_write_json(path: str, data) -> None:
         raise
 
 def set_aside_unreadable(path: str) -> str:
-    aside = f"{path}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}"
+    first_choice = f"{path}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}"
+    aside, copy_number = first_choice, 1
+    while os.path.lexists(aside):
+        copy_number += 1
+        aside = f"{first_choice}-{copy_number}"
     os.replace(path, aside)
     return aside
+
+class StoreHasWrongShape(ValueError):
+    pass
+
+STORE_PROBLEM_FOR_USERS = "a data file could not be opened; an admin has been told"
+
+class UnreadableStoreKept(OSError):
+    def __init__(self, path: str, detail: str):
+        super().__init__(STORE_PROBLEM_FOR_USERS)
+        self.path = path
+        self.detail = detail
+
+UNPARSABLE_STORE_ERRORS = (json.JSONDecodeError, UnicodeDecodeError, StoreHasWrongShape)
+
+def _report_store_kept(path: str, reason: str, detail: str) -> UnreadableStoreKept:
+    logger.warning("%s; it was left where it is and the request failed", detail)
+    with _unopenable_stores_guard:
+        _unopenable_stores[os.path.realpath(path)] = reason
+    return UnreadableStoreKept(path, detail)
+
+def _store_could_not_be_opened(path: str, error: Exception) -> UnreadableStoreKept:
+    return _report_store_kept(path, str(error), f"could not read {path} ({error})")
+
+def json_kept_in_place(path: str, expected_type: type):
+    try:
+        raw = _parsed_store(path, expected_type)
+    except FileNotFoundError:
+        raise
+    except (OSError, *UNPARSABLE_STORE_ERRORS) as error:
+        raise _store_could_not_be_opened(path, error) from error
+    _store_opened(path)
+    return raw
+
+def json_from_store(path: str):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        raise _store_could_not_be_opened(path, error) from error
+    _store_opened(path)
+    return raw
+
+def _store_opened(path: str) -> None:
+    if not _unopenable_stores:
+        return
+    with _unopenable_stores_guard:
+        _unopenable_stores.pop(os.path.realpath(path), None)
+
+def stores_that_could_not_be_opened() -> dict[str, str]:
+    with _unopenable_stores_guard:
+        return dict(_unopenable_stores)
+
+def set_aside_copies(data_dir: str) -> list[tuple[str, str]]:
+    found = []
+    for pattern in SET_ASIDE_PATTERNS:
+        for aside in sorted(glob.glob(os.path.join(glob.escape(data_dir), pattern))):
+            found.append((aside, aside.rsplit(SET_ASIDE_MARK, 1)[0]))
+    return found
+
+def _parsed_store(path: str, expected_type: type):
+    with open(path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    if not isinstance(raw, expected_type):
+        raise StoreHasWrongShape(f"it holds a {type(raw).__name__}, not a {expected_type.__name__}")
+    return raw
+
+def _set_aside_if_still_unreadable(path: str, expected_type: type):
+    with lock_for(path):
+        try:
+            return _parsed_store(path, expected_type)
+        except FileNotFoundError:
+            return None
+        except UNPARSABLE_STORE_ERRORS as error:
+            reason = str(error)
+        except OSError as error:
+            raise _store_could_not_be_opened(path, error) from error
+        try:
+            aside = set_aside_unreadable(path)
+        except OSError as move_error:
+            raise _report_store_kept(path, f"{reason}; moving it aside failed too ({move_error})",
+                                     f"could not read {path} ({reason}) and could not move it aside "
+                                     f"({move_error})") from move_error
+    logger.error("could not read %s (%s), so it was moved to %s and a new empty one is used", path, reason, aside)
+    return None
+
+def read_json_store(path: str, expected_type: type):
+    try:
+        parsed = _parsed_store(path, expected_type)
+    except FileNotFoundError:
+        _store_opened(path)
+        return None
+    except UNPARSABLE_STORE_ERRORS:
+        _store_opened(path)
+        return _set_aside_if_still_unreadable(path, expected_type)
+    except OSError as error:
+        raise _store_could_not_be_opened(path, error) from error
+    _store_opened(path)
+    return parsed

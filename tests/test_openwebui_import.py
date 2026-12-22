@@ -178,3 +178,57 @@ def test_an_account_is_rolled_back_when_its_default_models_cannot_be_saved(tmp_p
     with pytest.raises(OSError):
         account_creation.import_account(store, str(tmp_path), "kim@example.com", "Kim", "user", fast_hash(PASSWORD))
     assert [u.email for u in store.list()] == ["admin@example.com"]
+
+
+def test_importing_again_keeps_a_disabled_account_disabled(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    admin_dir(data_dir)
+    store = UserStore(str(data_dir))
+    carol = account_creation.import_account(store, str(data_dir), "carol@example.com", "Carol", "user",
+                                            fast_hash(PASSWORD))
+    store.update(carol.id, disabled=True)
+    database = openwebui_database(tmp_path / "webui.db", [("Carol", "carol@example.com", "user")])
+    result = run_script("import_openwebui_users.py", database, data_dir, tmp_path)
+    assert result.returncode == 0, result.stderr
+    again = UserStore(str(data_dir)).find_by_email("carol@example.com")
+    assert again.id == carol.id and again.disabled is True
+
+
+def test_importing_again_leaves_an_existing_account_as_this_server_has_it(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    admin_dir(data_dir)
+    store = UserStore(str(data_dir))
+    kim = store.upsert("kim@example.com", "Kim Here", "user", fast_hash("password set on this server"))
+    store.update(kim.id, disabled=True)
+    database = openwebui_database(tmp_path / "webui.db", [("Kim Old", "Kim@Example.com", "admin"),
+                                                          ("Sam", "sam@example.com", "user")])
+    result = run_script("import_openwebui_users.py", database, data_dir, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "imported 1 account(s): Sam (user)" in result.stdout
+    assert "kept 1 account(s) that already exist here unchanged: kim@example.com" in result.stdout
+    again = UserStore(str(data_dir))
+    kept = again.find_by_email("kim@example.com")
+    assert (kept.id, kept.name, kept.role, kept.disabled) == (kim.id, "Kim Here", "user", True)
+    assert kept.password_hash == kim.password_hash
+    assert again.verify("sam@example.com", PASSWORD)
+
+
+def test_importing_only_accounts_that_already_exist_still_succeeds(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    admin_dir(data_dir)
+    database = openwebui_database(tmp_path / "webui.db", [("Admin", "admin@example.com", "admin")])
+    result = run_script("import_openwebui_users.py", database, data_dir, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "imported 0 account(s): none" in result.stdout
+    assert "kept 1 account(s) that already exist here unchanged: admin@example.com" in result.stdout
+
+
+def test_import_account_never_changes_an_existing_account(tmp_path):
+    store = UserStore(str(tmp_path))
+    admin = store.upsert("admin@example.com", "Admin", "admin", fast_hash(PASSWORD))
+    assert account_creation.import_account(store, str(tmp_path), "ADMIN@example.com", "Someone", "user",
+                                           fast_hash("another password")) is None
+    assert store.find_by_email("admin@example.com") == admin

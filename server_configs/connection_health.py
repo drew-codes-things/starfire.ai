@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from atomic_io import atomic_write_json
+from logging_setup import logged_address
 from providers import build_headers, build_models_url, is_embedding_model
 
 logger = logging.getLogger(__name__)
@@ -282,7 +283,7 @@ class ConnectionHealth:
                                                     last_change=now if changed else before.last_change,
                                                     error_kind=error_kind, models=kept_models)
         if changed and before is not None:
-            logger.info("model connection %s is now %s%s", endpoint.label or endpoint.base_url,
+            logger.info("model connection %s is now %s%s", endpoint.label or logged_address(endpoint.base_url),
                         "available" if available else "unavailable", f" ({error_kind})" if error_kind else "")
 
     async def _check_now(self, endpoint) -> None:

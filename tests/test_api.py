@@ -125,6 +125,23 @@ def test_notes_checklists_and_natural_dates(client):
     assert client.get(f"/api/notes/{note['id']}").status_code == 404
 
 
+@pytest.mark.parametrize("due_date, reason", [
+    ("tomorrow at 25", "'at 25' is not a time of day"),
+    ("today at 9:75", "'at 9:75' is not a time of day"),
+    ("today at 13pm", "'at 13pm' is not a time of day"),
+    ("in 99999999999 days", "'in 99999999999 days' is too far ahead to be a due date"),
+    ("in 9999999 weeks", "'in 9999999 weeks' is too far ahead to be a due date"),
+])
+def test_an_impossible_due_date_is_a_clear_bad_request(client, due_date, reason):
+    made = client.post("/api/notes", json={"title": "Call", "due_date": due_date})
+    assert made.status_code == 400 and made.json()["detail"] == reason
+    assert client.get("/api/notes").json()["notes"] == []
+    note = client.post("/api/notes", json={"title": "Call", "due_date": "tomorrow at 9am"}).json()
+    changed = client.put(f"/api/notes/{note['id']}", json={"due_date": due_date})
+    assert changed.status_code == 400 and changed.json()["detail"] == reason
+    assert client.get(f"/api/notes/{note['id']}").json()["due_date"] == note["due_date"]
+
+
 def test_tasks_pause_and_resume(client):
     task = client.post("/api/tasks", json={
         "name": "Morning", "prompt": "Summarise my notes", "schedule": "daily", "scheduled_time": "08:00",

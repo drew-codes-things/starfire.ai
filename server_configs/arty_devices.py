@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from api_key_manager import APIKeyManager
 from config import config
+from logging_setup import logged_address, with_logged_addresses
 from model_endpoints import ModelEndpointStore
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,8 @@ async def ask_brain(method: str, path: str, json_body: dict | None = None, param
             response = await client.request(method, f"{address.removesuffix(API_SUFFIX)}{path}", json=json_body,
                                             params=params, headers={"Authorization": f"Bearer {key}"})
     except httpx.HTTPError as error:
-        logger.warning("Arty didn't answer %s %s at %s: %s", method, path, address, error)
+        logger.warning("Arty didn't answer %s %s at %s: %s", method, path, logged_address(address),
+                       with_logged_addresses(error))
         raise HTTPException(502, ARTY_NOT_ANSWERING) from error
     said = brain_message(response)
     if response.status_code in passed_on and (said or response.status_code not in REFUSED):

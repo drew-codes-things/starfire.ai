@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 import arty_account
 import arty_devices
 import arty_live
+import atomic_io
 import auth
 import auth_routes
 import auto_model
@@ -249,7 +250,11 @@ def _tool_context(base_url: str = "", api_key: str | None = None, model: str = "
         may_use_host_tools=_current_user_is_active_admin(),
         host_limits=_host_limits(),
         events=asyncio.Queue() if interactive else None,
+        run_task_now=_run_task_as_scheduled,
     )
+
+async def _run_task_as_scheduled(task) -> None:
+    await scheduler.run_now(task)
 
 _INLINE_MEMORY_RE = re.compile(r"^remember\s*:\s*(.+)$", re.IGNORECASE)
 
@@ -444,7 +449,7 @@ async def _model_listing() -> tuple[list[dict], dict[str, str]]:
     for endpoint, (models, failure) in zip(known, answers):
         if failure:
             failures[endpoint.id] = failure
-            logger.warning("the model list of %s could not be read (%s)", _admin_connection_label(endpoint),
+            logger.warning("the model list of %s could not be read (%s)", _logged_connection_name(endpoint),
                            FAILURE_WORDS.get(failure, failure))
         else:
             listed.extend(models)
@@ -488,6 +493,12 @@ def _connection_number(endpoint) -> int:
 
 def _admin_connection_label(endpoint, number: int | None = None) -> str:
     return endpoint.label or _address_label(endpoint) or _numbered_label(number or _connection_number(endpoint))
+
+def _logged_connection_name(endpoint) -> str:
+    address = _address_label(endpoint)
+    if endpoint.label and address:
+        return f"{endpoint.label} at {address}"
+    return _admin_connection_label(endpoint)
 
 def _connection_labels(for_admin: bool | None = None) -> dict[str, str]:
     admin = _current_user_is_active_admin() if for_admin is None else for_admin
@@ -646,7 +657,9 @@ async def _warm_brain_model(endpoint, model: str) -> None:
             r = await client.post(endpoint.base_url.rstrip("/") + "/warm", json={"model": model}, headers=headers)
             await r.aclose()
     except httpx.HTTPError as error:
-        logging.getLogger(__name__).info("couldn't ask %s to warm %s: %s", endpoint.base_url, model, error)
+        logging.getLogger(__name__).info("couldn't ask %s to warm %s: %s",
+                                         logging_setup.logged_address(endpoint.base_url), model,
+                                         logging_setup.with_logged_addresses(error))
 
 
 @router.post("/warm")
@@ -668,7 +681,8 @@ async def warm(body: dict):
                                     json=for_runner({"model": model, "keep_alive": -1}))
             await r.aclose()
     except httpx.HTTPError as error:
-        logger.info("couldn't ask %s to warm %s: %s", endpoint.base_url, model, error)
+        logger.info("couldn't ask %s to warm %s: %s", logging_setup.logged_address(endpoint.base_url), model,
+                    logging_setup.with_logged_addresses(error))
     return {"ok": True}
 
 @router.get("/config")
@@ -1366,6 +1380,8 @@ def _mail_failure_text(error: Exception) -> str:
 def _mail_failure(error: Exception) -> HTTPException:
     if isinstance(error, MailRefused):
         return HTTPException(429, str(error), headers={"Retry-After": str(error.refusal.retry_after_seconds)})
+    if isinstance(error, email_client.UnsafeMailValue):
+        return HTTPException(400, str(error))
     return HTTPException(502, _mail_failure_text(error))
 
 @router.post("/email/accounts")
@@ -1520,7 +1536,7 @@ class EmailRuleBody(BaseModel):
 def _rule_dict(r) -> dict:
     return {"id": r.id, "account_id": r.account_id, "folder": r.folder, "match_field": r.match_field,
             "match_value": r.match_value, "action": r.action, "endpoint_id": r.endpoint_id,
-            "model": r.model, "enabled": r.enabled}
+            "model": r.model, "enabled": r.enabled, "new_mail_only": r.new_mail_only}
 
 @router.get("/email/rules")
 async def list_email_rules():
@@ -1530,6 +1546,11 @@ async def list_email_rules():
 async def create_email_rule(body: EmailRuleBody):
     if not body.match_value.strip():
         raise HTTPException(400, "match_value is required")
+    try:
+        email_client.check_folder_name(body.folder)
+        email_client.check_rule_text(body.match_value)
+    except email_client.UnsafeMailValue as error:
+        raise HTTPException(400, str(error))
     if body.action == "ai_summarize_note" and not (body.endpoint_id and body.model):
         raise HTTPException(400, "ai_summarize_note needs an endpoint and model")
     if body.model:
@@ -1543,15 +1564,21 @@ async def create_email_rule(body: EmailRuleBody):
         await _require_listed_model(rule_endpoint, body.model)
     rule = email_rules.add(account_id=body.account_id, folder=body.folder, match_field=body.match_field,
                              match_value=body.match_value, action=body.action,
-                             endpoint_id=body.endpoint_id, model=body.model)
+                             endpoint_id=body.endpoint_id, model=body.model, new_mail_only=False, last_seen_uid=0)
     return _rule_dict(rule)
 
 @router.patch("/email/rules/{rule_id}")
 async def update_email_rule(rule_id: str, body: dict):
-    if "enabled" not in body:
-        raise HTTPException(400, "enabled is required")
-    if not email_rules.update(rule_id, enabled=bool(body["enabled"])):
+    if "enabled" not in body and "new_mail_only" not in body:
+        raise HTTPException(400, "enabled or new_mail_only is required")
+    if "new_mail_only" in body and body["new_mail_only"] is not False:
+        raise HTTPException(400, "a rule can only be set to apply to all mail here")
+    if not email_rules.get(rule_id):
         raise HTTPException(404, "rule not found")
+    if "enabled" in body:
+        email_rules.update(rule_id, enabled=bool(body["enabled"]))
+    if "new_mail_only" in body:
+        email_rules.apply_to_all_mail(rule_id)
     return {"ok": True}
 
 @router.delete("/email/rules/{rule_id}")
@@ -1597,12 +1624,18 @@ def _note_dict(n) -> dict:
 async def list_notes(archived: bool | None = None, label: str | None = None):
     return {"notes": [_note_dict(n) for n in notes.list(archived=archived, label=label)]}
 
+def _due_date_or_400(text: str) -> str:
+    try:
+        return date_parsing.parse_due_date(text)
+    except date_parsing.DueDateError as error:
+        raise HTTPException(400, str(error))
+
 @router.post("/notes")
 async def create_note(body: CreateNoteBody):
     note = notes.add(
         title=body.title, content=body.content, items=[i.model_dump() for i in body.items],
         note_type=body.note_type, color=body.color, label=body.label,
-        due_date=date_parsing.parse_due_date(body.due_date), repeat=body.repeat,
+        due_date=_due_date_or_400(body.due_date), repeat=body.repeat,
     )
     return _note_dict(note)
 
@@ -1619,7 +1652,7 @@ async def update_note(note_id: str, body: UpdateNoteBody):
     if "items" in fields and fields["items"] is not None:
         fields["items"] = [dict(i) for i in fields["items"]]
     if "due_date" in fields and fields["due_date"] is not None:
-        fields["due_date"] = date_parsing.parse_due_date(fields["due_date"])
+        fields["due_date"] = _due_date_or_400(fields["due_date"])
     if not notes.update(note_id, **fields):
         raise HTTPException(404, "note not found")
     return {"ok": True}
@@ -2508,7 +2541,7 @@ async def _quick_target(body: QuickCompleteBody):
     selected_helpers = {name.strip() for name in config.helper_follow_models.split(",") if name.strip()}
     follow_selected = body.helper and body.model in selected_helpers
     helper_endpoint = helper_tasks.ollama_endpoint(endpoints.list()) if body.helper and main and not follow_selected else None
-    if helper_endpoint:
+    if helper_endpoint and _may_use_model(main, helper_endpoint):
         return helper_endpoint, main, helper_tasks.helper_options(main), helper_tasks.helper_think(main)
     endpoint = endpoints.get(body.endpoint_id)
     if not endpoint:
@@ -2628,6 +2661,32 @@ def _require_host_tool_access(action: str) -> None:
     if not _current_user_is_active_admin():
         raise HTTPException(403, f"only an admin can {action}")
 
+def _data_problems() -> list[dict]:
+    data_dir = os.path.realpath(config.data_dir)
+
+    def shown(path: str) -> str:
+        return os.path.relpath(os.path.realpath(path), data_dir)
+
+    problems = [{"file": shown(original),
+                 "problem": f"it could not be read, so it was moved to {os.path.basename(aside)} and starfire "
+                            "started a new empty one; restore or remove the moved copy"}
+                for aside, original in atomic_io.set_aside_copies(data_dir)]
+    problems += [{"file": shown(path),
+                  "problem": f"it could not be opened or read ({reason}), so it was left as it is; "
+                             "requests that need it fail until it is fixed"}
+                 for path, reason in atomic_io.stores_that_could_not_be_opened().items()
+                 if path.startswith(data_dir + os.sep) and os.path.lexists(path)]
+    try:
+        model_access_store.check_readable()
+    except model_access.ModelAccessUnreadable as error:
+        problems.append({"file": shown(model_access_store.path), "problem": str(error)})
+    return problems
+
+@router.get("/admin/data-problems")
+async def data_problems():
+    _require_host_tool_access("see which data files starfire could not read")
+    return {"problems": _data_problems()}
+
 class ModelAccessBody(BaseModel):
     models: list[str] | None = None
 
@@ -2667,26 +2726,33 @@ def _cleaned_or_400(body: ModelAccessBody) -> list[str] | None:
     except model_access.ModelAccessError as error:
         raise HTTPException(400, str(error))
 
+def _model_access_or_503(action, *args):
+    try:
+        return action(*args)
+    except model_access.ModelAccessUnreadable as error:
+        raise HTTPException(503, str(error))
+
 @router.get("/auth/users/{user_id}/models")
 async def get_model_access(user_id: str):
     _require_known_account(user_id)
-    return await _model_access_answer(model_access_store.allowed_for(user_id))
+    return await _model_access_answer(_model_access_or_503(model_access_store.stored_for, user_id))
 
 @router.put("/auth/users/{user_id}/models")
 async def set_model_access(user_id: str, body: ModelAccessBody):
     _require_known_account(user_id)
-    saved = model_access_store.set_allowed(user_id, _cleaned_or_400(body))
+    saved = _model_access_or_503(model_access_store.set_allowed, user_id, _cleaned_or_400(body))
     return await _model_access_answer(saved)
 
 @router.get("/auth/new-account-models")
 async def get_new_account_models():
     _require_host_tool_access("set which models new accounts may use")
-    return await _model_access_answer(model_access_store.default_for_new_accounts())
+    return await _model_access_answer(_model_access_or_503(model_access_store.stored_for,
+                                                           model_access.NEW_ACCOUNTS_KEY))
 
 @router.put("/auth/new-account-models")
 async def set_new_account_models(body: ModelAccessBody):
     _require_host_tool_access("set which models new accounts may use")
-    saved = model_access_store.set_default_for_new_accounts(_cleaned_or_400(body))
+    saved = _model_access_or_503(model_access_store.set_default_for_new_accounts, _cleaned_or_400(body))
     return await _model_access_answer(saved)
 
 

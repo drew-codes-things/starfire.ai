@@ -5,7 +5,7 @@ import stat
 from typing import Dict
 from cryptography.fernet import Fernet, InvalidToken
 
-from atomic_io import atomic_write_json, holds_file_lock, set_aside_unreadable
+from atomic_io import atomic_write_json, holds_file_lock, json_from_store, set_aside_unreadable
 
 logger = logging.getLogger(__name__)
 
@@ -73,9 +73,8 @@ class APIKeyManager:
             return {}
         make_private(self.api_keys_file)
         try:
-            with open(self.api_keys_file, 'r', encoding="utf-8") as f:
-                encrypted_keys = json.load(f)
-        except json.JSONDecodeError as e:
+            encrypted_keys = json_from_store(self.api_keys_file)
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
             return self._start_again_without(f"it is not valid JSON ({e})")
         if not isinstance(encrypted_keys, dict):
             return self._start_again_without(f"it holds a {type(encrypted_keys).__name__}, not an object")

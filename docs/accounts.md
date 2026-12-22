@@ -45,7 +45,12 @@ system user starfire runs as, so give it an unprivileged one.
 
 The first account is the admin. Under **Settings → Accounts** an admin adds more people (name,
 email, a starting password they can change later, and a role), resets a password, disables or
-re-enables an account, and deletes one along with everything it owns.
+re-enables an account, and deletes one along with everything it owns (its mail passwords, even
+when its mail account list is damaged, its model list and the addresses it signed in from
+included). The login itself goes last: if a data file cannot be read or written part way, the
+delete answers 503, the account still exists and signs in as before, and deleting it again
+finishes the job. The import script only adds accounts that don't exist here yet; an account that
+already exists keeps its role, password and disabled setting, and the script lists it as kept.
 
 Each account has its own chats, folders, memory, knowledge documents, notes and templates,
 automations, email accounts and rules, prompts, presets, usage figures, attachments and

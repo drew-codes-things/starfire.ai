@@ -7,6 +7,9 @@ _WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
 _TIME_RE = re.compile(r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
 _IN_RE = re.compile(r"^in\s+(\d+)\s+(day|days|week|weeks)$", re.IGNORECASE)
 
+class DueDateError(ValueError):
+    pass
+
 def _extract_time(text: str, base: datetime) -> tuple[datetime, str]:
     m = _TIME_RE.search(text)
     if not m:
@@ -19,7 +22,18 @@ def _extract_time(text: str, base: datetime) -> tuple[datetime, str]:
     elif meridiem == "am" and hour == 12:
         hour = 0
     remainder = (text[:m.start()] + text[m.end():]).strip()
-    return base.replace(hour=hour, minute=minute, second=0, microsecond=0), remainder
+    try:
+        return base.replace(hour=hour, minute=minute, second=0, microsecond=0), remainder
+    except ValueError as error:
+        raise DueDateError(f"'{m.group(0).strip()}' is not a time of day") from error
+
+def _ahead(raw: str, candidate: datetime, amount_text: str, unit: str) -> str:
+    try:
+        amount = int(amount_text)
+        delta = timedelta(weeks=amount) if unit.startswith("week") else timedelta(days=amount)
+        return (candidate + delta).isoformat()
+    except (OverflowError, ValueError) as error:
+        raise DueDateError(f"'{raw}' is too far ahead to be a due date") from error
 
 def parse_due_date(text: str, now: datetime | None = None) -> str:
     if not text or not text.strip():
@@ -42,8 +56,6 @@ def parse_due_date(text: str, now: datetime | None = None) -> str:
             return (candidate + timedelta(days=days_ahead)).isoformat()
     match = _IN_RE.match(remainder)
     if match:
-        amount = int(match.group(1))
-        delta = timedelta(weeks=amount) if match.group(2).startswith("week") else timedelta(days=amount)
-        return (candidate + delta).isoformat()
+        return _ahead(raw, candidate, match.group(1), match.group(2))
 
     return raw

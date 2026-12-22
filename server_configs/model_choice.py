@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import asdict, dataclass
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 from auto_model import AUTO
 
 CHOICE_FILE = "model_choice.json"
@@ -29,15 +28,10 @@ class ModelChoiceStore:
         return self.stored() or ModelChoice()
 
     def stored(self) -> ModelChoice | None:
-        if not os.path.exists(self.path):
+        raw = read_json_store(self.path, dict)
+        if raw is None:
             return None
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return None
-        if not isinstance(raw, dict) or not isinstance(raw.get("model"), str) or not raw["model"]:
+        if not isinstance(raw.get("model"), str) or not raw["model"]:
             return None
         if raw["model"] == AUTO:
             return ModelChoice()

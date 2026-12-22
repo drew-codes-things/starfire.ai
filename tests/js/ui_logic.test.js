@@ -983,3 +983,25 @@ test('the CPU and RAM lines read as before, and an older server answer without a
   assert.equal(plan.headline, '12 GB VRAM detected (GPU), ~11 GB usable budget for a model.');
   assert.equal(logic.hardwarePlan({ ram_gb: null, gpus: [], budget_gb: 0 }).headline, 'could not detect memory, ~0 GB usable budget for a model.');
 });
+
+test('the data problem banner names each file and what happened, and is empty when nothing is wrong', () => {
+  assert.equal(logic.dataProblemsText([]), '');
+  assert.equal(logic.dataProblemsText(undefined), '');
+  assert.equal(logic.dataProblemsText([{ file: 'model_access.json', problem: 'it is not JSON' }]),
+    'Admin: starfire could not read a data file. model_access.json: it is not JSON');
+  assert.equal(logic.dataProblemsText([{ file: 'a.json', problem: 'x' }, { file: 'users/u1/notes.json', problem: 'y' }]),
+    'Admin: starfire could not read 2 data files. a.json: x · users/u1/notes.json: y');
+});
+
+test('a rule that deletes or archives asks first, because it acts on the mail already in the folder', async () => {
+  assert.equal(logic.existingMailRuleQuestion('mark_read', 'INBOX'), null);
+  assert.equal(logic.existingMailRuleQuestion('add_note', 'INBOX'), null);
+  const question = logic.existingMailRuleQuestion('delete', 'Work');
+  assert.equal(question.title, 'Add a rule that will delete mail already in Work?');
+  assert.equal(question.danger, true);
+  const asked = [];
+  assert.equal(await logic.confirmRuleForExistingMail('archive', 'INBOX', async q => { asked.push(q.okLabel); return true; }), true);
+  assert.equal(await logic.confirmRuleForExistingMail('delete', 'INBOX', async () => null), false);
+  assert.equal(await logic.confirmRuleForExistingMail('mark_read', 'INBOX', async () => { throw new Error('asked'); }), true);
+  assert.deepEqual(asked, ['Add and archive']);
+});

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from dataclasses import asdict, dataclass, field
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 
 VALID_SCHEDULES = {"once", "daily", "weekly", "cron"}
 
@@ -41,15 +40,8 @@ class TaskStore:
         self.path = os.path.join(data_dir, "tasks.json")
 
     def _load(self) -> list[ScheduledTask]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         tasks = []
         for item in raw:
@@ -119,15 +111,8 @@ class TaskRunStore:
         self.path = os.path.join(data_dir, "task_runs.json")
 
     def _load(self) -> list[TaskRun]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         runs = []
         for item in raw:

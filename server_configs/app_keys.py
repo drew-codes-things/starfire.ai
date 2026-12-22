@@ -11,7 +11,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 
-from atomic_io import atomic_write_json, holds_file_lock, lock_for, report_unreadable_store, set_aside_unreadable
+from atomic_io import atomic_write_json, holds_file_lock, json_from_store, lock_for, set_aside_unreadable
 
 logger = logging.getLogger(__name__)
 
@@ -169,13 +169,9 @@ class AppKeyStore:
         if not os.path.exists(self.path):
             return []
         try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except json.JSONDecodeError as error:
+            raw = json_from_store(self.path)
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
             self._set_aside(f"it is not valid JSON ({error})")
-            return []
-        except OSError as error:
-            report_unreadable_store(self.path, error)
             return []
         if not isinstance(raw, list):
             self._set_aside(f"it holds a {type(raw).__name__}, not a list")

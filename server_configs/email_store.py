@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from dataclasses import asdict, dataclass
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 
 @dataclass
 class EmailAccount:
@@ -23,15 +22,8 @@ class EmailAccountStore:
         self.path = os.path.join(data_dir, "email_accounts.json")
 
     def _load(self) -> list[EmailAccount]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         accounts = []
         for item in raw:
@@ -94,22 +86,21 @@ class EmailRule:
     endpoint_id: str = ""
     model: str = ""
     enabled: bool = True
-    last_seen_uid: int = 0
+    last_seen_uid: int | None = None
+    new_mail_only: bool = True
+    uid_validity: int | None = None
+
+def _rule_scope(rule: EmailRule) -> tuple:
+    return rule.new_mail_only, rule.last_seen_uid, rule.uid_validity
+
 
 class EmailRuleStore:
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "email_rules.json")
 
     def _load(self) -> list[EmailRule]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         rules = []
         for item in raw:
@@ -120,7 +111,8 @@ class EmailRuleStore:
                 match_field=item.get("match_field", "from"), match_value=item.get("match_value", ""),
                 action=item.get("action", "add_note"), endpoint_id=item.get("endpoint_id", ""),
                 model=item.get("model", ""), enabled=item.get("enabled", True),
-                last_seen_uid=item.get("last_seen_uid", 0),
+                last_seen_uid=item.get("last_seen_uid", 0), new_mail_only=item.get("new_mail_only", False) is True,
+                uid_validity=item.get("uid_validity"),
             ))
         return rules
 
@@ -161,6 +153,22 @@ class EmailRuleStore:
         if found:
             self._save(rules)
         return found
+
+    @holds_file_lock()
+    def apply_to_all_mail(self, rule_id: str) -> bool:
+        rule = self.get(rule_id)
+        if rule is None:
+            return False
+        if not rule.new_mail_only:
+            return True
+        return self.update(rule_id, new_mail_only=False, last_seen_uid=0)
+
+    @holds_file_lock()
+    def advance_if_scope_unchanged(self, seen: EmailRule, **fields) -> bool:
+        current = self.get(seen.id)
+        if current is None or _rule_scope(current) != _rule_scope(seen):
+            return False
+        return self.update(seen.id, **fields)
 
     @holds_file_lock()
     def delete(self, rule_id: str) -> bool:

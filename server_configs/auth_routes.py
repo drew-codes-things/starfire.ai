@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from auth import (ACCOUNT_LOCKOUT_SECONDS, ACCOUNT_MAX_FAILED_LOGINS, LOGIN_ATTEMPT_WINDOW_SECONDS,
                   LOGIN_ATTEMPTS_PER_ADDRESS, MAX_FIELD_CHARS, SESSION_COOKIE, WRONG_CURRENT_PASSWORD,
-                  AccountError, KnownAddresses, LoginLimiter, SessionStore, SetupCode, UserStore, client_address,
+                  AccountError, KnownAddresses, LoginLimiter, SessionStore, SetupCode, User, UserStore, client_address,
                   current_user, forget_legacy_cookie, normalise_email, parse_networks, request_host,
                   require_admin, all_session_tokens, set_session_cookie)
 import account_creation
@@ -222,17 +222,31 @@ def delete_user(user_id: str, request: Request):
     if user_id == admin.id:
         raise HTTPException(status_code=400, detail="you can't delete your own account")
     try:
-        removed = users.delete(user_id)
+        target = users.deletable(user_id)
     except AccountError as error:
         raise HTTPException(status_code=400, detail=str(error))
-    if not removed:
+    if target is None:
         raise HTTPException(status_code=404, detail="no such account")
-    sessions.revoke_all_for(user_id)
-    app_keys.revoke_all_for(user_id)
-    registry = _registry()
-    if registry is not None:
-        registry.delete_user_data(user_id)
+    try:
+        _remove_everything_but_the_login(target)
+        users.delete(user_id)
+    except AccountError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except OSError as error:
+        logger.warning("deleting account %s stopped part way: %s", user_id, error)
+        raise HTTPException(status_code=503, detail="the account could not be fully deleted because a data file "
+                                                    "could not be read or written; it still exists, try again")
     return {"ok": True}
+
+
+def _remove_everything_but_the_login(target: User) -> None:
+    sessions.revoke_all_for(target.id)
+    app_keys.revoke_all_for(target.id)
+    registry = _registry()
+    user_dir = registry.dir_for(target.id) if registry is not None else None
+    account_creation.remove_account_leftovers(config.data_dir, target.id, target.email, user_dir)
+    if registry is not None:
+        registry.delete_user_data(target.id)
 
 
 @router.post("/password")

@@ -12,6 +12,18 @@ from note_store import NoteStore
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 120
+RULE_MESSAGES_PER_CHECK = 50
+
+def _message_uid(message: dict) -> int | None:
+    try:
+        return int(message["uid"])
+    except (KeyError, ValueError, TypeError):
+        return None
+
+def _starts_over(rule: EmailRule, folder: email_client.FolderState) -> bool:
+    folder_was_replaced = (rule.uid_validity is not None and folder.uid_validity is not None
+                           and folder.uid_validity != rule.uid_validity)
+    return rule.last_seen_uid is None or folder_was_replaced
 
 class EmailRuleChecker:
     def __init__(self, rules: EmailRuleStore, accounts: EmailAccountStore, get_password, chat_fn, notes: NoteStore,
@@ -65,27 +77,30 @@ class EmailRuleChecker:
         password = self.get_password(rule.account_id)
         if not password:
             return
+        if not rule.match_value:
+            return
+        after_uid = rule.last_seen_uid or 0
         try:
-            messages = await self._mail(email_client.list_messages, account, password, rule.folder,
-                                              allow_private_hosts=self.private_hosts_fn())
+            folder, messages = await self._mail(email_client.rule_candidates, account, password, rule.folder,
+                                                rule.match_field, rule.match_value, after_uid,
+                                                RULE_MESSAGES_PER_CHECK, allow_private_hosts=self.private_hosts_fn())
         except Exception as e:
             logger.warning("email rule %s: could not list messages: %s", rule.id, e)
             return
 
-        new_max_uid = rule.last_seen_uid
+        if _starts_over(rule, folder):
+            first_mail_to_act_on = folder.highest_uid if rule.new_mail_only else 0
+            self.rules.advance_if_scope_unchanged(rule, last_seen_uid=first_mail_to_act_on,
+                                                  uid_validity=folder.uid_validity)
+            return
+
         for message in messages:
-            try:
-                uid = int(message["uid"])
-            except (KeyError, ValueError, TypeError):
-                continue
-            if uid <= rule.last_seen_uid:
-                continue
-            new_max_uid = max(new_max_uid, uid)
-            if self._matches(rule, message):
+            uid = _message_uid(message)
+            if uid is not None and uid > after_uid and self._matches(rule, message):
                 await self._apply_action(rule, account, password, message)
 
-        if new_max_uid != rule.last_seen_uid:
-            self.rules.update(rule.id, last_seen_uid=new_max_uid)
+        self.rules.advance_if_scope_unchanged(rule, last_seen_uid=max(after_uid, folder.checked_up_to),
+                                              uid_validity=folder.uid_validity)
 
     def _matches(self, rule: EmailRule, message: dict) -> bool:
         if not rule.match_value:

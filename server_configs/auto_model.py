@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 from model_access import WILDCARD_CHARACTERS, matches_any
 
 AUTO = "auto"
@@ -186,15 +185,7 @@ class AutoModelSettings:
         self.path = os.path.join(data_dir, SETTINGS_FILE)
 
     def roles(self) -> dict[str, str]:
-        if not os.path.exists(self.path):
-            return {role: "" for role in ROLES}
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            raw = {}
-        raw = raw if isinstance(raw, dict) else {}
+        raw = read_json_store(self.path, dict) or {}
         return {role: raw[role] if isinstance(raw.get(role), str) else "" for role in ROLES}
 
     @holds_file_lock()

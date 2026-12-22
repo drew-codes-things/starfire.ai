@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sys
 
@@ -18,6 +19,7 @@ import user_data
 from api_key_manager import APIKeyManager
 from auth import SessionStore, UserStore
 from config import config
+from model_access import ModelAccessStore
 
 PASSWORD = "correct horse battery staple"
 HEADERS = {"X-Starfire-Client": "1"}
@@ -231,3 +233,70 @@ def test_an_email_account_that_cannot_connect_is_not_kept_and_its_password_is_dr
     assert response.status_code == 502 and "connection refused" in response.json()["detail"]
     assert owner.get("/api/email/accounts").json()["accounts"] == []
     assert "pw-123" not in routes.api_keys.load().values()
+
+
+def test_deleting_an_account_removes_its_mail_passwords_and_model_list(app, owner, other, monkeypatch, tmp_path):
+    monkeypatch.setattr(routes, "model_access_store", ModelAccessStore(str(tmp_path)))
+    other_id = other.get("/api/auth/me").json()["id"]
+    owner_id = owner.get("/api/auth/me").json()["id"]
+    mail = other.post("/api/email/accounts", json={"email_address": "other@mail.example", "password": "mail-pass",
+                                                   "imap_host": "imap.mail.example"}).json()
+    own_mail = owner.post("/api/email/accounts", json={"email_address": "owner@mail.example", "password": "own-pass",
+                                                       "imap_host": "imap.mail.example"}).json()
+    assert owner.put(f"/api/auth/users/{other_id}/models", json={"models": ["small-model"]}).status_code == 200
+    routes.model_access_store.set_allowed(owner_id, ["kept-model"])
+    assert routes.api_keys.load()[mail["id"]] == "mail-pass"
+    assert owner.delete(f"/api/auth/users/{other_id}").json() == {"ok": True}
+    keys = APIKeyManager(str(tmp_path)).load()
+    assert mail["id"] not in keys
+    assert keys[own_mail["id"]] == "own-pass"
+    assert routes.model_access_store.stored_for(other_id) is None
+    with open(routes.model_access_store.path, encoding="utf-8") as handle:
+        assert other_id not in handle.read()
+    assert routes.model_access_store.stored_for(owner_id) == ["kept-model"]
+
+
+def known_login_addresses(data_dir) -> dict:
+    path = os.path.join(data_dir, "login_addresses.json")
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def test_deleting_an_account_forgets_where_it_signed_in_from(app, owner, other, tmp_path):
+    assert set(known_login_addresses(tmp_path)) == {"owner@example.com", "other@example.com"}
+    other_id = other.get("/api/auth/me").json()["id"]
+    assert owner.delete(f"/api/auth/users/{other_id}").json() == {"ok": True}
+    assert set(known_login_addresses(tmp_path)) == {"owner@example.com"}
+
+
+def test_deleting_an_account_whose_mail_list_is_broken_still_removes_its_mail_passwords(app, owner, other, tmp_path):
+    other_id = other.get("/api/auth/me").json()["id"]
+    mail = other.post("/api/email/accounts", json={"email_address": "other@mail.example", "password": "mail-pass",
+                                                   "imap_host": "imap.mail.example"}).json()
+    own_mail = owner.post("/api/email/accounts", json={"email_address": "owner@mail.example", "password": "own-pass",
+                                                       "imap_host": "imap.mail.example"}).json()
+    accounts_file = os.path.join(routes.registry.dir_for(other_id), "email_accounts.json")
+    with open(accounts_file, "w", encoding="utf-8") as handle:
+        handle.write(f'[{{"id": "{mail["id"]}", "label": "cut off')
+    assert owner.delete(f"/api/auth/users/{other_id}").json() == {"ok": True}
+    keys = APIKeyManager(str(tmp_path)).load()
+    assert mail["id"] not in keys and keys[own_mail["id"]] == "own-pass"
+
+
+def test_a_delete_that_fails_part_way_leaves_the_account_whole_and_can_be_run_again(app, owner, other, tmp_path):
+    other_id = other.get("/api/auth/me").json()["id"]
+    mail = other.post("/api/email/accounts", json={"email_address": "other@mail.example", "password": "mail-pass",
+                                                   "imap_host": "imap.mail.example"}).json()
+    keys_file = tmp_path / "api_keys.json"
+    os.chmod(keys_file, 0)
+    try:
+        failed = owner.delete(f"/api/auth/users/{other_id}")
+    finally:
+        os.chmod(keys_file, 0o600)
+    assert failed.status_code == 503 and "try again" in failed.json()["detail"]
+    assert auth_routes.users.find_by_id(other_id) is not None
+    assert os.path.isdir(routes.registry.dir_for(other_id))
+    assert owner.delete(f"/api/auth/users/{other_id}").json() == {"ok": True}
+    assert auth_routes.users.find_by_id(other_id) is None
+    assert not os.path.isdir(routes.registry.dir_for(other_id))
+    assert mail["id"] not in APIKeyManager(str(tmp_path)).load()

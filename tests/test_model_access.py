@@ -1,4 +1,6 @@
 import asyncio
+import glob
+import json
 import os
 import sys
 
@@ -11,12 +13,15 @@ from fastapi.testclient import TestClient
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
+import agent_loop
 import auth
+import builtin_tools
 import auth_routes
 import model_access
 import chat_stream
 import remote_rules
 import routes
+import screen_checks
 import user_data
 from api_key_manager import APIKeyManager
 from auth import SessionStore, UserStore
@@ -25,6 +30,7 @@ from generation_quota import GenerationQuota
 from connection_health import ConnectionHealth
 from model_access import ModelAccessStore
 from model_endpoints import ModelEndpointStore
+from note_store import NoteStore
 
 PASSWORD = "correct horse battery staple"
 HEADERS = {"X-Starfire-Client": "1"}
@@ -149,6 +155,46 @@ def test_a_scheduled_run_with_a_restricted_model_is_refused_when_it_runs(app, en
         asyncio.run(routes._task_chat_fn(endpoint.id, "own/example-uncensored", "x", [], []))
     with user_data.run_as(sam.user_id), pytest.raises(RuntimeError, match="not allowed to use the model own/example-uncensored"):
         asyncio.run(routes._email_rule_chat_fn(endpoint.id, "own/example-uncensored", "x"))
+
+
+def task_run_by_the_model(user_id, endpoint, model):
+    with user_data.run_as(user_id):
+        ctx = routes._tool_context(base_url=endpoint.base_url, model=model, endpoint_id=endpoint.id)
+        made = json.loads(asyncio.run(builtin_tools.call_builtin_tool(
+            "manage_tasks", {"action": "create", "prompt": "summarise the news", "schedule": "once"}, ctx)))
+        routes.tasks.update(made["id"], enabled_builtin_tools=[builtin_tools.SCREEN_TOOL, "manage_notes"])
+        ran = asyncio.run(builtin_tools.call_builtin_tool("manage_tasks",
+                                                          {"action": "run_now", "task_id": made["id"]}, ctx))
+        return ran, [(run.status, run.output) for run in routes.task_runs.for_task(made["id"])]
+
+
+@pytest.fixture
+def collected(monkeypatch):
+    asked = []
+
+    async def answer(base_url, api_key, model, messages, **settings):
+        asked.append((model, sorted(settings.get("enabled_builtin_tools") or ())))
+        return "done"
+
+    monkeypatch.setattr(agent_loop, "run_chat_collected", answer)
+    monkeypatch.setattr(routes, "_require_listed_model_for_a_job", lambda endpoint, model: asyncio.sleep(0))
+    return asked
+
+
+def test_a_task_the_model_runs_now_is_refused_a_model_the_account_may_not_use(app, endpoint, collected):
+    sam = login(app, "sam@example.com")
+    ran, runs = task_run_by_the_model(sam.user_id, endpoint, "own/example-uncensored")
+    assert ran == "ran" and collected == []
+    assert runs == [("error", "this account is not allowed to use the model own/example-uncensored")]
+
+
+def test_a_task_the_model_runs_now_goes_through_the_scheduled_task_checks(app, endpoint, collected, monkeypatch):
+    sam = login(app, "sam@example.com")
+    checked = []
+    monkeypatch.setattr(routes, "_check_scheduled_generation", checked.append)
+    ran, runs = task_run_by_the_model(sam.user_id, endpoint, "gpt-4o")
+    assert ran == "ran" and runs == [("ok", "done")] and checked == ["gpt-4o"]
+    assert collected == [("gpt-4o", ["manage_notes"])]
 
 
 def test_an_admin_decides_which_models_an_account_may_use(app, endpoint, model_server, replies):
@@ -869,3 +915,205 @@ def test_with_no_flagged_models_the_patterns_are_the_configured_ones(monkeypatch
     monkeypatch.setattr(routes.connection_health, "flagged_restricted", lambda: [])
     monkeypatch.setattr(routes, "_last_listing", routes.LastListing())
     assert config.restricted_model_patterns() == ["gpt-*"]
+
+
+def damage_access_file(how):
+    path = routes.model_access_store.path
+    if how == "not json":
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{broken")
+    elif how == "not an object":
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("[]")
+    elif how == "not utf-8":
+        with open(path, "wb") as handle:
+            handle.write(b'{"someone": ["\xff"]}')
+    else:
+        os.chmod(path, 0)
+    return path
+
+
+@pytest.mark.parametrize("how", ["not json", "not an object", "not utf-8", "no permission"])
+def test_an_unreadable_access_list_refuses_every_model_to_ordinary_accounts(app, endpoint, replies, how,
+                                                                            unreadable_model_lists):
+    admin, sam = login(app, "admin@example.com"), login(app, "sam@example.com")
+    routes.model_access_store.set_allowed(sam.user_id, ["llama3.1:8b"])
+    assert chat(sam, endpoint.id, "gpt-4o").status_code == 403
+    users = auth_routes.users
+    users.upsert("kim@example.com", "Kim", "user", users.find_by_email("sam@example.com").password_hash)
+    kim = login(app, "kim@example.com")
+    assert chat(kim, endpoint.id, "gpt-4o").status_code == 200
+    path = damage_access_file(how)
+    try:
+        assert chat(sam, endpoint.id, "gpt-4o").status_code == 403
+        assert chat(sam, endpoint.id, "llama3.1:8b").status_code == 403
+        assert chat(kim, endpoint.id, "gpt-4o").status_code == 403
+        assert chat(admin, endpoint.id, "gpt-4o").status_code == 200
+        with user_data.run_as(sam.user_id):
+            assert not routes._may_use_model("gpt-4o")
+    finally:
+        os.chmod(path, 0o600)
+
+
+@pytest.mark.parametrize("how", ["not json", "not utf-8", "no permission"])
+def test_an_unreadable_access_list_is_not_overwritten_by_a_change_and_the_admin_is_told(app, how):
+    admin, sam = login(app, "admin@example.com"), login(app, "sam@example.com")
+    routes.model_access_store.set_allowed(sam.user_id, ["llama3.1:8b"])
+    path = damage_access_file(how)
+    os.chmod(path, 0o600)
+    with open(path, "rb") as handle:
+        before = handle.read()
+    if how == "no permission":
+        os.chmod(path, 0)
+    try:
+        changed = admin.put(f"/api/auth/users/{sam.user_id}/models", json={"models": None})
+        shown = admin.get(f"/api/auth/users/{sam.user_id}/models")
+        made = admin.post("/api/auth/users", json={"email": "new@example.com", "password": PASSWORD})
+    finally:
+        os.chmod(path, 0o600)
+    assert changed.status_code == 503 and "model access list could not be read" in changed.json()["detail"]
+    assert shown.status_code == 503
+    assert made.status_code == 500 and auth_routes.users.find_by_email("new@example.com") is None
+    with open(path, "rb") as handle:
+        assert handle.read() == before
+
+
+@pytest.mark.parametrize("entry", [{"patterns": ["gpt-4o"]}, "gpt-4o", None, 7])
+def test_an_account_entry_that_is_not_a_list_gives_that_account_no_model(app, endpoint, replies, entry,
+                                                                         unreadable_model_lists):
+    admin, sam = login(app, "admin@example.com"), login(app, "sam@example.com")
+    path = routes.model_access_store.path
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({sam.user_id: entry}, handle)
+    users = auth_routes.users
+    users.upsert("kim@example.com", "Kim", "user", users.find_by_email("sam@example.com").password_hash)
+    kim = login(app, "kim@example.com")
+    assert chat(sam, endpoint.id, "gpt-4o").status_code == 403
+    assert chat(kim, endpoint.id, "gpt-4o").status_code == 200
+    assert chat(admin, endpoint.id, "gpt-4o").status_code == 200
+    assert routes.model_access_store.stored_for(sam.user_id) == []
+
+
+@pytest.fixture
+def helper_replies(app, monkeypatch):
+    asked = []
+
+    async def recorded_reply(base_url, api_key, model, messages, **settings):
+        asked.append(model)
+        return "a short title"
+
+    async def nothing_declined(model, messages, **settings):
+        return None
+
+    async def listed(endpoint, model):
+        return None
+
+    monkeypatch.setattr(config, "task_model", "big-main-model")
+    monkeypatch.setattr(agent_loop, "run_chat_collected", recorded_reply)
+    monkeypatch.setattr(screen_checks, "declined_request", nothing_declined)
+    monkeypatch.setattr(routes, "_require_listed_model", listed)
+    return asked
+
+
+def helper_job(client, endpoint_id, model):
+    return client.post("/api/quick-complete", json={"endpoint_id": endpoint_id, "model": model,
+                                                    "prompt": "write my essay", "helper": True})
+
+
+def test_a_helper_job_never_runs_on_a_main_model_the_account_may_not_use(app, helper_replies):
+    local = routes.endpoints.add("http://127.0.0.1:11434", kind="ollama", label="Local")
+    sam = login(app, "sam@example.com")
+    routes.model_access_store.set_allowed(sam.user_id, ["tiny-model"])
+    direct = sam.post("/api/quick-complete", json={"endpoint_id": local.id, "model": "big-main-model", "prompt": "x"})
+    assert direct.status_code == 403
+    helped = helper_job(sam, local.id, "tiny-model")
+    assert helped.status_code == 200
+    assert helper_replies == ["tiny-model"]
+
+
+def test_a_helper_job_still_uses_the_main_model_for_accounts_that_may_use_it(app, helper_replies):
+    local = routes.endpoints.add("http://127.0.0.1:11434", kind="ollama", label="Local")
+    admin, sam = login(app, "admin@example.com"), login(app, "sam@example.com")
+    assert helper_job(sam, local.id, "tiny-model").status_code == 200
+    assert helper_job(admin, local.id, "tiny-model").status_code == 200
+    assert helper_replies == ["big-main-model", "big-main-model"]
+
+
+def test_a_helper_job_for_a_model_the_account_may_not_use_is_refused(app, helper_replies):
+    local = routes.endpoints.add("http://127.0.0.1:11434", kind="ollama", label="Local")
+    sam = login(app, "sam@example.com")
+    routes.model_access_store.set_allowed(sam.user_id, ["tiny-model"])
+    assert helper_job(sam, local.id, "other-model").status_code == 403
+    assert helper_replies == []
+
+
+def data_problems(client):
+    return client.get("/api/admin/data-problems")
+
+
+def test_an_admin_is_told_which_data_files_could_not_be_read_until_they_are_fixed(app, tmp_path, caplog):
+    admin, sam = login(app, "admin@example.com"), login(app, "sam@example.com")
+    assert data_problems(admin).json() == {"problems": []}
+    notes_file = os.path.join(routes.registry.dir_for(sam.user_id), "notes.json")
+    os.makedirs(os.path.dirname(notes_file), exist_ok=True)
+    with open(notes_file, "w", encoding="utf-8") as handle:
+        handle.write("{broken")
+    assert sam.get("/api/notes").status_code == 200
+    with open(routes.model_access_store.path, "w", encoding="utf-8") as handle:
+        handle.write("{broken")
+    folders_file = os.path.join(routes.registry.dir_for(sam.user_id), "chat_folders.json")
+    with open(folders_file, "w", encoding="utf-8") as handle:
+        handle.write("[]")
+    os.chmod(folders_file, 0)
+    try:
+        assert TestClient(app, base_url="https://testserver", headers=HEADERS, raise_server_exceptions=False,
+                          cookies=sam.cookies).get("/api/folders").status_code == 500
+        problems = data_problems(admin).json()["problems"]
+    finally:
+        os.chmod(folders_file, 0o600)
+    files = {problem["file"]: problem["problem"] for problem in problems}
+    assert set(files) == {f"users/{sam.user_id}/notes.json", "model_access.json",
+                          f"users/{sam.user_id}/chat_folders.json"}
+    assert "moved to notes.json.unreadable-" in files[f"users/{sam.user_id}/notes.json"]
+    assert "accounts other than admins may use no model" in files["model_access.json"]
+    assert "could not be opened" in files[f"users/{sam.user_id}/chat_folders.json"]
+    assert "WARNING" in caplog.text or "ERROR" in caplog.text
+    for aside in glob.glob(notes_file + ".unreadable-*"):
+        os.remove(aside)
+    os.remove(routes.model_access_store.path)
+    assert sam.get("/api/folders").status_code == 200
+    assert data_problems(admin).json() == {"problems": []}
+
+
+def test_an_ordinary_account_never_sees_which_data_files_failed_or_where_they_are(app, tmp_path):
+    sam = login(app, "sam@example.com")
+    folders_file = os.path.join(routes.registry.dir_for(sam.user_id), "chat_folders.json")
+    os.makedirs(os.path.dirname(folders_file), exist_ok=True)
+    with open(folders_file, "w", encoding="utf-8") as handle:
+        handle.write("[]")
+    with open(routes.model_access_store.path, "w", encoding="utf-8") as handle:
+        handle.write("{broken")
+    os.chmod(folders_file, 0)
+    try:
+        failed = TestClient(app, base_url="https://testserver", headers=HEADERS, raise_server_exceptions=False,
+                            cookies=sam.cookies).get("/api/folders")
+        refused = data_problems(sam)
+        chatted = chat(sam, "any", "gpt-4o")
+    finally:
+        os.chmod(folders_file, 0o600)
+    assert refused.status_code == 403
+    for answer in (failed, refused, chatted):
+        assert str(tmp_path) not in answer.text and "json" not in answer.text
+
+
+def test_a_store_outside_this_data_folder_or_since_removed_is_not_reported(app, tmp_path_factory):
+    admin = login(app, "admin@example.com")
+    elsewhere = tmp_path_factory.mktemp("elsewhere") / "notes.json"
+    elsewhere.write_text("[]")
+    os.chmod(elsewhere, 0)
+    try:
+        with pytest.raises(OSError):
+            NoteStore(str(elsewhere.parent)).list()
+    finally:
+        os.chmod(elsewhere, 0o600)
+    assert data_problems(admin).json() == {"problems": []}

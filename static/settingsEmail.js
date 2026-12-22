@@ -237,6 +237,10 @@ async function refreshEmailRules() {
       li.innerHTML =
         `<span class="endpoint-label">${escapeHtml(rule.match_field)} contains "${escapeHtml(rule.match_value)}"</span>` +
         `<span class="endpoint-meta">${escapeHtml(accountLabel)}/${escapeHtml(rule.folder)} &rarr; ${escapeHtml(rule.action)}</span>` +
+        (rule.new_mail_only
+          ? `<span class="endpoint-meta" title="it only acts on mail that arrives after its first check; Apply to all mail makes it act on the mail already in the folder too">new mail only</span>` +
+            `<button class="btn ghost rule-apply-all" type="button">Apply to all mail</button>`
+          : '') +
         `<label class="theme-toggle"><input type="checkbox" ${rule.enabled ? 'checked' : ''} /><span>on</span></label>` +
         `<button class="endpoint-remove" type="button" title="Remove" aria-label="Remove">×</button>`;
       li.querySelector('input[type="checkbox"]').onchange = async e => {
@@ -245,6 +249,16 @@ async function refreshEmailRules() {
           body: JSON.stringify({ enabled: e.target.checked }),
         });
       };
+      const applyAll = li.querySelector('.rule-apply-all');
+      if (applyAll) {
+        applyAll.onclick = async () => {
+          await fetch(`/api/email/rules/${rule.id}`, {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ new_mail_only: false }),
+          });
+          await refreshEmailRules();
+        };
+      }
       li.querySelector('.endpoint-remove').onclick = async () => {
         if (!await confirmRemove('this rule')) return;
         await fetch('/api/email/rules/' + rule.id, { method: 'DELETE' });
@@ -270,12 +284,14 @@ settingsEls.createRuleBtn.onclick = async () => {
     settingsEls.ruleCreateResult.className = 'settings-hint error';
     return;
   }
+  const folder = settingsEls.ruleFolder.value || 'INBOX';
+  if (!await confirmRuleForExistingMail(settingsEls.ruleAction.value, folder)) return;
   const modelOpt = settingsEls.ruleModelSelect.selectedOptions[0];
   try {
     const r = await fetch('/api/email/rules', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        account_id: accountId, folder: settingsEls.ruleFolder.value || 'INBOX',
+        account_id: accountId, folder,
         match_field: settingsEls.ruleMatchField.value, match_value: matchValue,
         action: settingsEls.ruleAction.value,
         endpoint_id: modelOpt ? modelOpt.dataset.endpointId : '',
@@ -286,7 +302,7 @@ settingsEls.createRuleBtn.onclick = async () => {
       const { detail } = await r.json().catch(() => ({}));
       throw new Error(detail || 'create failed');
     }
-    settingsEls.ruleCreateResult.textContent = 'added';
+    settingsEls.ruleCreateResult.textContent = 'added: it also acts on matching mail already in the folder';
     settingsEls.ruleCreateResult.className = 'settings-hint ok';
     settingsEls.ruleMatchValue.value = '';
     await refreshEmailRules();

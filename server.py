@@ -82,7 +82,7 @@ async def lifespan(app: FastAPI):
     remote_rules.warn_about_missing_connections(routes.endpoints.list())
     endpoint = await settle_local_backend(routes.endpoints, config.ollama_base_url, start_installed_ollama)
     if endpoint:
-        print(f"  starfire.ai  ->  added {endpoint.label} at {endpoint.base_url}")
+        print(f"  starfire.ai  ->  added {endpoint.label} at {logging_setup.logged_address(endpoint.base_url)}")
 
     existing = {(s.command, tuple(s.args)) for s in routes.mcp_servers.list()}
     for preset_id in DEFAULT_MCP_PRESETS:

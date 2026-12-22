@@ -10,6 +10,7 @@ import uuid
 import httpx
 
 from atomic_io import discard_temp_file
+from logging_setup import logged_address, with_logged_addresses
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ async def detect(base_url: str) -> bool:
             r = await client.get(base_url.rstrip("/") + "/system_stats")
         return r.status_code == 200
     except httpx.HTTPError as error:
-        logger.debug("no ComfyUI answered at %s: %s", base_url, error)
+        logger.debug("no ComfyUI answered at %s: %s", logged_address(base_url), with_logged_addresses(error))
         return False
 
 async def list_checkpoints(base_url: str) -> list[str]:
@@ -63,7 +64,8 @@ async def list_checkpoints(base_url: str) -> list[str]:
         data = r.json()
         return data["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
     except (httpx.HTTPError, KeyError, IndexError, ValueError) as error:
-        logger.warning("could not list ComfyUI checkpoints from %s: %s", base_url, error)
+        logger.warning("could not list ComfyUI checkpoints from %s: %s", logged_address(base_url),
+                       with_logged_addresses(error))
         return []
 
 def _build_workflow(prompt: str, checkpoint: str, negative_prompt: str,
@@ -105,7 +107,8 @@ async def _queue_and_wait(base_url: str, workflow: dict) -> dict:
                 r.raise_for_status()
                 history = r.json()
             except httpx.HTTPError as error:
-                logger.debug("could not read ComfyUI history for %s, trying again: %s", prompt_id, error)
+                logger.debug("could not read ComfyUI history for %s, trying again: %s", prompt_id,
+                             with_logged_addresses(error))
                 await asyncio.sleep(POLL_INTERVAL)
                 continue
 

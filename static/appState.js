@@ -3,6 +3,7 @@
 const COPY_FEEDBACK_MS = 1200;
 const CONTROLS_SAVE_DEBOUNCE_MS = 600;
 const NEAR_BOTTOM_PX = 40;
+const DATA_PROBLEMS_CHECK_MS = 5 * 60 * 1000;
 
 function icon(name, extraClass = '') {
   return `<svg class="icon${extraClass ? ' ' + extraClass : ''}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -47,6 +48,22 @@ function applyUserScope(user) {
   }
 }
 
+async function showDataProblems() {
+  const banner = document.getElementById('dataProblemsBanner');
+  if (!banner) return;
+  const response = await fetch('/api/admin/data-problems');
+  if (!response.ok) return;
+  const { problems = [] } = await response.json();
+  banner.textContent = dataProblemsText(problems);
+  banner.hidden = !problems.length;
+}
+
+function watchDataProblems() {
+  const check = () => showDataProblems().catch(error => console.warn('could not check data files', error));
+  check();
+  setInterval(check, DATA_PROBLEMS_CHECK_MS);
+}
+
 async function setUpLogout() {
   const button = document.getElementById('logoutBtn');
   const response = await fetch('/api/auth/me');
@@ -54,6 +71,7 @@ async function setUpLogout() {
   const user = await response.json();
   applyUserScope(user);
   showAccount(user);
+  if (user.role === 'admin') watchDataProblems();
   button.title = `Logged in as ${user.email}`;
   button.hidden = false;
   button.addEventListener('click', async () => {

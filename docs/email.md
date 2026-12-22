@@ -19,3 +19,26 @@ line counted with 256 bytes more for what it costs to keep, so a flood of short 
 before it fills memory; a message larger than 25 MB is read up to 25 MB and says so at its end.
 Over SMTP one reply may be at most 64 KB and each of its lines at most 2 KB. Ordinary accounts can
 only use mail servers on public addresses.
+
+Folder names, search text and the username are sent to the IMAP server as quoted strings. Folder
+names outside plain ASCII (`Entwürfe`) are sent and listed in IMAP's modified UTF-7, and a name
+that already arrives in that form (`Entw&APw-rfe`) is sent unchanged. Search text outside ASCII
+is sent with `CHARSET UTF-8`. A folder name or search text over 1000 characters, or with a line
+break or control character, is refused with a 400 before the server is contacted.
+
+## Email rules
+
+A rule (Settings → Email) watches one folder for mail whose sender or subject contains some text,
+and marks it read, archives it, deletes it, or adds a note (plain, or summarised by a model). The
+server asks the mail server for matching mail every two minutes, at most 50 messages a check, and
+remembers the highest message it has dealt with, so nothing is acted on twice.
+
+A rule made on the page applies to all mail in the folder, the mail already there included, so a
+rule that deletes or archives asks you to confirm that first. Only the page makes rules today. A
+rule stored as "new mail only" (the default for any rule made outside the page) acts only on mail
+that arrives after its first check; the page marks it and offers **Apply to all mail**, which makes
+it a page rule (pressing it while a check runs is kept, not overwritten by that check). Rules saved
+before this distinction existed count as page rules. If the mail server reports that
+the folder was replaced (its UIDVALIDITY changed), a page rule goes over the whole folder again and
+a new-mail-only rule starts again from the newest mail. A rule's folder name and text follow the
+same limits as above: a bad one is refused with a 400 when the rule is made.

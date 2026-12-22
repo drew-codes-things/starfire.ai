@@ -458,6 +458,7 @@ class ToolContext:
     screen_images: list = field(default_factory=list)
     describe_screen: Callable[[dict], Awaitable[str | None]] | None = None
     plan_screen_viewing: Callable[[], Awaitable[screen_look.Viewing]] | None = None
+    run_task_now: Callable[[ScheduledTask], Awaitable[None]] | None = None
 
     async def emit(self, event: dict) -> None:
         if self.events is not None:
@@ -1137,24 +1138,11 @@ async def _manage_tasks(args: dict, ctx: ToolContext) -> str:
             ctx.tasks.delete(task_id)
             return "deleted"
         if action == "run_now":
-            from task_scheduler import TaskScheduler
-            scheduler = TaskScheduler(ctx.tasks, ctx.task_runs, _make_task_chat_fn(ctx))
-            await scheduler.run_now(task)
+            if ctx.run_task_now is None:
+                return "error: tasks cannot be run from here; run it from the Tasks page"
+            await ctx.run_task_now(task)
             return "ran"
     return f"error: unknown action '{action}'"
-
-def _make_task_chat_fn(ctx: ToolContext):
-    async def chat_fn(endpoint_id, model, prompt, enabled_mcp_servers, enabled_builtin_tools):
-        from agent_loop import run_chat_collected
-        import screen_checks
-        base_url = ctx.base_url
-        messages = [{"role": "user", "content": prompt}]
-        return await screen_checks.checked_collected(model or ctx.model, messages, run_chat_collected(
-            base_url, ctx.api_key, model or ctx.model, messages,
-            enabled_server_ids=set(enabled_mcp_servers), enabled_builtin_tools=set(enabled_builtin_tools),
-            ctx=ctx,
-        ))
-    return chat_fn
 
 async def _manage_email(args: dict, ctx: ToolContext) -> str:
     action = args.get("action")

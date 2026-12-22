@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import email as email_pkg
 import imaplib
 import ipaddress
@@ -9,6 +10,7 @@ import smtplib
 import socket
 import ssl
 import threading
+from dataclasses import dataclass
 from email.header import decode_header
 from email.mime.text import MIMEText
 from email.utils import formatdate, make_msgid
@@ -42,6 +44,16 @@ SIZE_IN_FETCH = re.compile(rb"RFC822\.SIZE (\d+)")
 MAIL_DEADLINE_SECONDS = 60
 MAIL_SERVER_UNREACHABLE = "could not reach the mail server"
 SERVER_ANSWERS = (imaplib.IMAP4.error, smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused, RuntimeError)
+CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
+MESSAGE_UID = re.compile(r"[1-9][0-9]{0,9}")
+LIST_LINE = re.compile(r'\([^)]*\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.+)', re.IGNORECASE | re.DOTALL)
+QUOTED_NAME = re.compile(r'"(?P<text>(?:[^"\\]|\\.)*)"', re.DOTALL)
+ESCAPED_CHARACTER = re.compile(r"\\(.)", re.DOTALL)
+LOGGED_LINE_CHARS = 200
+MAX_MAIL_TEXT_CHARS = 1000
+PRINTABLE_ASCII = re.compile(r"[ -~]")
+MODIFIED_UTF7_SHIFT = re.compile(r"&([A-Za-z0-9+,]*)-")
+RULE_SEARCH_KEYS = {"from": "FROM", "subject": "SUBJECT"}
 
 
 class MailHostRefused(ValueError):
@@ -50,6 +62,17 @@ class MailHostRefused(ValueError):
 
 class MailDeadlinePassed(TimeoutError):
     pass
+
+
+class UnsafeMailValue(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class FolderState:
+    uid_validity: int | None
+    highest_uid: int
+    checked_up_to: int
 
 
 class MailTooLarge(imaplib.IMAP4.error):
@@ -144,7 +167,7 @@ def mail_server_address(host: str, port: int, allow_private_hosts: bool) -> str:
 
 def describe_failure(error: Exception, show_details: bool) -> str:
     is_server_answer = isinstance(error, SERVER_ANSWERS) and not isinstance(error, imaplib.IMAP4.abort)
-    if show_details or is_server_answer or isinstance(error, MailHostRefused):
+    if show_details or is_server_answer or isinstance(error, (MailHostRefused, UnsafeMailValue)):
         return str(error)
     logger.info("mail server connection failed: %s", error)
     return MAIL_SERVER_UNREACHABLE
@@ -238,11 +261,99 @@ class PinnedSMTPSSL(_PinnedSmtpSocket, smtplib.SMTP_SSL):
         return self.context.wrap_socket(self._connect_pinned(port, timeout), server_hostname=self._host)
 
 
+def _one_line(value, what: str) -> str:
+    if not isinstance(value, str) or CONTROL_CHARACTERS.search(value):
+        raise UnsafeMailValue(f"the {what} must be one line of text with no control characters, "
+                             "so nothing was sent to the mail server")
+    return value
+
+
+def _mail_text(value, what: str) -> str:
+    text = _one_line(value, what)
+    if len(text) > MAX_MAIL_TEXT_CHARS:
+        raise UnsafeMailValue(f"the {what} must be at most {MAX_MAIL_TEXT_CHARS} characters, "
+                             "so nothing was sent to the mail server")
+    return text
+
+
+def _quoted(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _imap_quoted(value, what: str) -> str:
+    return _quoted(_mail_text(value, what))
+
+
+def _utf7_shift(characters: str) -> str:
+    encoded = base64.b64encode(characters.encode("utf-16-be")).decode("ascii")
+    return "&" + encoded.rstrip("=").replace("/", ",") + "-"
+
+
+def modified_utf7(name: str) -> str:
+    spelled, pending = [], ""
+    for character in name:
+        if not PRINTABLE_ASCII.fullmatch(character):
+            pending += character
+            continue
+        if pending:
+            spelled.append(_utf7_shift(pending))
+            pending = ""
+        spelled.append("&-" if character == "&" else character)
+    if pending:
+        spelled.append(_utf7_shift(pending))
+    return "".join(spelled)
+
+
+def _shifted_text(encoded: str) -> str:
+    if not encoded:
+        return "&"
+    padded = encoded.replace(",", "/") + "=" * (-len(encoded) % 4)
+    return base64.b64decode(padded, validate=True).decode("utf-16-be")
+
+
+def from_modified_utf7(name: str) -> str:
+    decoded, position = [], 0
+    for shift in MODIFIED_UTF7_SHIFT.finditer(name):
+        plain = name[position:shift.start()]
+        if "&" in plain:
+            raise ValueError(f"{name!r} has an & that does not start a modified UTF-7 run")
+        decoded += [plain, _shifted_text(shift.group(1))]
+        position = shift.end()
+    if "&" in name[position:]:
+        raise ValueError(f"{name!r} has an & that does not start a modified UTF-7 run")
+    decoded.append(name[position:])
+    return "".join(decoded)
+
+
+def _is_modified_utf7_already(name: str) -> bool:
+    if not name.isascii() or "&" not in name:
+        return False
+    try:
+        return modified_utf7(from_modified_utf7(name)) == name
+    except ValueError:
+        return False
+
+
+def _mailbox(folder) -> str:
+    name = _mail_text(folder, "folder name")
+    return _quoted(name if _is_modified_utf7_already(name) else modified_utf7(name))
+
+
+def _message_uid(uid) -> str:
+    spelled = str(uid) if isinstance(uid, (str, int)) and not isinstance(uid, bool) else ""
+    if not MESSAGE_UID.fullmatch(spelled):
+        raise UnsafeMailValue(f"{uid!r} is not a message uid; a uid is a whole number from the message list")
+    return spelled
+
+
 def _connect_imap(account: EmailAccount, password: str, allow_private_hosts: bool = False) -> imaplib.IMAP4_SSL:
+    username = _imap_quoted(account.username or account.email_address, "mail username")
+    _one_line(password, "mail password")
     address = mail_server_address(account.imap_host, account.imap_port, allow_private_hosts)
     conn = PinnedIMAP4SSL(account.imap_host, account.imap_port, address=address,
                           ssl_context=ssl.create_default_context(), timeout=MAIL_TIMEOUT_SECONDS)
-    conn.login(account.username or account.email_address, password)
+    conn.login(username, password)
     return conn
 
 def _strip_html(html: str) -> str:
@@ -293,25 +404,39 @@ def list_folders(account: EmailAccount, password: str, *, allow_private_hosts: b
         typ, data = conn.list()
         if typ != "OK":
             raise RuntimeError(f"LIST failed: {typ}")
-        folders = []
-        for line in data:
-            if not line:
-                continue
-            decoded = line.decode("utf-8", errors="replace")
-            if '"' in decoded:
-                name = decoded.rsplit('"', 2)[-2]
-            else:
-                name = decoded.split()[-1]
-            folders.append(name)
-        return folders
+        names = (_listed_folder_name(line) for line in data if line)
+        return [name for name in names if name is not None]
     finally:
         conn.logout()
 
+def _wire_folder_name(line: bytes | tuple) -> str | None:
+    if isinstance(line, tuple):
+        return line[1].decode("utf-8", errors="replace")
+    decoded = line.decode("utf-8", errors="replace").strip()
+    listed = LIST_LINE.fullmatch(decoded)
+    if not listed:
+        logger.warning("could not read a folder from the mail server's list: %r", decoded[:LOGGED_LINE_CHARS])
+        return None
+    name = listed["name"].strip()
+    quoted = QUOTED_NAME.fullmatch(name)
+    return ESCAPED_CHARACTER.sub(r"\1", quoted["text"]) if quoted else name
+
+def _listed_folder_name(line: bytes | tuple) -> str | None:
+    wire_name = _wire_folder_name(line)
+    if wire_name is None:
+        return None
+    try:
+        return from_modified_utf7(wire_name)
+    except ValueError as error:
+        logger.warning("could not read a folder name from the mail server's list: %s", error)
+        return None
+
 def list_messages(account: EmailAccount, password: str, folder: str = "INBOX", limit: int = 30,
                   *, allow_private_hosts: bool = False) -> list[dict]:
+    mailbox = _mailbox(folder)
     conn = _connect_imap(account, password, allow_private_hosts)
     try:
-        typ, _ = conn.select(folder, readonly=True)
+        typ, _ = conn.select(mailbox, readonly=True)
         if typ != "OK":
             raise RuntimeError(f"cannot open folder '{folder}'")
         typ, data = conn.uid("search", None, "ALL")
@@ -320,21 +445,69 @@ def list_messages(account: EmailAccount, password: str, folder: str = "INBOX", l
         uids = data[0].split()
         uids = list(reversed(uids[-limit:]))
 
-        messages = []
-        for uid in uids:
-            typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)] FLAGS)")
-            if typ != "OK" or not msg_data or msg_data[0] is None:
-                continue
-            flags_line = msg_data[0][0].decode("utf-8", errors="replace")
-            msg = email_pkg.message_from_bytes(msg_data[0][1])
-            messages.append({
-                "uid": uid.decode(), "from": _decode(msg.get("From")), "to": _decode(msg.get("To")),
-                "subject": _decode(msg.get("Subject")), "date": msg.get("Date", ""),
-                "unread": "\\Seen" not in flags_line,
-            })
-        return messages
+        return _headers_of(conn, [uid.decode() for uid in uids])
     finally:
         conn.logout()
+
+def _headers_of(conn, uids: list[str]) -> list[dict]:
+    messages = []
+    for uid in uids:
+        typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)] FLAGS)")
+        if typ != "OK" or not msg_data or msg_data[0] is None:
+            continue
+        flags_line = msg_data[0][0].decode("utf-8", errors="replace")
+        msg = email_pkg.message_from_bytes(msg_data[0][1])
+        messages.append({
+            "uid": uid, "from": _decode(msg.get("From")), "to": _decode(msg.get("To")),
+            "subject": _decode(msg.get("Subject")), "date": msg.get("Date", ""),
+            "unread": "\\Seen" not in flags_line,
+        })
+    return messages
+
+def _found_uids(data) -> list[int]:
+    listed = data[0] if data and data[0] else b""
+    return sorted(int(uid) for uid in listed.split() if uid.isdigit())
+
+def _uid_validity(conn) -> int | None:
+    _typ, data = conn.response("UIDVALIDITY")
+    reported = [item for item in data or [] if item]
+    return int(reported[-1]) if reported and reported[-1].isdigit() else None
+
+def _rule_search(conn, key: str, text: str, after_uid: int):
+    later_mail = f"{after_uid + 1}:*"
+    if text.isascii():
+        return conn.uid("search", None, "UID", later_mail, key, _quoted(text))
+    conn.literal = text.encode("utf-8")
+    return conn.uid("search", "CHARSET", "UTF-8", "UID", later_mail, key)
+
+def rule_candidates(account: EmailAccount, password: str, folder: str, match_field: str, match_value: str,
+                    after_uid: int, limit: int, *, allow_private_hosts: bool = False) -> tuple[FolderState, list[dict]]:
+    mailbox, text = _mailbox(folder), _mail_text(match_value, "rule text")
+    key = RULE_SEARCH_KEYS.get(match_field, RULE_SEARCH_KEYS["from"])
+    conn = _connect_imap(account, password, allow_private_hosts)
+    try:
+        typ, _ = conn.select(mailbox, readonly=True)
+        if typ != "OK":
+            raise RuntimeError(f"cannot open folder '{folder}'")
+        uid_validity = _uid_validity(conn)
+        typ, every = conn.uid("search", None, "ALL")
+        if typ != "OK":
+            raise RuntimeError("SEARCH failed")
+        highest = max(_found_uids(every), default=0)
+        typ, found = _rule_search(conn, key, text, after_uid)
+        if typ != "OK":
+            raise RuntimeError("SEARCH failed")
+        uids = [uid for uid in _found_uids(found) if uid > after_uid][:limit]
+        checked_up_to = uids[-1] if len(uids) == limit else max(highest, after_uid, *uids)
+        return FolderState(uid_validity, highest, checked_up_to), _headers_of(conn, [str(uid) for uid in uids])
+    finally:
+        conn.logout()
+
+def check_folder_name(folder) -> None:
+    _mailbox(folder)
+
+def check_rule_text(text) -> None:
+    _mail_text(text, "rule text")
 
 def _message_size(conn: imaplib.IMAP4, uid: str) -> int | None:
     typ, data = conn.uid("fetch", uid, "(RFC822.SIZE)")
@@ -354,9 +527,10 @@ def _fits_whole(size: int | None) -> bool:
 
 def read_message(account: EmailAccount, password: str, folder: str, uid: str, mark_seen: bool = True,
                  *, allow_private_hosts: bool = False) -> dict:
+    mailbox, uid = _mailbox(folder), _message_uid(uid)
     conn = _connect_imap(account, password, allow_private_hosts)
     try:
-        typ, _ = conn.select(folder)
+        typ, _ = conn.select(mailbox)
         if typ != "OK":
             raise RuntimeError(f"cannot open folder '{folder}'")
         is_whole = _fits_whole(_message_size(conn, uid))
@@ -378,15 +552,21 @@ def read_message(account: EmailAccount, password: str, folder: str, uid: str, ma
     finally:
         conn.logout()
 
+def _search_text(conn, text: str):
+    if text.isascii():
+        return conn.uid("search", None, "TEXT", _quoted(text))
+    conn.literal = text.encode("utf-8")
+    return conn.uid("search", "CHARSET", "UTF-8", "TEXT")
+
 def search_messages(account: EmailAccount, password: str, query: str, folder: str = "INBOX", limit: int = 20,
                     *, allow_private_hosts: bool = False) -> list[dict]:
+    mailbox, search_text = _mailbox(folder), _mail_text(query, "search text")
     conn = _connect_imap(account, password, allow_private_hosts)
     try:
-        typ, _ = conn.select(folder, readonly=True)
+        typ, _ = conn.select(mailbox, readonly=True)
         if typ != "OK":
             raise RuntimeError(f"cannot open folder '{folder}'")
-        escaped = query.replace('"', '\\"')
-        typ, data = conn.uid("search", None, "TEXT", f'"{escaped}"')
+        typ, data = _search_text(conn, search_text)
         if typ != "OK":
             raise RuntimeError("SEARCH failed")
         uids = list(reversed(data[0].split()))[:limit]
@@ -407,9 +587,10 @@ def search_messages(account: EmailAccount, password: str, query: str, folder: st
 
 def mark_read(account: EmailAccount, password: str, folder: str, uid: str, read: bool = True,
               *, allow_private_hosts: bool = False) -> None:
+    mailbox, uid = _mailbox(folder), _message_uid(uid)
     conn = _connect_imap(account, password, allow_private_hosts)
     try:
-        conn.select(folder)
+        conn.select(mailbox)
         flag_op = "+FLAGS" if read else "-FLAGS"
         conn.uid("store", uid, flag_op, "\\Seen")
     finally:
@@ -417,10 +598,11 @@ def mark_read(account: EmailAccount, password: str, folder: str, uid: str, read:
 
 def archive_message(account: EmailAccount, password: str, folder: str, uid: str, archive_folder: str = "Archive",
                     *, allow_private_hosts: bool = False) -> None:
+    mailbox, uid, archive_mailbox = _mailbox(folder), _message_uid(uid), _mailbox(archive_folder)
     conn = _connect_imap(account, password, allow_private_hosts)
     try:
-        conn.select(folder)
-        typ, _ = conn.uid("copy", uid, archive_folder)
+        conn.select(mailbox)
+        typ, _ = conn.uid("copy", uid, archive_mailbox)
         if typ != "OK":
             raise RuntimeError(f"could not copy to '{archive_folder}' - does that folder exist?")
         conn.uid("store", uid, "+FLAGS", "\\Deleted")
@@ -430,9 +612,10 @@ def archive_message(account: EmailAccount, password: str, folder: str, uid: str,
 
 def delete_message(account: EmailAccount, password: str, folder: str, uid: str,
                    *, allow_private_hosts: bool = False) -> None:
+    mailbox, uid = _mailbox(folder), _message_uid(uid)
     conn = _connect_imap(account, password, allow_private_hosts)
     try:
-        conn.select(folder)
+        conn.select(mailbox)
         conn.uid("store", uid, "+FLAGS", "\\Deleted")
         conn.expunge()
     finally:

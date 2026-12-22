@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
+import atomic_io
 import auth
 import auth_routes
 import chat_stream
@@ -23,6 +24,7 @@ from config import config
 from generation_quota import GenerationQuota
 from model_access import ModelAccessStore
 from model_endpoints import ModelEndpointStore
+from note_store import NoteStore
 
 PASSWORD = "correct horse battery staple"
 HEADERS = {"X-Starfire-Client": "1"}
@@ -206,6 +208,27 @@ def test_the_email_ai_action_counts_toward_the_reply_quota(app, endpoint, sams_m
     assert ai_action(sam, account_id, endpoint.id, "gpt-4o").status_code == 200
     limited = ai_action(sam, account_id, endpoint.id, "gpt-4o")
     assert limited.status_code == 429 and len(opened) == 1
+
+
+def test_the_email_ai_action_names_no_data_file_that_could_not_be_opened(app, endpoint, sams_mailbox, tmp_path,
+                                                                        monkeypatch):
+    sam, account_id, _ = sams_mailbox
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "notes.json").write_text("[]")
+    os.chmod(locked / "notes.json", 0)
+
+    async def answer(action, message, instruction, ctx):
+        return NoteStore(str(locked)).list()
+
+    monkeypatch.setattr(routes.builtin_tools, "email_ai_action", answer)
+    try:
+        failed = ai_action(sam, account_id, endpoint.id, "gpt-4o")
+    finally:
+        os.chmod(locked / "notes.json", 0o600)
+    assert failed.status_code == 502
+    assert str(tmp_path) not in failed.text and "notes.json" not in failed.text
+    assert failed.json()["detail"] == atomic_io.STORE_PROBLEM_FOR_USERS
 
 
 RESTRICTED_FILE_NAMES = ["qwen3-8b-abl.i1-Q4_K_M.gguf", "x-abl.Q4-K-M.gguf", "x-abl.bf16-00001-of-00003.gguf",

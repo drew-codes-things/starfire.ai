@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import asdict, dataclass
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 
 POLICY_FILE = "approval_policy.json"
 
@@ -27,15 +26,8 @@ class ApprovalPolicyStore:
         self.path = os.path.join(data_dir, POLICY_FILE)
 
     def get(self) -> ApprovalPolicy:
-        if not os.path.exists(self.path):
-            return ApprovalPolicy()
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return ApprovalPolicy()
-        if not isinstance(raw, dict):
+        raw = read_json_store(self.path, dict)
+        if raw is None:
             return ApprovalPolicy()
         return ApprovalPolicy(
             require_shell_approval=raw.get("require_shell_approval") is not False,

@@ -125,15 +125,26 @@ def test_bad_task_requests_from_the_model_change_nothing(ctx, arguments, expecte
     assert ctx.tasks.list() == []
 
 
-def test_running_a_task_now_records_the_models_answer(ctx, monkeypatch):
+def test_running_a_task_now_hands_it_to_the_scheduled_task_runner(ctx):
+    handed = []
+
+    async def run_as_scheduled(task):
+        handed.append((task.id, task.model, task.prompt))
+
+    ctx.run_task_now = run_as_scheduled
+    task_id = json.loads(call("manage_tasks", {"action": "create", "prompt": "ping", "schedule": "once"}, ctx))["id"]
+    assert call("manage_tasks", {"action": "run_now", "task_id": task_id}, ctx) == "ran"
+    assert handed == [(task_id, "qwen3:14b", "ping")]
+
+
+def test_without_the_scheduled_task_runner_a_task_is_never_run_from_a_chat(ctx, monkeypatch):
     async def collected(base_url, api_key, model, messages, **kwargs):
-        return f"{model} says: {messages[0]['content']}"
+        raise AssertionError("no model should be asked")
 
     monkeypatch.setattr(agent_loop, "run_chat_collected", collected)
     task_id = json.loads(call("manage_tasks", {"action": "create", "prompt": "ping", "schedule": "once"}, ctx))["id"]
-    assert call("manage_tasks", {"action": "run_now", "task_id": task_id}, ctx) == "ran"
-    assert [(r.status, r.output) for r in ctx.task_runs.for_task(task_id)] == [("ok", "qwen3:14b says: ping")]
-    assert ctx.tasks.get(task_id).status == "paused"
+    assert call("manage_tasks", {"action": "run_now", "task_id": task_id}, ctx).startswith("error: tasks cannot be run")
+    assert ctx.task_runs.for_task(task_id) == []
 
 
 def test_the_model_keeps_notes_and_checklists(ctx):

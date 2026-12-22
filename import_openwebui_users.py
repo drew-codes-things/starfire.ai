@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from account_creation import import_account
-from auth import ROLES, UserStore
+from auth import ROLES, UserStore, normalise_email
 from config import config
 
 ACCOUNTS_QUERY = """
@@ -37,18 +37,24 @@ def main() -> int:
     args = parser.parse_args()
 
     users = UserStore(config.data_dir)
-    imported, skipped = [], []
+    imported, kept, skipped = [], [], []
     for email, name, role, password_hash in read_openwebui_accounts(args.database):
         if role not in ROLES:
             skipped.append(f"{name or email} (role {role})")
             continue
         user = import_account(users, config.data_dir, email, name or "", role, password_hash)
+        if user is None:
+            kept.append(normalise_email(email))
+            continue
         imported.append(f"{user.name} ({user.role})")
 
     print(f"imported {len(imported)} account(s): {', '.join(imported) or 'none'}")
+    if kept:
+        print(f"kept {len(kept)} account(s) that already exist here unchanged: {', '.join(kept)} "
+              "(their role, password and disabled setting stay as they are on this server)")
     if skipped:
         print(f"skipped {len(skipped)} account(s) that aren't approved users: {', '.join(skipped)}")
-    return 0 if imported else 1
+    return 0 if imported or kept else 1
 
 
 if __name__ == "__main__":

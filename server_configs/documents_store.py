@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 
 import embeddings as embeddings_module
 import lexical_search
-from atomic_io import atomic_write_json, holds_file_lock, set_aside_unreadable
+from atomic_io import atomic_write_json, holds_file_lock, json_from_store, set_aside_unreadable
 from model_endpoints import local_backend_url
 
 CHUNK_SIZE = 1000
@@ -83,9 +83,8 @@ class DocumentStore:
         if not os.path.exists(self.path):
             return {"documents": [], "chunks": []}
         try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except json.JSONDecodeError as e:
+            raw = json_from_store(self.path)
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
             return self._start_again_without(f"it is not valid JSON ({e})")
         if not isinstance(raw, dict):
             return self._start_again_without(f"it holds a {type(raw).__name__}, not an object")

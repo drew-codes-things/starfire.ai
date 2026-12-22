@@ -13,6 +13,47 @@
 - A thumb on an Arty reply (admin, saved chat) is also sent to Arty and removed when taken back; temporary and side
   chats and other accounts' thumbs never are.
 
+### Fixed
+- **Email**: folder names and search text are sent to the mail server quoted, and a folder, search, username or
+  password with a line break or control character is refused (400) before the server is contacted; a message uid
+  must be one number. A crafted folder could otherwise add IMAP commands, such as deleting every message.
+  Folder names without quotes after the delimiter (`(\HasNoChildren) "/" INBOX`) are read whole, not as `/`.
+  The username is quoted at login, folder names outside ASCII use modified UTF-7 both ways, search text outside
+  ASCII is sent with `CHARSET UTF-8` (it used to fail with 502), and folder names and search text over 1000
+  characters answer 400.
+- **Email rules**: a rule made on the page applies to all matching mail in its folder, found by a server search
+  and worked through 50 messages a check; a rule made any other way only acts on mail that arrives after its first
+  check, is marked "new mail only" on the page and can be switched to all mail there. A folder whose UIDVALIDITY
+  changes counts as a new folder, and a rule with a bad folder name answers 400.
+  A page rule that deletes or archives asks first, since it acts on mail already in the folder; Apply to all
+  mail pressed during a check is kept.
+- **Model access**: if `model_access.json` cannot be read, accounts other than admins may use no model until it is
+  fixed (it used to mean no limits), and changes to it answer 503. An account entry that is not a list gives that
+  account no model. Helper jobs only run on the main model for accounts that may use it, otherwise on the model
+  the page chose.
+- **Data problems**: admins see a banner naming each data file starfire could not read (moved aside, cannot be
+  opened, or an unreadable `model_access.json`) and what happened, until it is fixed; other accounts never see it.
+- **Stores**: a data file that is not JSON, not UTF-8 or the wrong shape is moved aside as
+  `<name>.unreadable-<date>-<time>` instead of being read as empty and replaced on the next save. A file that
+  cannot be opened (permissions, too many open files, disk errors) fails the request and stays where it is, and
+  what the account, the model and task runs see is "a data file could not be opened; an admin has been told"
+  with no path; the keys, documents and login files are reported on the admin banner too.
+- **Accounts**: deleting an account also removes its mail passwords (even with a damaged mail account list), model
+  list and remembered sign-in addresses, and removes the login last so a failure part way answers 503 and can be
+  retried. Importing logins again only adds
+  accounts that don't exist yet; existing ones keep their role, password and disabled setting.
+- **MCP**: a tool result the server marks as an error reaches the model and the page as an error, and stdio MCP
+  servers close without the "cancel scope" error at shutdown.
+- **Logs**: model, embedding, image, Arty and MCP server addresses are logged as `scheme://host:port/path`,
+  without a `user:password@` part or query keys, including addresses inside logged errors and tracebacks and
+  passwords that hold quotes or spaces, from every logger on the server (uvicorn, asyncio and library loggers
+  included) except uvicorn's access lines.
+- **Tasks**: a task the model runs now from a chat goes through the same checks as a scheduled run (model access,
+  quota, remote rules, no desktop tools); it used to run the task's model straight on the chat's connection.
+- **Notes**: an impossible due date ("tomorrow at 25") answers 400 with the reason, not 500.
+- **Memory**: an edited memory is searched by its new meaning.
+- The warning for a model list that cannot be read names the connection's host and port as well as its label.
+
 ## 1.3.0 - 2026-11-27
 
 ### Fixed

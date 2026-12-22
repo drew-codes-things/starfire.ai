@@ -245,3 +245,42 @@ def test_memory_text_reaches_an_endpoint_stored_with_an_api_path(tmp_path, this_
     asyncio.run(memories(tmp_path).relevant("which animal lives with us"))
     asked = this_machine["asked"]
     assert asked and set(asked) == {"127.0.0.1:11434/api/embeddings"}
+
+
+def test_editing_a_memory_is_searched_by_its_new_meaning(tmp_path, ollama):
+    store = memories(tmp_path)
+    asyncio.run(store.relevant("employer"))
+    rex = next(entry for entry in store.list() if entry.text.startswith("Rex"))
+    assert store.update(rex.id, text="Keeps a small sail boat at the harbour")
+    edited = store.get(rex.id)
+    assert edited.embedding == []
+    found = asyncio.run(store.relevant("a day out on the water by the sea", max_items=1))
+    assert texts(found) == ["Keeps a small sail boat at the harbour"]
+    assert MemoryStore(str(tmp_path)).get(rex.id).embedding == TOPIC_VECTORS["sea"]
+
+
+def test_changing_only_the_category_keeps_the_stored_vector(tmp_path, ollama):
+    store = memories(tmp_path)
+    asyncio.run(store.relevant("employer"))
+    rex = next(entry for entry in store.list() if entry.text.startswith("Rex"))
+    asked = ollama["asked"]
+    assert store.update(rex.id, text=rex.text, category="identity")
+    assert store.get(rex.id).embedding == TOPIC_VECTORS["pet"]
+    asyncio.run(store.relevant("my pet"))
+    assert ollama["asked"] == asked + 1
+
+
+def test_a_vector_worked_out_for_old_text_is_not_saved_over_an_edit(tmp_path, ollama, monkeypatch):
+    store = memories(tmp_path)
+    rex = next(entry for entry in store.list() if entry.text.startswith("Rex"))
+    real_embed = embeddings.embed
+
+    async def embed_then_edit(text, url):
+        vector = await real_embed(text, url)
+        if text == "Rex is a golden retriever":
+            store.update(rex.id, text="Keeps a small sail boat at the harbour")
+        return vector
+
+    monkeypatch.setattr(memory_store.embeddings_module, "embed", embed_then_edit)
+    asyncio.run(store.relevant("employer"))
+    assert MemoryStore(str(tmp_path)).get(rex.id).embedding == []

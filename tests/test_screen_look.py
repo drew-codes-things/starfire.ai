@@ -27,6 +27,7 @@ from api_key_manager import APIKeyManager
 from auth import SessionStore, UserStore
 from config import config
 from model_endpoints import ModelEndpointStore
+from task_scheduler import TaskScheduler
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 
@@ -610,9 +611,17 @@ def test_a_task_run_now_from_a_desktop_chat_is_never_offered_the_tool(monkeypatc
             setattr(runs[run_id], key, value)
 
     ctx = looking()
+    tasks = SimpleNamespace(get=lambda task_id: task, update=lambda task_id, **fields: None)
+    task_runs = SimpleNamespace(add=add_run, update=update_run)
+
+    async def collected_task_chat(endpoint_id, model, prompt, enabled_mcp_servers, enabled_builtin_tools):
+        return await agent_loop.run_chat_collected(ctx.base_url, None, model, [{"role": "user", "content": prompt}],
+                                                   enabled_server_ids=set(enabled_mcp_servers),
+                                                   enabled_builtin_tools=set(enabled_builtin_tools), ctx=ctx)
+
     vars(ctx).update(base_url="https://models.example.com/v1", api_key=None, model="m", endpoint_id="e",
-                     tasks=SimpleNamespace(get=lambda task_id: task, update=lambda task_id, **fields: None),
-                     task_runs=SimpleNamespace(add=add_run, update=update_run))
+                     tasks=tasks, task_runs=task_runs,
+                     run_task_now=TaskScheduler(tasks, task_runs, collected_task_chat).run_now)
     result = asyncio.run(builtin_tools.call_builtin_tool("manage_tasks", {"action": "run_now", "task_id": "t1"}, ctx))
     assert result == "ran"
     assert offered_runs and all(TOOL not in offered for offered in offered_runs)

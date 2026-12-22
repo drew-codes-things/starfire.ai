@@ -82,6 +82,24 @@ async function confirmRemove(what, ask = showDialog) {
   return !!(await ask(removalQuestion(what)));
 }
 
+const RULE_ACTIONS_THAT_MOVE_MAIL = { delete: 'delete', archive: 'archive' };
+
+function existingMailRuleQuestion(action, folder) {
+  const verb = RULE_ACTIONS_THAT_MOVE_MAIL[action];
+  if (!verb) return null;
+  return {
+    title: `Add a rule that will ${verb} mail already in ${folder}?`,
+    text: `This rule acts on all matching mail in ${folder}, including the mail already there, not only new mail.`,
+    okLabel: `Add and ${verb}`,
+    danger: true,
+  };
+}
+
+async function confirmRuleForExistingMail(action, folder, ask = showDialog) {
+  const question = existingMailRuleQuestion(action, folder);
+  return !question || !!(await ask(question));
+}
+
 const SHELL_TOOL = 'run_shell';
 const UNTRUSTED_APPROVAL_NOTE = 'Untrusted content (a web page, search result, email, document or tool result) ' +
   'was read in this turn and may be trying to steer the model. Check this carefully before you approve it.';
@@ -936,9 +954,16 @@ function attachedFileBlock(name, text) {
   return `<file name="${shownName}">\n${shownText}\n</file>`;
 }
 
+function dataProblemsText(problems) {
+  if (!Array.isArray(problems) || !problems.length) return '';
+  const files = problems.map(found => `${found.file}: ${found.problem}`);
+  const count = problems.length === 1 ? 'a data file' : `${problems.length} data files`;
+  return `Admin: starfire could not read ${count}. ${files.join(' · ')}`;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    attachedFileBlock,
+    attachedFileBlock, dataProblemsText, existingMailRuleQuestion, confirmRuleForExistingMail,
     persistedChoice,
     isLocalMediaUrl, isCodeLanguageClass, toolOutcome, toolOutcomeLine, CUT_OFF_NOTE, THINKING_ONLY_NOTE, withoutCutOffNote, isCutOffNote, sentSeconds,
     modelAccessSummary, OFFLINE_WORD, isOfflineModel, withoutOffline, offlineTooltip, offlineNotice, sameModelSet,

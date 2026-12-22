@@ -1597,6 +1597,21 @@ def test_an_unreadable_list_is_logged_as_unreadable_without_its_address(app, adm
     assert "hunter2" not in logged and "not a JSON object" not in logged
 
 
+def test_an_unreadable_list_names_which_of_two_like_named_connections_failed(app, admin, remote_a, servers, caplog):
+    second_key = "second-endpoint-key-for-tests"
+    added = admin.post("/api/model-endpoints", json={"base_url": "https://someone:hunter2@second.example:8443/v1",
+                                                     "api_key": second_key, "kind": "api-key",
+                                                     "label": "Other (OpenAI-compatible)"})
+    assert added.status_code == 200, added.text
+    usual_list = servers.model_list
+    servers.model_list = lambda host: httpx.Response(500) if host == "second.example" else usual_list(host)
+    picker(admin)
+    logged = "\n".join(record.getMessage() for record in caplog.records if "could not be read" in record.getMessage())
+    assert "the model list of Other (OpenAI-compatible) at second.example:8443 could not be read" in logged
+    assert "remote-a.example" not in logged
+    assert second_key not in logged and "hunter2" not in logged and REMOTE_A_KEY not in logged
+
+
 def test_the_picker_list_has_the_same_size_cap_as_the_health_check(app, admin, remote_a, other, servers):
     padding = "x" * (connection_health.MAX_LIST_BYTES + 1)
     servers.remote_list = lambda: httpx.Response(200, json={"data": [{"id": "remote-model-a"}], "padding": padding})

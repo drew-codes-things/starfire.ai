@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 
 logger = logging.getLogger(__name__)
 
@@ -25,15 +24,8 @@ class ComfyUIConfigStore:
         self.path = os.path.join(data_dir, "comfyui_config.json")
 
     def get(self) -> ComfyUIConfig:
-        if not os.path.exists(self.path):
-            return ComfyUIConfig()
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return ComfyUIConfig()
-        if not isinstance(raw, dict):
+        raw = read_json_store(self.path, dict)
+        if raw is None:
             return ComfyUIConfig()
         return ComfyUIConfig(
             base_url=raw.get("base_url", DEFAULT_COMFYUI_BASE_URL),
@@ -61,15 +53,8 @@ class PiperConfigStore:
         self.path = os.path.join(data_dir, "piper_config.json")
 
     def get(self) -> PiperConfig:
-        if not os.path.exists(self.path):
-            return PiperConfig()
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return PiperConfig()
-        if not isinstance(raw, dict):
+        raw = read_json_store(self.path, dict)
+        if raw is None:
             return PiperConfig()
         return PiperConfig(voice_model_path=raw.get("voice_model_path", ""), voices_dir=raw.get("voices_dir", ""))
 
@@ -95,15 +80,8 @@ class CustomWorkflowStore:
         self.path = os.path.join(data_dir, "custom_workflows.json")
 
     def _load(self) -> list[CustomWorkflow]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         workflows = []
         for item in raw:
@@ -162,15 +140,8 @@ class GeneratedFileStore:
         os.makedirs(self.files_dir, exist_ok=True)
 
     def _load(self) -> list[GeneratedFile]:
-        if not os.path.exists(self.index_path):
-            return []
-        try:
-            with open(self.index_path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.index_path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.index_path, list)
+        if raw is None:
             return []
         entries = []
         for item in raw:

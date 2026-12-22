@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import uuid
@@ -8,8 +7,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 from config import config
+from logging_setup import logged_address, with_logged_addresses
 from providers import THIS_MACHINE_HOSTS, _detect_provider, _host_match, _ollama_api_root
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ async def _greets_as_arty_engine(client: httpx.AsyncClient, server_root: str) ->
     try:
         r = await client.get(f"{server_root}/")
     except httpx.HTTPError as error:
-        logger.debug("no greeting from %s: %r", server_root, error)
+        logger.debug("no greeting from %s: %s", logged_address(server_root), with_logged_addresses(repr(error)))
         return False
     return r.status_code == 200 and r.text.startswith(ARTY_ENGINE_GREETING)
 
@@ -79,7 +79,7 @@ async def _ollama_api_backend(client: httpx.AsyncClient, base_url: str) -> str |
     try:
         r = await client.get(f"{api_root}/tags")
     except httpx.HTTPError as error:
-        logger.debug("no Ollama API at %s: %r", base_url, error)
+        logger.debug("no Ollama API at %s: %s", logged_address(base_url), with_logged_addresses(repr(error)))
         return None
     if not lists_ollama_models(r):
         return None
@@ -118,7 +118,8 @@ async def discover_servers() -> list[dict]:
                         found.append({"base_url": f"{base}{OPENAI_PATH_SUFFIX}", "kind": OPENAI_COMPATIBLE_KIND,
                                       "label": f"Local server ({host}:{port})"})
                 except httpx.HTTPError as error:
-                    logger.debug("no OpenAI-compatible API at %s: %r", base, error)
+                    logger.debug("no OpenAI-compatible API at %s: %s", logged_address(base),
+                                 with_logged_addresses(repr(error)))
                     continue
     seen = set()
     deduped = []
@@ -148,15 +149,8 @@ class ModelEndpointStore:
         self.path = os.path.join(data_dir, "endpoints.json")
 
     def _load(self) -> list[ModelEndpoint]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         endpoints = []
         for item in raw:
@@ -295,7 +289,7 @@ def _relabel_if_auto_detected(store: ModelEndpointStore, endpoint: ModelEndpoint
         return
     label = _auto_detected_label(backend)
     if label != endpoint.label and store.relabel(endpoint.id, label):
-        logger.info("renamed the endpoint at %s to %s", endpoint.base_url, label)
+        logger.info("renamed the endpoint at %s to %s", logged_address(endpoint.base_url), label)
 
 
 def _same_server_on_this_machine(first: str, second: str) -> bool:
@@ -338,7 +332,8 @@ def _may_be_filed_as(endpoint: ModelEndpoint, kind: str | None) -> bool:
 
 def _file_back_as_ollama_if_it_answers(store: ModelEndpointStore, endpoint: ModelEndpoint, backend: str | None) -> None:
     if backend is not None and _may_be_filed_as(endpoint, OLLAMA_KIND) and store.change_kind(endpoint.id, OLLAMA_KIND):
-        logger.info("the endpoint at %s speaks the Ollama API; it is filed as %s again", endpoint.base_url, OLLAMA_KIND)
+        logger.info("the endpoint at %s speaks the Ollama API; it is filed as %s again",
+                    logged_address(endpoint.base_url), OLLAMA_KIND)
 
 
 async def _confirm_stored_backend(store: ModelEndpointStore, stored: ModelEndpoint,
@@ -385,7 +380,8 @@ async def _api_spoken_by(client: httpx.AsyncClient, base_url: str) -> str | None
             return None
         models = await client.get(f"{root}{OPENAI_PATH_SUFFIX}/models")
     except httpx.HTTPError as error:
-        logger.debug("could not tell which API %s speaks: %r", base_url, error)
+        logger.debug("could not tell which API %s speaks: %s", logged_address(base_url),
+                     with_logged_addresses(repr(error)))
         return None
     return OPENAI_COMPATIBLE_KIND if _lists_openai_models(models) else None
 
@@ -398,7 +394,8 @@ async def _file_local_servers_by_the_api_they_speak(store: ModelEndpointStore) -
         for endpoint in local:
             kind = await _api_spoken_by(client, endpoint.base_url)
             if _may_be_filed_by_the_api_it_speaks(store, endpoint, kind) and store.change_kind(endpoint.id, kind):
-                logger.info("the endpoint at %s is now filed as %s, the API it speaks", endpoint.base_url, kind)
+                logger.info("the endpoint at %s is now filed as %s, the API it speaks",
+                            logged_address(endpoint.base_url), kind)
 
 
 def _may_be_filed_by_the_api_it_speaks(store: ModelEndpointStore, endpoint: ModelEndpoint, kind: str | None) -> bool:
@@ -427,7 +424,7 @@ async def _file_key_added_ollama_on_this_machine_that_answers(store: ModelEndpoi
             answers = await _ollama_api_backend(client, _server_root(endpoint.base_url)) is not None
             if answers and store.change_kind(endpoint.id, OLLAMA_KIND):
                 logger.info("the endpoint at %s was added with a key and speaks the Ollama API on this machine; "
-                            "it is filed as %s", endpoint.base_url, OLLAMA_KIND)
+                            "it is filed as %s", logged_address(endpoint.base_url), OLLAMA_KIND)
 
 
 async def filing_for_local_server(base_url: str) -> tuple[str, str] | None:
@@ -466,7 +463,7 @@ async def settle_local_backend(store: ModelEndpointStore, env_override: str | No
     set_up = _set_up_ollama_api_servers(store)
     if set_up:
         logger.info("not looking for a model server on this machine: the Ollama-API server at %s is set up",
-                    set_up[0].base_url)
+                    logged_address(set_up[0].base_url))
         return None
     return await _adopt_first_local_backend(store, start_ollama)
 

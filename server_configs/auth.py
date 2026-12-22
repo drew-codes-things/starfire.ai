@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
-import json
 import logging
 import os
 import secrets
@@ -19,7 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 import user_data
-from atomic_io import atomic_write_json
+from atomic_io import atomic_write_json, json_kept_in_place
 from config import config
 
 logger = logging.getLogger(__name__)
@@ -142,11 +141,14 @@ class User:
 def _read_json(path: str, expected_type: type):
     if not os.path.exists(path):
         return expected_type()
-    with open(path, "r", encoding="utf-8") as f:
-        raw = json.load(f)
-    if not isinstance(raw, expected_type):
-        raise ValueError(f"{path} is not a JSON {expected_type.__name__}")
-    return raw
+    return json_kept_in_place(path, expected_type)
+
+
+def _deletable_among(users: list[User], user_id: str) -> User | None:
+    target = next((u for u in users if u.id == user_id), None)
+    if target and not any(u.role == "admin" and not u.disabled for u in users if u.id != user_id):
+        raise AccountError("there must always be at least one active admin")
+    return target
 
 
 def normalise_email(email: str) -> str:
@@ -241,16 +243,16 @@ class UserStore:
             self._write(users)
         return target
 
+    def deletable(self, user_id: str) -> User | None:
+        with self._lock:
+            return _deletable_among(self.list(), user_id)
+
     def delete(self, user_id: str) -> bool:
         with self._lock:
             users = self.list()
-            target = next((u for u in users if u.id == user_id), None)
-            if not target:
+            if _deletable_among(users, user_id) is None:
                 return False
-            remaining = [u for u in users if u.id != user_id]
-            if not any(u.role == "admin" and not u.disabled for u in remaining):
-                raise AccountError("there must always be at least one active admin")
-            self._write(remaining)
+            self._write([u for u in users if u.id != user_id])
         return True
 
     def discard(self, user_id: str) -> None:
@@ -312,7 +314,8 @@ class UserStore:
             users = self.list()
             existing = next((u for u in users if u.email == email), None)
             user = User(id=existing.id if existing else uuid.uuid4().hex, email=email,
-                        name=name.strip() or email, role=role, password_hash=password_hash)
+                        name=name.strip() or email, role=role, password_hash=password_hash,
+                        disabled=bool(existing and existing.disabled))
             users = [u for u in users if u.email != email] + [user]
             atomic_write_json(self.path, [asdict(u) for u in users])
             os.chmod(self.path, 0o600)
@@ -461,6 +464,14 @@ class KnownAddresses:
             recent[address] = now
             newest_first = sorted(recent.items(), key=lambda item: item[1], reverse=True)
             known[email] = dict(newest_first[:MAX_KNOWN_ADDRESSES])
+            atomic_write_json(self.path, known)
+            os.chmod(self.path, 0o600)
+
+    def forget(self, email: str) -> None:
+        with self._lock:
+            known = _read_json(self.path, dict)
+            if known.pop(email, None) is None:
+                return
             atomic_write_json(self.path, known)
             os.chmod(self.path, 0o600)
 

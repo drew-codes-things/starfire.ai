@@ -17,6 +17,31 @@
   image/audio/video generation config (see [local generation](media-generation.md)); non-secret, no API keys
   involved.
 
+A store file starfire can open but cannot parse (not JSON, not UTF-8, or the wrong shape) is never read
+as empty and overwritten: it is renamed to `<name>.unreadable-<date>-<time>` next to the original, a new
+empty file is started, and the server log says where the old one went. If it cannot even be renamed, the
+request fails and the file is left alone. A file that cannot be opened at all (no permission, too many
+open files, a disk error) is never moved: the request fails, the log says why, and the file is read again
+on the next request. `data/model_access.json` is the exception: while it cannot be read it stays where it
+is, accounts other than admins may use no model, and changes to it are refused until it is fixed. An
+account whose entry in it is not a list may use no model until an admin saves its list again. The login
+files (`users.json`, `sessions.json`, `login_addresses.json`) are never moved either: if one cannot be read,
+requests that need it fail until it is fixed. The answer, a task run's output, a tool's error to the model
+and the email AI action all say only "a data file could not be opened; an admin has been told", with no
+file name or path.
+
+While any of this is the case (a moved-aside copy is still next to a store, a store or login file cannot be opened or read, or
+`model_access.json` cannot be read), admins see a warning banner at the top of the chat page naming each
+file under `data/` and what happened, checked when the page loads and every five minutes; the server log
+has a WARNING or ERROR line for each. The banner comes from `GET /api/admin/data-problems`, which answers
+403 to other accounts, and their own error answers never name a file or path.
+
+When the server log or start-up output names a model, embedding, image, Arty or MCP server address, it shows
+only `scheme://host:port/path`: a `user:password@` part and the query (where `?api_key=` style keys go) are left
+out, even when the password holds quotes or spaces. Every log line on the server goes through the same
+redaction, tracebacks included, whichever library writes it (uvicorn, asyncio, the HTTP and MCP clients);
+only uvicorn's access lines are left as they are.
+
 Back up or delete the whole `data/` directory to reset the app (or use Settings → Data's
 one-click backup/restore, which leaves keys and passwords out); deleting `data/.key` makes any
 stored keys unrecoverable.

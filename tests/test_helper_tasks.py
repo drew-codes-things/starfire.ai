@@ -9,7 +9,7 @@ import helper_tasks
 
 
 def endpoint(provider: str, endpoint_id: str):
-    return SimpleNamespace(id=endpoint_id, provider=provider)
+    return SimpleNamespace(id=endpoint_id, provider=provider, base_url="http://127.0.0.1:11434")
 
 
 def test_ollama_endpoint_is_found():

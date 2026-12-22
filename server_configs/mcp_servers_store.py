@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import json
 import logging
 import os
 import re
@@ -13,7 +12,7 @@ from urllib.parse import unquote_plus, urlsplit, urlunsplit
 from cryptography.fernet import InvalidToken
 
 from api_key_manager import APIKeyManager
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 
 logger = logging.getLogger(__name__)
 
@@ -145,15 +144,8 @@ class McpServerStore:
 
     @holds_file_lock()
     def _read_items(self) -> list:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         if any(_holds_plain_secrets(item) for item in raw):
             raw = self._encrypt_plain_secrets(raw)

@@ -9,13 +9,14 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from logging_setup import logged_address, with_logged_addresses
 from mcp_servers_store import with_url_credentials_hidden, without_url_credentials
 
 logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_S = 45
 TOOL_CALL_TIMEOUT_S = 60
-REMOTE_CLOSE_TIMEOUT_S = 10
+CLOSE_TIMEOUT_S = 10
 REMOTE_TRANSPORTS = ("http", "sse")
 SIGNED_IN_TRANSPORT = "http"
 JSONRPC_CONNECTION_CLOSED = -32000
@@ -27,11 +28,20 @@ class McpConnectionError(Exception):
     pass
 
 
-def _root_cause(error: BaseException) -> str:
+def _first_cause(error: BaseException) -> BaseException:
     seen = error
     while isinstance(seen, BaseExceptionGroup) and seen.exceptions:
         seen = seen.exceptions[0]
+    return seen
+
+
+def _root_cause(error: BaseException) -> str:
+    seen = _first_cause(error)
     return str(seen) or type(seen).__name__
+
+
+def _failure_reason(error: BaseException) -> str:
+    return "timed out" if isinstance(_first_cause(error), TimeoutError) else _root_cause(error)
 
 
 def _error_code(error: BaseException):
@@ -46,6 +56,10 @@ def _is_closed_connection(error: BaseException) -> bool:
     return _error_code(error) == JSONRPC_CONNECTION_CLOSED and message == CONNECTION_CLOSED_MESSAGE
 
 
+def _is_error_result(result) -> bool:
+    return bool(getattr(result, "is_error", False) or getattr(result, "isError", False))
+
+
 def _tool_list(result) -> list[dict]:
     return [
         {"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
@@ -56,8 +70,7 @@ def _tool_list(result) -> list[dict]:
 class McpManager:
     def __init__(self):
         self._sessions: dict[str, ClientSession] = {}
-        self._exit_stacks: dict[str, AsyncExitStack] = {}
-        self._remote_tasks: dict[str, tuple[asyncio.Task, asyncio.Event]] = {}
+        self._serving_tasks: dict[str, tuple[asyncio.Task, asyncio.Event]] = {}
         self._tools_cache: dict[str, list[dict]] = {}
         self._lock = asyncio.Lock()
 
@@ -86,53 +99,56 @@ class McpManager:
 
     async def _connect_stdio(self, server_id: str, command: str, args: list[str],
                              env: dict[str, str] | None) -> tuple[ClientSession, list[dict]]:
-        stack = AsyncExitStack()
+        params = StdioServerParameters(command=command, args=args, env=env)
+
+        async def open_streams(stack: AsyncExitStack):
+            return await stack.enter_async_context(stdio_client(params))
+
         try:
-            params = StdioServerParameters(command=command, args=args, env=env)
-            read, write = await stack.enter_async_context(stdio_client(params))
-            session = await stack.enter_async_context(ClientSession(read, write))
-            await asyncio.wait_for(session.initialize(), timeout=CONNECT_TIMEOUT_S)
-            tools = _tool_list(await asyncio.wait_for(session.list_tools(), timeout=CONNECT_TIMEOUT_S))
+            return await self._start_serving(server_id, open_streams, f"MCP server {server_id}")
         except Exception as e:
-            try:
-                await stack.aclose()
-            except Exception as close_error:
-                logger.debug("ignoring error while closing failed MCP connection: %s", close_error)
-            raise McpConnectionError(f"failed to start '{command}': {_root_cause(e)}") from e
-        self._exit_stacks[server_id] = stack
-        return session, tools
+            raise McpConnectionError(f"failed to start '{command}': {_failure_reason(e)}") from e
 
     async def _connect_remote(self, server_id: str, transport: str, url: str, headers: dict[str, str] | None,
                               auth: httpx.Auth | None) -> tuple[ClientSession, list[dict]]:
         if not url:
             raise McpConnectionError(f"an {transport.upper()} MCP server needs a URL")
+
+        async def open_streams(stack: AsyncExitStack):
+            if transport == "http":
+                client = httpx.AsyncClient(headers=headers or {}, auth=auth, follow_redirects=True,
+                                           timeout=httpx.Timeout(30.0, read=300.0))
+                await stack.enter_async_context(client)
+                return await stack.enter_async_context(streamable_http_client(url, http_client=client))
+            return await stack.enter_async_context(sse_client(url, headers=headers or None))
+
+        try:
+            return await self._start_serving(server_id, open_streams,
+                                             f"remote MCP server at {logged_address(url)}")
+        except Exception as e:
+            raise McpConnectionError(f"failed to connect to '{without_url_credentials(url)}': "
+                                     f"{with_url_credentials_hidden(_failure_reason(e))}") from e
+
+    async def _start_serving(self, server_id: str, open_streams, name: str) -> tuple[ClientSession, list[dict]]:
         ready: asyncio.Future = asyncio.get_running_loop().create_future()
         stop = asyncio.Event()
-        task = asyncio.create_task(self._serve_remote(transport, url, headers, auth, ready, stop))
+        task = asyncio.create_task(self._serve(open_streams, name, ready, stop))
         try:
             session, tools = await asyncio.wait_for(ready, timeout=CONNECT_TIMEOUT_S + 5)
-        except asyncio.TimeoutError as e:
+        except asyncio.TimeoutError:
             stop.set()
             task.cancel()
-            raise McpConnectionError(f"failed to connect to '{without_url_credentials(url)}': timed out") from e
-        except Exception as e:
+            raise
+        except Exception:
             stop.set()
-            raise McpConnectionError(f"failed to connect to '{without_url_credentials(url)}': "
-                                     f"{with_url_credentials_hidden(_root_cause(e))}") from e
-        self._remote_tasks[server_id] = (task, stop)
+            raise
+        self._serving_tasks[server_id] = (task, stop)
         return session, tools
 
-    async def _serve_remote(self, transport: str, url: str, headers: dict[str, str] | None, auth: httpx.Auth | None,
-                            ready: asyncio.Future, stop: asyncio.Event) -> None:
+    async def _serve(self, open_streams, name: str, ready: asyncio.Future, stop: asyncio.Event) -> None:
         try:
             async with AsyncExitStack() as stack:
-                if transport == "http":
-                    client = httpx.AsyncClient(headers=headers or {}, auth=auth, follow_redirects=True,
-                                               timeout=httpx.Timeout(30.0, read=300.0))
-                    await stack.enter_async_context(client)
-                    streams = await stack.enter_async_context(streamable_http_client(url, http_client=client))
-                else:
-                    streams = await stack.enter_async_context(sse_client(url, headers=headers or None))
+                streams = await open_streams(stack)
                 session = await stack.enter_async_context(ClientSession(streams[0], streams[1]))
                 await asyncio.wait_for(session.initialize(), timeout=CONNECT_TIMEOUT_S)
                 tools = _tool_list(await asyncio.wait_for(session.list_tools(), timeout=CONNECT_TIMEOUT_S))
@@ -143,49 +159,43 @@ class McpManager:
             if not ready.done():
                 ready.set_exception(e if isinstance(e, Exception) else McpConnectionError(_root_cause(e)))
             elif not isinstance(e, asyncio.CancelledError):
-                logger.warning("remote MCP server at %s closed: %s", without_url_credentials(url),
-                               with_url_credentials_hidden(_root_cause(e)))
+                logger.warning("%s closed: %s", name, with_logged_addresses(_root_cause(e)))
 
     def _pop_entries(self, server_id: str):
-        stack = self._exit_stacks.pop(server_id, None)
-        remote = self._remote_tasks.pop(server_id, None)
+        serving = self._serving_tasks.pop(server_id, None)
         self._sessions.pop(server_id, None)
         self._tools_cache.pop(server_id, None)
-        return stack, remote
+        return serving
 
     def _forget_ended_sessions(self) -> None:
-        ended = [server_id for server_id, (task, _stop) in self._remote_tasks.items() if task.done()]
+        ended = [server_id for server_id, (task, _stop) in self._serving_tasks.items() if task.done()]
         for server_id in ended:
-            logger.info("remote MCP server %s is no longer connected, it reconnects when next needed", server_id)
+            logger.info("MCP server %s is no longer connected, it reconnects when next needed", server_id)
             self._pop_entries(server_id)
 
     async def _drop_closed_session(self, server_id: str, session: ClientSession) -> None:
         async with self._lock:
             if self._sessions.get(server_id) is not session:
                 return
-            stack, remote = self._pop_entries(server_id)
+            serving = self._pop_entries(server_id)
         logger.info("MCP server %s closed its connection, it reconnects when next needed", server_id)
-        await self._close(server_id, stack, remote)
+        await self._close(server_id, serving)
 
     async def disconnect(self, server_id: str) -> None:
         async with self._lock:
-            stack, remote = self._pop_entries(server_id)
-        await self._close(server_id, stack, remote)
+            serving = self._pop_entries(server_id)
+        await self._close(server_id, serving)
 
-    async def _close(self, server_id: str, stack: AsyncExitStack | None, remote) -> None:
-        if stack:
-            try:
-                await stack.aclose()
-            except Exception as e:
-                logger.warning("error closing MCP server %s: %s", server_id, e)
-        if remote:
-            task, stop = remote
-            stop.set()
-            try:
-                await asyncio.wait_for(task, timeout=REMOTE_CLOSE_TIMEOUT_S)
-            except (asyncio.TimeoutError, Exception) as e:
-                task.cancel()
-                logger.warning("error closing remote MCP server %s: %s", server_id, _root_cause(e))
+    async def _close(self, server_id: str, serving) -> None:
+        if not serving:
+            return
+        task, stop = serving
+        stop.set()
+        try:
+            await asyncio.wait_for(task, timeout=CLOSE_TIMEOUT_S)
+        except (asyncio.TimeoutError, Exception) as e:
+            task.cancel()
+            logger.warning("error closing MCP server %s: %s", server_id, _root_cause(e))
 
     def is_connected(self, server_id: str) -> bool:
         self._forget_ended_sessions()
@@ -239,7 +249,7 @@ class McpManager:
             if text:
                 parts.append(text)
         text = "\n".join(parts) or "(tool returned no content)"
-        if getattr(result, "isError", False):
+        if _is_error_result(result):
             text = f"error: {text}"
         return text
 

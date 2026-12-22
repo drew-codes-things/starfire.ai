@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 
 VALID_REPEATS = {"none", "daily", "weekly", "monthly", "yearly"}
 VALID_NOTE_TYPES = {"note", "checklist"}
@@ -38,15 +37,8 @@ class NoteStore:
         self.path = os.path.join(data_dir, "notes.json")
 
     def _load(self) -> list[Note]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         notes = []
         for item in raw:
@@ -164,15 +156,8 @@ class NoteTemplateStore:
         self.path = os.path.join(data_dir, "note_templates.json")
 
     def _load(self) -> list[NoteTemplate]:
-        if not os.path.exists(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
-            return []
-        if not isinstance(raw, list):
+        raw = read_json_store(self.path, list)
+        if raw is None:
             return []
         templates = []
         for item in raw:

@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 import email_client
 import routes
 from api_key_manager import APIKeyManager
-from email_store import EmailAccount, EmailAccountStore
+from email_store import EmailAccount, EmailAccountStore, EmailRuleStore
 
 PASSWORD = "app-password"
 AUTH_FAILED = b"[AUTHENTICATIONFAILED] Invalid credentials (Failure)"
@@ -49,6 +49,12 @@ def html_only():
     return message.as_bytes()
 
 
+def unquoted(mailbox):
+    if not (mailbox.startswith('"') and mailbox.endswith('"')):
+        return mailbox
+    return mailbox[1:-1].replace('\\"', '"').replace('\\\\', '\\')
+
+
 class FakeMailbox:
 
     def __init__(self):
@@ -60,6 +66,8 @@ class FakeMailbox:
             },
             "Archive": {},
         }
+        self.list_lines = [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren) "/" "Sent Mail"',
+                           b"(\\HasNoChildren) NIL Archive", None]
         self.calls = []
         self.logged_out = 0
 
@@ -71,7 +79,7 @@ class FakeMailbox:
             selected = None
 
             def login(self, user, password):
-                mailbox.calls.append(("login", host, port, user))
+                mailbox.calls.append(("login", host, port, unquoted(user)))
                 if password != PASSWORD:
                     raise imaplib.IMAP4.error(AUTH_FAILED)
                 return "OK", [b"LOGIN completed"]
@@ -80,10 +88,10 @@ class FakeMailbox:
                 mailbox.logged_out += 1
 
             def list(self):
-                return "OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren) "/" "Sent Mail"',
-                              b"(\\HasNoChildren) NIL Archive", None]
+                return "OK", mailbox.list_lines
 
             def select(self, folder, readonly=False):
+                folder = unquoted(folder)
                 mailbox.calls.append(("select", folder, readonly))
                 if folder not in mailbox.folders:
                     return "NO", [b"Mailbox doesn't exist"]
@@ -105,9 +113,10 @@ class FakeMailbox:
                     part = headers if "HEADER.FIELDS" in args[1] else full
                     return "OK", [(b"%s (UID %s FLAGS (%s) BODY[] {%d}" % (uid, uid, flags, len(part)), part), b")"]
                 if command == "copy":
-                    if args[1] not in mailbox.folders:
+                    target = unquoted(args[1])
+                    if target not in mailbox.folders:
                         return "NO", [b"[TRYCREATE] no such mailbox"]
-                    mailbox.folders[args[1]][uid] = messages[uid]
+                    mailbox.folders[target][uid] = messages[uid]
                     return "OK", [b""]
                 if command == "store":
                     return "OK", [b""]
@@ -205,6 +214,26 @@ def test_a_wrong_imap_password_is_reported_with_the_servers_reason(mailbox):
 def test_folders_are_listed_whether_or_not_their_names_are_quoted(mailbox):
     assert email_client.list_folders(ACCOUNT, PASSWORD) == ["INBOX", "Sent Mail", "Archive"]
     assert mailbox.logged_out == 1
+
+
+def test_unquoted_folder_names_after_a_quoted_delimiter_are_read_whole(mailbox):
+    mailbox.list_lines = [b'(\\HasNoChildren) "/" INBOX', b'(\\HasChildren \\Noselect) "." Work.Projects',
+                          b'(\\HasNoChildren) "/" "Say \\"hi\\" \\\\ there"',
+                          (b'(\\HasNoChildren) "/" {11}', b"Hello World"), b"", None]
+    assert email_client.list_folders(ACCOUNT, PASSWORD) == ["INBOX", "Work.Projects", 'Say "hi" \\ there',
+                                                            "Hello World"]
+
+
+def test_folder_names_in_modified_utf7_are_listed_as_text(mailbox):
+    mailbox.list_lines = [b'(\\HasNoChildren) "/" "Entw&APw-rfe"', b'(\\HasNoChildren) "/" R&-D',
+                          b'(\\HasNoChildren) "/" &ZeVnLIqe-']
+    assert email_client.list_folders(ACCOUNT, PASSWORD) == ["Entw\u00fcrfe", "R&D", "\u65e5\u672c\u8a9e"]
+
+
+def test_a_list_line_that_cannot_be_read_is_left_out_and_logged(mailbox, caplog):
+    mailbox.list_lines = [b"* garbage", b'(\\HasNoChildren) "/" INBOX']
+    assert email_client.list_folders(ACCOUNT, PASSWORD) == ["INBOX"]
+    assert "could not read a folder from the mail server's list" in caplog.text
 
 
 def test_the_inbox_lists_newest_first_with_decoded_subjects_and_unread_marks(mailbox):
@@ -314,6 +343,7 @@ def test_a_reply_goes_to_the_sender_threaded_and_with_one_re(mailbox, smtp):
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "email_accounts", EmailAccountStore(str(tmp_path)))
     monkeypatch.setattr(routes, "api_keys", APIKeyManager(str(tmp_path)))
+    monkeypatch.setattr(routes, "email_rules", EmailRuleStore(str(tmp_path)))
     app = FastAPI()
     app.include_router(routes.router)
     return TestClient(app)
@@ -342,3 +372,53 @@ def test_a_send_the_server_refuses_reaches_the_page_with_its_reason(client, mail
     assert "No such user" in reply.json()["detail"]
     smtp.send_error = None
     assert client.post(f"/api/email/{account_id}/send", json={"to": "ana@example.test", "subject": "Hi", "body": "Hello"}).json() == {"ok": True}
+
+
+@pytest.mark.parametrize("path, params", [
+    ("messages", {"folder": "F" * 1001}),
+    ("search", {"query": "s" * 1001}),
+])
+def test_overlong_mail_text_is_a_bad_request(client, mailbox, path, params):
+    account_id = add_account(client, PASSWORD).json()["id"]
+    mailbox.calls.clear()
+    reply = client.get(f"/api/email/{account_id}/{path}", params=params)
+    assert reply.status_code == 400 and "1000 characters" in reply.json()["detail"]
+    assert mailbox.calls == []
+
+
+def test_a_folder_with_a_line_break_is_refused_as_a_bad_request_before_the_mail_server_is_asked(client, mailbox):
+    account_id = add_account(client, PASSWORD).json()["id"]
+    mailbox.calls.clear()
+    reply = client.get(f"/api/email/{account_id}/messages", params={"folder": "INBOX\r\nX2 EXPUNGE"})
+    assert reply.status_code == 400
+    assert "folder name" in reply.json()["detail"]
+    assert mailbox.calls == []
+
+
+@pytest.mark.parametrize("folder", ["INBOX\r\nX2 EXPUNGE", "F" * 1001])
+def test_a_rule_with_a_folder_the_mail_server_cannot_take_is_refused(client, mailbox, folder):
+    account_id = add_account(client, PASSWORD).json()["id"]
+    reply = client.post("/api/email/rules", json={"account_id": account_id, "folder": folder, "match_value": "boss"})
+    assert reply.status_code == 400 and "folder name" in reply.json()["detail"]
+    assert client.get("/api/email/rules").json()["rules"] == []
+
+
+def test_a_rule_made_on_the_page_applies_to_all_mail_and_says_so(client, mailbox):
+    account_id = add_account(client, PASSWORD).json()["id"]
+    made = client.post("/api/email/rules", json={"account_id": account_id, "match_value": "boss"}).json()
+    assert made["new_mail_only"] is False
+    stored = routes.email_rules.get(made["id"])
+    assert (stored.new_mail_only, stored.last_seen_uid) == (False, 0)
+
+
+def test_confirming_an_assistant_rule_on_the_page_makes_it_apply_to_all_mail(client, mailbox):
+    account_id = add_account(client, PASSWORD).json()["id"]
+    rule = routes.email_rules.add(account_id=account_id, match_value="boss", action="add_note")
+    routes.email_rules.update(rule.id, last_seen_uid=40, uid_validity=7)
+    [listed] = client.get("/api/email/rules").json()["rules"]
+    assert listed["new_mail_only"] is True
+    assert client.patch(f"/api/email/rules/{rule.id}", json={"new_mail_only": True}).status_code == 400
+    assert client.patch(f"/api/email/rules/{rule.id}", json={"new_mail_only": False}).json() == {"ok": True}
+    stored = routes.email_rules.get(rule.id)
+    assert (stored.new_mail_only, stored.last_seen_uid) == (False, 0)
+    assert client.get("/api/email/rules").json()["rules"][0]["new_mail_only"] is False

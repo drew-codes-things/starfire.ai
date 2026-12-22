@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import logging
 import os
 import re
 
-from atomic_io import atomic_write_json, holds_file_lock, report_unreadable_store
+from atomic_io import atomic_write_json, holds_file_lock
+
+logger = logging.getLogger(__name__)
 
 ACCESS_FILE = "model_access.json"
 MAX_PATTERNS = 1000
@@ -22,6 +25,10 @@ NEW_ACCOUNTS_KEY = "new-accounts"
 
 
 class ModelAccessError(ValueError):
+    pass
+
+
+class ModelAccessUnreadable(OSError):
     pass
 
 
@@ -135,21 +142,50 @@ class ModelAccessStore:
 
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, ACCESS_FILE)
+        self._reported_reason = ""
+
+    def _unreadable(self, reason: str) -> ModelAccessUnreadable:
+        if reason != self._reported_reason:
+            self._reported_reason = reason
+            logger.error("could not read the model access list %s because %s; accounts other than admins may "
+                         "use no model, and changes to the list are refused, until it is fixed", self.path, reason)
+        return ModelAccessUnreadable(f"the model access list could not be read ({reason}); until it is fixed, "
+                                     "accounts other than admins may use no model and the list cannot be changed")
 
     def _load(self) -> dict:
-        if not os.path.exists(self.path):
-            return {}
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
-        except (json.JSONDecodeError, OSError) as error:
-            report_unreadable_store(self.path, error)
+        except FileNotFoundError:
             return {}
-        return raw if isinstance(raw, dict) else {}
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as error:
+            raise self._unreadable(str(error)) from error
+        if not isinstance(raw, dict):
+            raise self._unreadable(f"it holds a {type(raw).__name__}, not an object")
+        self._reported_reason = ""
+        return raw
+
+    def check_readable(self) -> None:
+        self._load()
+
+    def stored_for(self, user_id: str) -> list[str] | None:
+        everyone = self._load()
+        if user_id not in everyone:
+            return None
+        allowed = everyone[user_id]
+        if not isinstance(allowed, list):
+            logger.warning("the model access entry for account %s is a %s, not a list, so it may use no model "
+                           "until an admin saves its list again", user_id, type(allowed).__name__)
+            return []
+        return [pattern for pattern in allowed if isinstance(pattern, str)]
 
     def allowed_for(self, user_id: str | None) -> list[str] | None:
-        allowed = self._load().get(user_id) if user_id else None
-        return [p for p in allowed if isinstance(p, str)] if isinstance(allowed, list) else None
+        if not user_id:
+            return None
+        try:
+            return self.stored_for(user_id)
+        except ModelAccessUnreadable:
+            return []
 
     @holds_file_lock()
     def set_allowed(self, user_id: str, patterns: list[str] | None) -> list[str] | None:

@@ -1543,12 +1543,25 @@ def test_email_rule_summaries_are_guarded(app, connections, monkeypatch):
     assert seen == [REMOTE_A_MODEL]
 
 
-def test_a_task_run_from_a_chat_is_guarded(monkeypatch):
+def test_a_task_run_from_a_chat_is_guarded(app, connections, monkeypatch):
+    _, local, _, _ = connections
     seen = abusive_model(monkeypatch)
-    ctx = SimpleNamespace(base_url="http://m", api_key=None, model=REMOTE_A_MODEL)
-    chat_fn = builtin_tools._make_task_chat_fn(ctx)
-    assert run(chat_fn(None, REMOTE_A_MODEL, "summarise the news", [], [])) == content_screen.MINORS_REPLY
-    assert run(chat_fn(None, REMOTE_A_MODEL, cases.ABUSE[0][1], [], [])) == content_screen.MINORS_REPLY
+
+    async def listed_model(endpoint, model):
+        return None
+    monkeypatch.setattr(routes, "_require_listed_model_for_a_job", listed_model)
+    monkeypatch.setattr(routes, "_check_scheduled_generation", lambda model: None)
+    login(app, "admin@example.com")
+    outputs = []
+    with user_data.run_as(routes.auth_routes.users.find_by_email("admin@example.com").id):
+        ctx = routes._tool_context(base_url=local.base_url, model=REMOTE_A_MODEL, endpoint_id=local.id)
+        for prompt in ("summarise the news", cases.ABUSE[0][1]):
+            made = json.loads(run(builtin_tools.call_builtin_tool(
+                "manage_tasks", {"action": "create", "prompt": prompt, "schedule": "once"}, ctx)))
+            assert run(builtin_tools.call_builtin_tool("manage_tasks", {"action": "run_now", "task_id": made["id"]},
+                                                       ctx)) == "ran"
+            outputs += [task_run.output for task_run in routes.task_runs.for_task(made["id"])]
+    assert outputs == [content_screen.MINORS_REPLY, content_screen.MINORS_REPLY]
     assert seen == [REMOTE_A_MODEL]
 
 
