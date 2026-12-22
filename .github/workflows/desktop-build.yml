@@ -1,0 +1,57 @@
+name: desktop build
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-latest
+            targets: --linux AppImage deb --x64
+          - name: windows-x64
+            runner: windows-latest
+            targets: --win nsis --x64
+          - name: mac-intel
+            runner: macos-15-intel
+            targets: --mac dmg zip --x64
+          - name: mac-apple
+            runner: macos-15
+            targets: --mac dmg zip --arm64
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24"
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npx electron-builder ${{ matrix.targets }} --publish never
+      - if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict release/mac*/starfire.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: starfire-desktop-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+            desktop/release/*.exe
+            desktop/release/*.dmg
+            desktop/release/*-mac.zip
