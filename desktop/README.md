@@ -2,10 +2,10 @@
 
 # starfire Desktop
 
-**starfire.ai in its own window on your Linux or Windows PC, with a tray icon, a quick-ask shortcut and desktop notifications.**
+**starfire.ai in its own window on your Linux PC, Windows PC or Mac, with a tray icon, a quick-ask shortcut and desktop notifications.**
 
 [![Electron](https://img.shields.io/badge/electron-44-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
-[![Linux](https://img.shields.io/badge/linux-.deb%20%7C%20AppImage-FCC624?style=flat-square&logo=linux&logoColor=black)](https://github.com/drew-codes-things/starfire.ai/releases/tag/desktop-v1.0.0)
+[![Linux](https://img.shields.io/badge/linux-.deb%20%7C%20AppImage-FCC624?style=flat-square&logo=linux&logoColor=black)](https://github.com/drew-codes-things/starfire.ai/releases)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](../LICENSE)
 
 </div>
@@ -32,7 +32,7 @@ contain one.
 **Debian, Ubuntu and relatives (.deb, recommended on Linux)**
 
 ```bash
-sudo apt install ./starfire_1.2.0_amd64.deb
+sudo apt install ./starfire_1.3.0_amd64.deb
 ```
 
 Run it from the folder that holds the file. This installs starfire under `/opt/starfire`, a `starfire` command, a menu
@@ -42,8 +42,8 @@ entry (Network) and the icon. Start it from the menu or with `starfire`.
 
 ```bash
 sudo apt install libfuse2t64     # only needed once, on Debian 13 and recent Ubuntu; older releases call it libfuse2
-chmod +x starfire-1.2.0-x86_64.AppImage
-./starfire-1.2.0-x86_64.AppImage
+chmod +x starfire-1.3.0-x86_64.AppImage
+./starfire-1.3.0-x86_64.AppImage
 ```
 
 To get a menu entry, copy the file to `~/Applications/starfire.AppImage` and add
@@ -52,28 +52,38 @@ To get a menu entry, copy the file to `~/Applications/starfire.AppImage` and add
 
 **Windows**
 
-Run `starfire-Setup-1.2.0.exe`. It installs for your user only (no administrator rights), lets you pick the folder and
+Run `starfire-Setup-1.3.0.exe`. It installs for your user only (no administrator rights), lets you pick the folder and
 starts starfire when it finishes. The installer is not signed, so Windows SmartScreen warns first: choose **More info**,
 then **Run anyway**.
 
 **macOS**
 
-Open `starfire-1.2.0-x64.dmg` (Intel Macs) or `starfire-1.2.0-arm64.dmg` (Apple Silicon) and drag starfire to
-Applications. A `-mac.zip` of the same app is there too. Apple Silicon is untested: the Mac build has not been run on
-either kind of Mac yet. The app is not notarised, because that needs a paid Apple developer account, so macOS blocks it
-the first time:
+Releases up to 1.2.0 have no Mac download. From 1.3.0 the Mac app is built on GitHub's Mac machines by the
+`desktop build` workflow, once for each kind of processor:
 
-1. Open Applications, right-click **starfire** and choose **Open**, then **Open** again in the dialog.
-2. If macOS 15 or later only offers **Done**, open **System Settings > Privacy & Security**, scroll to the message
-   about starfire and choose **Open Anyway**, then confirm with your password.
-3. Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/starfire.app`.
+| Your Mac | Disk image | Zip of the same app |
+|---|---|---|
+| Intel | `starfire-1.3.0-x64.dmg` | `starfire-1.3.0-x64-mac.zip` |
+| Apple processor (M1 and later) | `starfire-1.3.0-arm64.dmg` | `starfire-1.3.0-arm64-mac.zip` |
+
+Take the file from the desktop release if it is attached there, or build it yourself on a Mac (see [Build](#build)).
+The Mac builds have not been tried on a real Mac yet. The build for Apple processors has not been tried on a real one.
+
+Open the disk image and drag starfire to Applications. The app is not notarised, because that needs a paid Apple
+developer account, so macOS blocks it the first time:
+
+1. Open starfire once from Applications. When macOS refuses, close the message.
+2. On macOS 15 or later, open **System Settings > Privacy & Security**, scroll to the message about starfire and choose
+   **Open Anyway**, then confirm with your password.
+3. On macOS 14 or earlier, right-click **starfire** in Applications, choose **Open**, then **Open** again.
+4. If macOS says the app is damaged or neither way is offered, run this in Terminal and open it again:
+   `xattr -dr com.apple.quarantine /Applications/starfire.app`
 
 Never turn Gatekeeper off for this. The tray icon is in the menu bar, and clicking the Dock icon brings the window
 back. starfire asks for the microphone the first time you use the voice button in chat, and not before. The app
-carries only an ad hoc signature, so macOS may ask again after an update. The unsigned-executable-memory
-entitlement was dropped; the first Mac launch must confirm the app still runs.
+carries only an ad hoc signature, so macOS may ask again after an update.
 
-The `.deb`, the AppImage, the installer and the disk image are attached to the desktop release on the
+The `.deb`, the AppImage and the Windows installer are attached to the desktop release on the
 [starfire.ai releases page](https://github.com/drew-codes-things/starfire.ai/releases), or you can build them yourself
 (see [Build](#build)).
 
@@ -496,6 +506,10 @@ npm ci
 ./build-app.sh        # runs the tests, then builds release/starfire-<version>-x86_64.AppImage and release/starfire_<version>_amd64.deb
 ./build-app-mac.sh    # on a Mac only: runs the tests, then builds release/starfire-<version>-<arch>.dmg and -mac.zip for that Mac's processor
 ```
+
+The `desktop build` workflow (`.github/workflows/desktop-build.yml`) builds the Linux, Windows, Intel Mac and Apple
+processor Mac packages on GitHub's machines. It runs when a `desktop-v*` tag is pushed, or by hand from the **Actions**
+tab. The packages are kept as workflow artifacts; the workflow makes no release, and it uses no signing keys.
 
 `npm test` runs the unit tests (Node 20 or newer, nothing else to install). `npm start` runs the app from source.
 

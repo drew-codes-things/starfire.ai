@@ -9,7 +9,7 @@
 [![ArtyEngine](https://img.shields.io/badge/ArtyEngine-local%20models-000000?style=flat-square)](https://github.com/drew-codes-things/ArtyEngine)
 [![Electron](https://img.shields.io/badge/electron-desktop-47848F?style=flat-square&logo=electron&logoColor=white)](desktop/README.md)
 [![Server](https://img.shields.io/badge/server-1.3.0-lightgrey?style=flat-square)](CHANGELOG.md)
-[![Desktop](https://img.shields.io/badge/desktop-1.0.0-lightgrey?style=flat-square)](https://github.com/drew-codes-things/starfire.ai/releases/tag/desktop-v1.0.0)
+[![Desktop](https://img.shields.io/badge/desktop-1.2.0-lightgrey?style=flat-square)](https://github.com/drew-codes-things/starfire.ai/releases/tag/desktop-v1.2.0)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
 
 ![starfire.ai showing a chat with a highlighted code block and a table](docs/screenshot.png)
@@ -40,7 +40,7 @@ sent anywhere unless you add a hosted provider yourself. It is built on FastAPI 
 | | What it is | Get it |
 |---|---|---|
 | **Web app** | The starfire server. You run it once (on a home server, a PC or in Docker) and use it from any browser. | [Quick start](#quick-start) below, or the [install guide](docs/install.md) |
-| **Desktop app** | starfire in its own window, with a tray icon, a quick-ask shortcut (Ctrl+Shift+Space by default), notifications and the link to Arty Desktop. It connects to a starfire server you already run. | [Downloads](https://github.com/drew-codes-things/starfire.ai/releases/tag/desktop-v1.0.0) for Debian (`.deb` or AppImage) and Windows, then [Set up starfire Desktop](desktop/README.md#set-up-starfire-desktop) |
+| **Desktop app** | starfire in its own window, with a tray icon, a quick-ask shortcut (Ctrl+Shift+Space by default), notifications and the link to Arty Desktop. It connects to a starfire server you already run. | [Downloads](https://github.com/drew-codes-things/starfire.ai/releases) for Debian (`.deb` or AppImage) and Windows ([macOS](desktop/README.md#1-install) from 1.3.0), then [Set up starfire Desktop](desktop/README.md#set-up-starfire-desktop) |
 
 The desktop app does not replace the server: start with the web app, then add the desktop app on any computer that
 should have starfire in a window of its own. It can also let a chat work on a folder of that computer, through ArtyCode. With the link to Arty Desktop on, the chat can look at your screen, open
@@ -119,7 +119,7 @@ The [feature list](docs/features.md) has the rest.
 The [releases page](https://github.com/drew-codes-things/starfire.ai/releases) holds two kinds of release. Server
 releases are tagged `v1.x` (the current one is [v1.3.0](https://github.com/drew-codes-things/starfire.ai/releases/tag/v1.3.0))
 and are the starfire server. Desktop releases are tagged `desktop-v1.x` (the current one is
-[desktop-v1.0.0](https://github.com/drew-codes-things/starfire.ai/releases/tag/desktop-v1.0.0)) and carry the
+[desktop-v1.2.0](https://github.com/drew-codes-things/starfire.ai/releases/tag/desktop-v1.2.0)) and carry the
 starfire Desktop installers. They have separate version numbers.
 
 ## License
