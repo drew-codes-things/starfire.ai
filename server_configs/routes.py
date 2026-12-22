@@ -39,6 +39,7 @@ import email_client
 import file_edit_tool
 import hardware_probe
 import helper_tasks
+import image_service
 import logging_setup
 import mcp_oauth
 import model_capabilities
@@ -139,10 +140,25 @@ class LastListing:
 _last_listing = LastListing()
 reply_runs = ReplyRuns()
 
-def _current_user_is_active_admin() -> bool:
-    user_id = user_data.current_user_id.get()
+def _is_active_admin(user_id: str | None) -> bool:
     user = auth_routes.users.find_by_id(user_id) if user_id else None
     return bool(user) and user.role == "admin" and not user.disabled
+
+def _current_user_is_active_admin() -> bool:
+    return _is_active_admin(user_data.current_user_id.get())
+
+def _is_active_account(user_id: str | None) -> bool:
+    user = auth_routes.users.find_by_id(user_id) if user_id else None
+    return bool(user) and not user.disabled
+
+def _may_make_pictures(user_id: str | None) -> bool:
+    picture_model = config.picture_model()
+    if not picture_model:
+        return _is_active_admin(user_id)
+    if not _is_active_account(user_id):
+        return False
+    return model_access.may_use(picture_model, _is_active_admin(user_id), model_access_store.allowed_for(user_id),
+                                config.restricted_model_patterns())
 
 def _is_arty_for_another_account(model: str, endpoint=None) -> bool:
     return arty_account.is_refused(endpoint.base_url if endpoint is not None else "", model or "")
@@ -239,6 +255,8 @@ def _host_limits() -> HostLimits:
 
 def _tool_context(base_url: str = "", api_key: str | None = None, model: str = "", endpoint_id: str = "",
                    policy: ApprovalPolicy = ApprovalPolicy(), interactive: bool = False) -> builtin_tools.ToolContext:
+    user_id = user_data.current_user_id.get()
+    is_admin = _is_active_admin(user_id)
     return builtin_tools.ToolContext(
         memory=memory, documents=documents, tasks=tasks, task_runs=task_runs,
         email_accounts=email_accounts, api_keys=api_keys, notes=notes,
@@ -247,7 +265,9 @@ def _tool_context(base_url: str = "", api_key: str | None = None, model: str = "
         base_url=base_url, api_key=api_key, model=model, endpoint_id=endpoint_id,
         require_edit_approval=policy.require_edit_approval,
         require_shell_approval=policy.require_shell_approval,
-        may_use_host_tools=_current_user_is_active_admin(),
+        may_use_host_tools=is_admin,
+        picture_permission=functools.partial(_may_make_pictures, user_id),
+        image_service=image_service.from_settings(config.image_service_url, config.image_service_key_file),
         host_limits=_host_limits(),
         events=asyncio.Queue() if interactive else None,
         run_task_now=_run_task_as_scheduled,
@@ -2707,10 +2727,19 @@ def _without_repeats(models: list[dict]) -> list[dict]:
             distinct.append(model)
     return distinct
 
+PICTURE_MODEL_CONNECTION = "Image service"
+
+def _picture_model_entries() -> list[dict]:
+    picture_model = config.picture_model()
+    if not picture_model:
+        return []
+    return [{"id": picture_model, "endpoint_id": "", "connection": PICTURE_MODEL_CONNECTION, "offline": False,
+             "remote": False}]
+
 async def _model_access_answer(allowed: list[str] | None) -> dict:
     listed, failures = await _model_listing()
     known = listed + _models_behind_unreadable_lists(failures) + _offline_models(failures)
-    catalogue = _model_catalogue(_without_repeats(known))
+    catalogue = _model_catalogue(_without_repeats(known)) + _picture_model_entries()
     return model_access.access_view(catalogue, allowed, config.restricted_model_patterns())
 
 def _require_known_account(user_id: str) -> None:

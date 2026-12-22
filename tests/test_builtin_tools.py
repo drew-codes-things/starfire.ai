@@ -231,6 +231,8 @@ def test_an_edit_without_a_path_is_refused(ctx):
 
 
 def test_media_tools_say_what_to_set_up_when_nothing_can_make_media(ctx):
+    ctx.picture_permission = lambda: True
+    ctx.may_use_host_tools = True
     assert "no local ComfyUI" in call("generate_image", {"prompt": "a cat"}, ctx)
     assert "no local Piper voice" in call("generate_audio", {"text": "hello"}, ctx)
     assert call("generate_video", {"prompt": "a cat"}, ctx) == "error: workflow_name and prompt are required"

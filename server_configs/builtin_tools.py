@@ -19,6 +19,7 @@ import file_edit_tool
 import github_tool
 import host_sandbox
 import image_search
+import image_service
 import media_generation
 import piper_tts
 import remote_rules
@@ -192,10 +193,10 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "generate_image",
-            "description": "Generate an image from a text prompt and show it in the chat. Uses local "
-                            "ComfyUI if configured (no API key, no content restrictions beyond whatever "
-                            "checkpoint is loaded); otherwise falls back to OpenAI/DALL-E, which does "
-                            "enforce its own content policy.",
+            "description": "Generate an image from a text prompt and show it in the chat. Uses the image "
+                            "service set up for this server if there is one (it screens the prompt and checks "
+                            "the finished picture), otherwise local ComfyUI if configured, otherwise "
+                            "OpenAI/DALL-E, which enforces its own content policy.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -403,6 +404,10 @@ _TOOL_NAMES = {t["function"]["name"] for t in TOOL_SCHEMAS}
 NO_ONE_TO_ASK = ("error: this needs the user's approval, and nobody is there to ask (a scheduled task cannot "
                  "show an approval card), so it was not run")
 HOST_TOOLS = frozenset({"run_shell", "edit_file", "github_cli"})
+IMAGE_TOOL = "generate_image"
+VIDEO_TOOL = "generate_video"
+PICTURES_NOT_ALLOWED = "error: this account is not allowed to make pictures, so generate_image was not run"
+VIDEOS_ARE_FOR_ADMINS = "error: only an admin account can use generate_video, because it runs on this server's ComfyUI"
 MCP_TOOL_PREFIX = "mcp__"
 SCREEN_TOOL = "look_at_screen"
 BROWSER_TOOL = "open_in_browser"
@@ -448,6 +453,8 @@ class ToolContext:
     require_edit_approval: bool = True
     require_shell_approval: bool = True
     may_use_host_tools: bool = False
+    picture_permission: Callable[[], bool] | None = None
+    image_service: image_service.ImageService | None = None
     untrusted_read: bool = False
     desktop_screen: bool = False
     desktop_browser: bool = False
@@ -543,6 +550,21 @@ async def approve_after_untrusted_content(name: str, arguments: dict, ctx: ToolC
 def schemas_for(enabled: set[str]) -> list[dict]:
     return [t for t in TOOL_SCHEMAS if t["function"]["name"] in enabled]
 
+def may_make_pictures(ctx: ToolContext) -> bool:
+    permission = getattr(ctx, "picture_permission", None)
+    return bool(permission and permission())
+
+def may_make_videos(ctx: ToolContext) -> bool:
+    return bool(getattr(ctx, "may_use_host_tools", False))
+
+def tools_for_account(enabled: set[str], ctx: ToolContext) -> set[str]:
+    usable = set(enabled)
+    if IMAGE_TOOL in usable and not may_make_pictures(ctx):
+        usable.discard(IMAGE_TOOL)
+    if not may_make_videos(ctx):
+        usable.discard(VIDEO_TOOL)
+    return usable
+
 def is_builtin_tool(name: str) -> bool:
     return name in _TOOL_NAMES
 
@@ -559,6 +581,10 @@ async def call_builtin_tool(name: str, arguments: dict, ctx: ToolContext) -> str
         return malformed
     if name in HOST_TOOLS and not ctx.may_use_host_tools:
         return f"error: only an admin account can use {name}, because it acts directly on the server"
+    if name == IMAGE_TOOL and not may_make_pictures(ctx):
+        return PICTURES_NOT_ALLOWED
+    if name == VIDEO_TOOL and not may_make_videos(ctx):
+        return VIDEOS_ARE_FOR_ADMINS
     if name not in TOOLS_THAT_ASK_FOR_THEMSELVES:
         refusal = await approve_after_untrusted_content(name, arguments, ctx)
         if refusal:
@@ -616,6 +642,8 @@ async def _generate_image(args: dict, ctx: ToolContext) -> str:
     prompt = args.get("prompt", "")
     if not prompt:
         return "error: prompt is required"
+    if ctx.image_service:
+        return await _picture_from_the_image_service(prompt, args.get("size"), ctx)
 
     comfy_cfg = ctx.comfyui_config.get() if ctx.comfyui_config else None
     if comfy_cfg and comfy_cfg.default_checkpoint and await comfyui_client.detect(comfy_cfg.base_url):
@@ -638,6 +666,14 @@ async def _generate_image(args: dict, ctx: ToolContext) -> str:
     try:
         data = await media_generation.generate_image(prompt, base_url, api_key, args.get("size", "1024x1024"))
     except RuntimeError as e:
+        return f"error: {e}"
+    entry = ctx.generated_files.add("image", "generated.png", "image/png", data, source=prompt)
+    return json.dumps({"kind": "image", "id": entry.id, "url": f"/api/generated/{entry.id}", "prompt": prompt})
+
+async def _picture_from_the_image_service(prompt: str, size: str | None, ctx: ToolContext) -> str:
+    try:
+        data = await image_service.generate_image(ctx.image_service, prompt, size)
+    except image_service.ImageServiceError as e:
         return f"error: {e}"
     entry = ctx.generated_files.add("image", "generated.png", "image/png", data, source=prompt)
     return json.dumps({"kind": "image", "id": entry.id, "url": f"/api/generated/{entry.id}", "prompt": prompt})

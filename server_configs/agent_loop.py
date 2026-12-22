@@ -33,7 +33,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                                max_tools: int | None = None, max_rounds: int = MAX_TOOL_ROUNDS, chat_id: str = ""):
     chat_id_argument = {"chat_id": chat_id} if chat_id else {}
     usable_server_ids = frozenset(enabled_server_ids) if ctx.may_use_host_tools else frozenset()
-    tools = builtin_tools.schemas_for(enabled_builtin_tools) + mcp_manager.get_all_openai_schemas(usable_server_ids)
+    usable_builtin_tools = builtin_tools.tools_for_account(enabled_builtin_tools, ctx)
+    tools = builtin_tools.schemas_for(usable_builtin_tools) + mcp_manager.get_all_openai_schemas(usable_server_ids)
     if max_tools is not None:
         tools = tools[:max_tools]
     offered = frozenset(tool["function"]["name"] for tool in tools)

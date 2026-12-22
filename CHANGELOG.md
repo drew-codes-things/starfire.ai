@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Added
+- **Image service**: `IMAGE_SERVICE_URL` and `IMAGE_SERVICE_KEY_FILE` point `generate_image` at one image service
+  (OpenAI-style `/v1/images/generations`, PNG in `b64_json`). When set it is the only place pictures come from: no
+  ComfyUI, OpenAI or chat connection is tried, and a service that is down or refuses gives a plain error.
+  The service is a model (`IMAGE_SERVICE_MODEL`, default `image-service`) in each account's model list: admins
+  always have it, other accounts only when an admin ticks it, since it counts as a restricted model.
 - **Arty undo bar**: an admin chatting with an Arty model sees "Sending held: ... in 7 s" with an **Undo** button
   while Arty holds an email send or a delete in its 10 second window. Saved chats now send their id to the Arty
   connection (`X-Arty-Chat-Id`), so saying "undo" in the chat only stops that chat's holds.
@@ -14,6 +19,9 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **Who can make pictures**: `generate_image` is offered only to admins and accounts given the image model, and
+  `generate_video` only to admins; a call from any other account is refused on the server (chat, scheduled tasks
+  and every tool loop), checked again on every call. Before, any account could use them.
 - **Email**: folder names and search text are sent to the mail server quoted, and a folder, search, username or
   password with a line break or control character is refused (400) before the server is contacted; a message uid
   must be one number. A crafted folder could otherwise add IMAP commands, such as deleting every message.

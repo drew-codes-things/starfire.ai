@@ -9,6 +9,7 @@ from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 import named_model
+from model_access import escaped_name
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +123,9 @@ class AppConfig(BaseSettings):
     mail_requests_per_minute: int = 60
     app_key_requests_per_minute: int = 30
     desktop_update_check: bool = True
+    image_service_url: str = ""
+    image_service_key_file: str = ""
+    image_service_model: str = "image-service"
 
     def own_tools_patterns(self) -> list[str]:
         return [p.strip() for p in self.own_tools_models.split(",") if p.strip()]
@@ -136,9 +140,14 @@ class AppConfig(BaseSettings):
     def edit_roots(self) -> list[str]:
         return [os.path.abspath(root.strip()) for root in self.edit_allowed_roots.split(",") if root.strip()]
 
+    def picture_model(self) -> str:
+        return self.image_service_model.strip() if self.image_service_url.strip() else ""
+
     def restricted_model_patterns(self) -> list[str]:
         configured = [p.strip() for p in self.restricted_models.split(",") if p.strip()]
-        return configured + [model for model in self._flagged_models() if model not in configured]
+        flagged = [model for model in self._flagged_models() if model not in configured]
+        picture = [escaped_name(self.picture_model())] if self.picture_model() else []
+        return configured + flagged + picture
 
     def exact_name_word_list(self) -> tuple[str, ...]:
         return tuple(word.strip().lower() for word in self.exact_name_words.split(",") if word.strip())

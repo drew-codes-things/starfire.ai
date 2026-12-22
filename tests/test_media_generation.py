@@ -100,6 +100,7 @@ def ctx(tmp_path):
         api_keys=APIKeyManager(data_dir), notes=NoteStore(data_dir), endpoints=ModelEndpointStore(data_dir),
         generated_files=GeneratedFileStore(data_dir), comfyui_config=ComfyUIConfigStore(data_dir),
         piper_config=PiperConfigStore(data_dir), custom_workflows=CustomWorkflowStore(data_dir),
+        picture_permission=lambda: True, may_use_host_tools=True,
     )
 
 
