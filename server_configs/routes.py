@@ -3672,7 +3672,7 @@ def _chunks_then_close(handle):
 
 MCP_SERVERS_FILE = "mcp_servers.json"
 CREDENTIAL_FILE_OR_COPY = re.compile(
-    r"\.?(?:\.key|\.env|sessions\.json|api_keys\.json|app_keys\.json|mcp_servers\.json)(?:[.~_-].*)?", re.S)
+    r"\.?(?:\.key|\.env|sessions\.json|api_keys\.json|app_keys\.json|passkeys\.json|mcp_servers\.json)(?:[.~_-].*)?", re.S)
 
 DOT_SEGMENTS = frozenset({os.curdir, os.pardir})
 ARCHIVE_SEPARATORS = re.compile(r"[\\/]")

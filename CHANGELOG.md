@@ -43,6 +43,11 @@
   ordinary web requests need your permission for that preview, but a browser cannot stop it from contacting the
   internet or your home network altogether. React and diagram blocks can be edited there but not run, as starfire
   ships no library for them. Limits are listed under **Live previews** in docs/chat.md.
+- **Passkeys**: log in with a fingerprint, face, screen lock or security key. Add, rename and remove your own under
+  **Settings > Account > Passkeys** after entering your password again; the password keeps working. They work at the
+  `PUBLIC_BASE_URL` address (or `http://localhost:<PORT>`), follow the same login limits as passwords, and are left out of
+  backups. An admin can remove a person's passkeys but not add one, and a password reset removes them.
+  After changing your own password the page lists the passkeys that still log in and offers to remove them.
 - **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
   messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
   window is named separately when known), the point where

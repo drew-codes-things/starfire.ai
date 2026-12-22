@@ -8,6 +8,13 @@
   URLs and browser sign-in tokens are encrypted with the same key as `api_keys.json`.
 - `data/users.json` / `data/sessions.json` - accounts (bcrypt hashes) and login sessions.
 - `data/roles.json` - roles made under Settings → Roles (`chmod 600`); made when the first role is.
+- `data/passkeys.json` - the public half of each passkey with its owner, name, counter and dates, whether it was
+  kept through a password change, and hashes of the login sessions it started; the private half never leaves the
+  person's device. It is left out of backups, and a restore never writes it. Adding,
+  renaming, using and removing a passkey, and every refused try, is a line in the server log with the account
+  and the address it came from, never with key material.
+- `data/users.json.lock`, `data/sessions.json.lock` and `data/passkeys.json.lock` - empty files that keep
+  `reset_password.py` and a running server from writing the same file at once. Leave them there.
 - `data/users/<id>/` - one folder per account holding that person's `memory.json`,
   `documents.json`, `tasks.json` / `task_runs.json`, `email_accounts.json` / `email_rules.json`
   (host/port/username, match/action config - all non-secret; the app password itself is
@@ -30,7 +37,7 @@ open files, a disk error) is never moved: the request fails, the log says why, a
 on the next request. `data/model_access.json` is the exception: while it cannot be read it stays where it
 is, accounts other than admins may use no model, and changes to it are refused until it is fixed. An
 account whose entry in it is not a list may use no model until an admin saves its list again. The login
-files (`users.json`, `sessions.json`, `login_addresses.json`) are never moved either: if one cannot be read,
+files (`users.json`, `sessions.json`, `login_addresses.json`, `passkeys.json`) are never moved either: if one cannot be read,
 requests that need it fail until it is fixed. The answer, a task run's output, a tool's error to the model
 and the email AI action all say only "a data file could not be opened; an admin has been told", with no
 file name or path.

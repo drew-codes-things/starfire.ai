@@ -27,6 +27,7 @@ from mcp_servers_store import McpServerStore
 from memory_store import MemoryStore
 from model_endpoints import ModelEndpointStore
 from note_store import NoteStore, NoteTemplateStore
+from passkeys import PasskeyStore
 from preset_store import PresetStore
 from prompt_store import PromptStore
 import task_scheduler
@@ -215,6 +216,7 @@ KEPT_IN_PLACE = {
     "API keys": (APIKeyManager, "api_keys.json", "{}", lambda store: store.load()),
     "documents": (DocumentStore, "documents.json", "{}", lambda store: store.list()),
     "app keys": (AppKeyStore, "app_keys.json", "[]", lambda store: store.list()),
+    "passkeys": (PasskeyStore, "passkeys.json", "[]", lambda store: store.list_for("someone")),
     "accounts": (auth.UserStore, "users.json", "[]", lambda store: store.list()),
     "sessions": (auth.SessionStore, "sessions.json", "{}", lambda store: store.issued_before("token", 0)),
     "login addresses": (auth.KnownAddresses, "login_addresses.json", "{}",
@@ -245,7 +247,7 @@ def test_a_key_document_or_login_file_that_cannot_be_opened_is_reported_until_it
 
 
 @pytest.mark.parametrize("kind", ["not json", "wrong shape", "not utf-8"])
-@pytest.mark.parametrize("name", ["accounts", "sessions", "login addresses"])
+@pytest.mark.parametrize("name", ["accounts", "sessions", "login addresses", "passkeys"])
 def test_an_unreadable_login_file_is_kept_in_place_and_reported(tmp_path, name, kind):
     make, file_name, saved, read = KEPT_IN_PLACE[name]
     path = tmp_path / file_name

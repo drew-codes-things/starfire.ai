@@ -1,8 +1,11 @@
 import asyncio
+import errno
 import os
+import subprocess
 import sys
 import threading
 import time
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server_configs"))
@@ -10,6 +13,7 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 import pytest
 
 import atomic_io
+import auth
 from api_key_manager import APIKeyManager
 from chat_session_store import ChatSessionStore
 from documents_store import DocumentStore
@@ -20,6 +24,7 @@ from mcp_servers_store import McpServerStore
 from memory_store import MemoryStore
 from model_endpoints import ModelEndpointStore
 from note_store import NoteStore, NoteTemplateStore
+from passkeys import AuthenticatorData, NewCredential, PasskeyStore
 from preset_store import PresetStore
 from prompt_store import PromptStore
 from task_store import ScheduledTask, TaskRun, TaskRunStore, TaskStore
@@ -27,6 +32,12 @@ from usage_store import UsageStore
 
 WRITERS = 12
 SLOW_READ_SECONDS = 0.02
+REAL_READ_JSON = auth._read_json
+
+
+def add_passkey(store: PasskeyStore, owner: str):
+    credential = NewCredential(os.urandom(16), b"public key")
+    return store.add(owner, "phone", AuthenticatorData(b"", b"", 0, 0, credential), lambda: True)
 
 
 def raw_reads_of(store) -> str:
@@ -67,6 +78,7 @@ STORES = [
     ("mcp servers", McpServerStore, lambda s, i: s.add(name=f"server {i}", command="npx", args=[str(i)],
                                                        env={"TOKEN": f"PLACEHOLDER-{i}"}),
      lambda s: len(s.list())),
+    ("passkeys", PasskeyStore, lambda s, i: add_passkey(s, "sam"), lambda s: len(s.list_for("sam"))),
     ("api keys", APIKeyManager, lambda s, i: s.save(f"endpoint-{i}", f"PLACEHOLDER-{i}"),
      lambda s: len(s.load())),
 ]
@@ -136,6 +148,202 @@ def test_two_store_objects_for_the_same_file_share_one_lock(tmp_path):
     second = atomic_io.lock_for(str(tmp_path / "." / "notes.json"))
     assert first is second
     assert atomic_io.lock_for(str(tmp_path / "memory.json")) is not first
+
+
+OTHER_PROCESS_SECONDS = 1.5
+REMOVE_PASSKEYS_ELSEWHERE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from passkeys import PasskeyStore
+store = PasskeyStore(sys.argv[2])
+print("ready", flush=True)
+store.remove_all_for("thief")
+"""
+
+
+def let_another_process_write_after_the_read(store, monkeypatch, name: str, script: str) -> list:
+    real_read, started = getattr(store, name), []
+
+    def read_then_wait(*args):
+        result = real_read(*args)
+        if not started:
+            other = subprocess.Popen([sys.executable, "-c", script, os.path.join(ROOT, "server_configs"),
+                                      os.path.dirname(store.path)], stdout=subprocess.PIPE, text=True)
+            started.append(other)
+            assert other.stdout.readline().strip() == "ready"
+            try:
+                other.wait(OTHER_PROCESS_SECONDS)
+            except subprocess.TimeoutExpired:
+                assert other.poll() is None
+        return result
+
+    monkeypatch.setattr(store, name, read_then_wait)
+    return started
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda store, mine: add_passkey(store, "sam"), id="add"),
+    pytest.param(lambda store, mine: store.rename("sam", mine.id, "desk"), id="rename"),
+    pytest.param(lambda store, mine: store.record_use(mine.id, 1, "token"), id="use"),
+    pytest.param(lambda store, mine: store.remove("sam", mine.id), id="remove"),
+    pytest.param(lambda store, mine: store.remove_all_for("sam"), id="remove all"),
+])
+def test_passkeys_removed_by_another_process_do_not_come_back(tmp_path, monkeypatch, change):
+    store = PasskeyStore(str(tmp_path))
+    mine = add_passkey(store, "sam")
+    add_passkey(store, "thief")
+    started = let_another_process_write_after_the_read(store, monkeypatch, "_load", REMOVE_PASSKEYS_ELSEWHERE)
+    change(store, mine)
+    [other] = started
+    with other:
+        assert other.wait(60) == 0
+    assert PasskeyStore(str(tmp_path)).list_for("thief") == []
+
+
+RESET_PASSWORD_ELSEWHERE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from auth import SessionStore, UserStore
+users, sessions = UserStore(sys.argv[2]), SessionStore(sys.argv[2])
+[thief] = [user for user in users.list() if user.name == "Thief"]
+print("ready", flush=True)
+users.set_password(thief.id, "a brand new password", "a brand new password")
+sessions.revoke_all_for(thief.id)
+"""
+
+
+def slow_auth_reads(store, monkeypatch, file_name):
+    reader = types.SimpleNamespace(path=store.path, read=auth._read_json)
+    started = let_another_process_write_after_the_read(reader, monkeypatch, "read", RESET_PASSWORD_ELSEWHERE)
+    monkeypatch.setattr(auth, "_read_json", lambda path, kind: (reader.read if path.endswith(file_name)
+                                                                else REAL_READ_JSON)(path, kind))
+    return started
+
+
+@pytest.mark.parametrize("file_name", ["users.json", "sessions.json"])
+def test_a_reset_by_another_process_is_not_undone(tmp_path, monkeypatch, file_name):
+    users, sessions = auth.UserStore(str(tmp_path)), auth.SessionStore(str(tmp_path))
+    old_hash = auth.hash_password("the old password")
+    sam = users.upsert("sam@example.com", "Sam", "admin", old_hash)
+    thief = users.upsert("thief@example.com", "Thief", "user", old_hash)
+    stolen = sessions.create(thief.id)
+    started = slow_auth_reads(users if file_name == "users.json" else sessions, monkeypatch, file_name)
+    if file_name == "users.json":
+        users.update(sam.id, name="Samuel")
+    else:
+        sessions.create(sam.id)
+    [other] = started
+    with other:
+        assert other.wait(60) == 0
+    assert auth.UserStore(str(tmp_path)).find_by_id(thief.id).password_hash != old_hash
+    assert auth.SessionStore(str(tmp_path)).user_id_for(stolen) is None
+
+
+def test_a_file_another_process_keeps_locked_is_an_error_and_not_a_hang(tmp_path, monkeypatch):
+    path = str(tmp_path / "passkeys.json")
+    with atomic_io.ProcessLock(path):
+        descriptor = os.open(path + atomic_io.LOCK_FILE_SUFFIX, os.O_RDONLY)
+        try:
+            monkeypatch.setattr(atomic_io, "PROCESS_LOCK_WAIT_SECONDS", 0.05)
+            with pytest.raises(atomic_io.StoreBusy, match="passkeys.json"):
+                atomic_io.lock_between_processes(descriptor, path)
+        finally:
+            os.close(descriptor)
+    with atomic_io.ProcessLock(path):
+        assert os.path.exists(path + atomic_io.LOCK_FILE_SUFFIX)
+
+
+def always_locked_elsewhere(_descriptor):
+    raise BlockingIOError(errno.EAGAIN, "locked by another process")
+
+
+def test_a_lock_that_timed_out_lets_the_next_thread_in(tmp_path, monkeypatch):
+    path = str(tmp_path / "users.json")
+    with monkeypatch.context() as busy:
+        busy.setattr(atomic_io, "PROCESS_LOCK_WAIT_SECONDS", 0.02)
+        busy.setattr(atomic_io, "try_file_lock", always_locked_elsewhere)
+        with pytest.raises(atomic_io.StoreBusy):
+            atomic_io.ProcessLock(path).__enter__()
+    got_in = []
+
+    def next_thread():
+        thread_lock = atomic_io.lock_for(path)
+        got_in.append(thread_lock.acquire(timeout=5))
+        if got_in[0]:
+            thread_lock.release()
+
+    waiting = threading.Thread(target=next_thread)
+    waiting.start()
+    waiting.join()
+    assert got_in == [True]
+
+
+def record_lock_files(monkeypatch):
+    real_open, real_close, opened, closed = os.open, os.close, [], []
+
+    def recording_open(path, flags, mode=0o777, **more):
+        descriptor = real_open(path, flags, mode, **more)
+        if str(path).endswith(atomic_io.LOCK_FILE_SUFFIX):
+            opened.append((descriptor, mode))
+        return descriptor
+
+    def recording_close(descriptor):
+        real_close(descriptor)
+        closed.append(descriptor)
+
+    monkeypatch.setattr(atomic_io.os, "open", recording_open)
+    monkeypatch.setattr(atomic_io.os, "close", recording_close)
+    return opened, closed
+
+
+def test_a_lock_file_is_closed_after_use_and_after_a_timeout(tmp_path, monkeypatch):
+    opened, closed = record_lock_files(monkeypatch)
+    lock = atomic_io.ProcessLock(str(tmp_path / "users.json"))
+    with lock:
+        assert len(opened) == 1 and closed == []
+    assert closed == [opened[0][0]]
+    monkeypatch.setattr(atomic_io, "PROCESS_LOCK_WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(atomic_io, "try_file_lock", always_locked_elsewhere)
+    with pytest.raises(atomic_io.StoreBusy):
+        lock.__enter__()
+    assert len(opened) == 2 and closed == [descriptor for descriptor, _mode in opened]
+
+
+def test_only_the_owner_can_open_a_lock_file(tmp_path, monkeypatch):
+    opened, _closed = record_lock_files(monkeypatch)
+    path = str(tmp_path / "users.json")
+    with atomic_io.ProcessLock(path):
+        assert [mode for _descriptor, mode in opened] == [0o600]
+    if os.name == "posix":
+        assert os.stat(path + atomic_io.LOCK_FILE_SUFFIX).st_mode & 0o777 == 0o600
+
+
+def test_a_disk_that_only_locks_writable_files_works(tmp_path, monkeypatch):
+    real_lock, locked = atomic_io.try_file_lock, []
+
+    def lock_like_a_network_disk(descriptor):
+        try:
+            os.write(descriptor, b"x")
+        except OSError as error:
+            raise OSError(errno.EBADF, "an exclusive lock needs a file open for writing") from error
+        real_lock(descriptor)
+        locked.append(descriptor)
+
+    monkeypatch.setattr(atomic_io, "try_file_lock", lock_like_a_network_disk)
+    store = PasskeyStore(str(tmp_path))
+    add_passkey(store, "sam")
+    assert len(store.list_for("sam")) == 1 and len(locked) == 1
+
+
+def test_a_disk_without_file_locks_still_works_and_says_so(tmp_path, monkeypatch, caplog):
+    def unsupported(_descriptor):
+        raise OSError(errno.ENOLCK, "no locks available")
+
+    monkeypatch.setattr(atomic_io, "try_file_lock", unsupported)
+    store = PasskeyStore(str(tmp_path))
+    add_passkey(store, "sam")
+    assert len(store.list_for("sam")) == 1
+    assert "no locks available" in caplog.text
 
 
 def fake_ollama(monkeypatch, module, while_embedding):

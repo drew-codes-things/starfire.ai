@@ -22,7 +22,7 @@ from starlette.websockets import WebSocketClose
 import access
 import permissions
 import user_data
-from atomic_io import atomic_write_json, json_kept_in_place
+from atomic_io import ProcessLock, StoreBusy, atomic_write_json, json_kept_in_place
 from config import config
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,9 @@ WRONG_CURRENT_PASSWORD = "your current password is wrong"
 LOGIN_PAGE = "/login.html"
 SETUP_PAGE = "/setup.html"
 PUBLIC_PATHS = frozenset({LOGIN_PAGE, "/login.js", "/loginNext.js", "/style.css", "/vendor/fonts.css", "/api/auth/login",
-                          "/api/auth/status", "/api/health"})
+                          "/api/auth/status", "/api/health",
+                          "/passkeyLogic.js", "/passkeyLogin.js", "/api/auth/passkey-login",
+                          "/api/auth/passkey-login/options"})
 HOME_PATHS = frozenset({"/", "/index.html"})
 SETUP_PATHS = frozenset({SETUP_PAGE, "/setup.js", "/api/auth/setup"})
 MIN_PASSWORD_CHARS = 10
@@ -60,6 +62,9 @@ APP_KEY_PATHS = frozenset({"/v1/models", "/v1/chat/completions"})
 ROLES = permissions.BUILT_IN_ROLES
 SIGNS_IN_MARK = "+active"
 ROLE_REFUSAL = "your account's role does not allow that"
+RETIRED_USER_FIELD = "password_changed"
+RETIRED_SESSION_FIELD = "passkey_id"
+LOGIN_FILES_BUSY = "starfire is busy with its login files - try again in a minute"
 UNUSED_HASH = bcrypt.hashpw(b"starfire-timing-equaliser", bcrypt.gensalt()).decode()
 
 
@@ -162,6 +167,10 @@ def _account_from_file(item: dict) -> User:
     return user
 
 
+def _without_field(row: dict, field: str) -> dict:
+    return {name: value for name, value in row.items() if name != field}
+
+
 def _deletable_among(users: list[User], user_id: str) -> User | None:
     target = next((u for u in users if u.id == user_id), None)
     if target and not any(u.role == "admin" and not u.disabled for u in users if u.id != user_id):
@@ -178,7 +187,7 @@ class UserStore:
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "users.json")
         self.setup_marker = os.path.join(data_dir, ".setup-done")
-        self._lock = threading.Lock()
+        self._lock = ProcessLock(self.path)
 
     def mark_set_up(self) -> None:
         if not os.path.exists(self.setup_marker):
@@ -190,7 +199,12 @@ class UserStore:
         return os.path.exists(self.setup_marker)
 
     def list(self) -> list[User]:
-        return [_account_from_file(item) for item in _read_json(self.path, list)]
+        return [_account_from_file(_without_field(item, RETIRED_USER_FIELD)) for item in _read_json(self.path, list)]
+
+    def drop_retired_field(self) -> None:
+        if any(RETIRED_USER_FIELD in item for item in _read_json(self.path, list)):
+            with self._lock:
+                self._write(self.list())
 
     def has_users(self) -> bool:
         return bool(self.list())
@@ -207,6 +221,10 @@ class UserStore:
         stored_hash = user.password_hash if user else UNUSED_HASH
         matches = bcrypt.checkpw(bcrypt_input(password), stored_hash.encode())
         return user if user and matches and not user.disabled else None
+
+    def is_unchanged(self, user: User) -> bool:
+        stored = self.find_by_id(user.id)
+        return stored is not None and not stored.disabled and stored.password_hash == user.password_hash
 
     def first_admin(self) -> User | None:
         admins = [u for u in self.list() if u.role == "admin"]
@@ -298,17 +316,23 @@ class UserStore:
             self.mark_set_up()
         return user
 
-    def change_password(self, user_id: str, current: str, password: str, confirm: str) -> None:
+    def check_password_change(self, user_id: str, current: str, password: str, confirm: str) -> User:
         user = self.find_by_id(user_id)
-        if not user or not self.verify(user.email, current[:MAX_FIELD_CHARS]):
+        verified = self.verify(user.email, current[:MAX_FIELD_CHARS]) if user else None
+        if not verified:
             raise AccountError(WRONG_CURRENT_PASSWORD)
         check_new_password(password, confirm)
+        return verified
+
+    def replace_password(self, verified: User, password: str) -> User:
         with self._lock:
             users = self.list()
-            for stored in users:
-                if stored.id == user_id:
-                    stored.password_hash = hash_password(password)
+            stored = next((u for u in users if u.id == verified.id), None)
+            if stored is None or stored.password_hash != verified.password_hash:
+                raise AccountError(WRONG_CURRENT_PASSWORD)
+            stored.password_hash = hash_password(password)
             self._write(users)
+        return stored
 
     def set_password(self, user_id: str, password: str, confirm: str) -> None:
         check_new_password(password, confirm)
@@ -340,6 +364,10 @@ class UserStore:
         return user
 
 
+def new_session_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
 def _token_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -364,17 +392,20 @@ class SessionStore:
     def __init__(self, data_dir: str, identity_check_hosts=()):
         self.path = os.path.join(data_dir, "sessions.json")
         self.identity_check_hosts = frozenset(normalise_host(host) for host in identity_check_hosts)
-        self._lock = threading.Lock()
+        self._lock = ProcessLock(self.path)
+
+    def _stored(self) -> dict:
+        return {digest: _without_field(s, RETIRED_SESSION_FIELD) for digest, s in _read_json(self.path, dict).items()}
 
     def _live(self, sessions: dict, now: float) -> dict:
         return {digest: s for digest, s in sessions.items() if s.get("expires", 0) > now}
 
-    def create(self, user_id: str, host: str = "") -> str:
-        token = secrets.token_urlsafe(32)
+    def create(self, user_id: str, host: str = "", token: str = "") -> str:
+        token = token or new_session_token()
         now = time.time()
         hosts = [normalise_host(host)] if host.strip() else []
         with self._lock:
-            sessions = self._live(_read_json(self.path, dict), now)
+            sessions = self._live(self._stored(), now)
             sessions[_token_digest(token)] = {"user_id": user_id, "expires": now + SESSION_LIFETIME_SECONDS,
                                               "hosts": hosts, "created": now}
             atomic_write_json(self.path, sessions)
@@ -400,16 +431,25 @@ class SessionStore:
 
     def revoke(self, token: str) -> None:
         with self._lock:
-            sessions = _read_json(self.path, dict)
+            sessions = self._stored()
             if sessions.pop(_token_digest(token), None) is not None:
                 atomic_write_json(self.path, sessions)
                 os.chmod(self.path, 0o600)
 
-    def revoke_all_for(self, user_id: str) -> None:
+    def revoke_all_for(self, user_id: str, except_token: str = "") -> None:
+        kept = _token_digest(except_token)
         with self._lock:
-            sessions = _read_json(self.path, dict)
+            sessions = self._stored()
+            atomic_write_json(self.path, {d: s for d, s in sessions.items() if s.get("user_id") != user_id or d == kept})
+            os.chmod(self.path, 0o600)
+
+    def revoke_all_after(self, user_id: str, change):
+        with self._lock:
+            result = change()
+            sessions = self._stored()
             atomic_write_json(self.path, {d: s for d, s in sessions.items() if s.get("user_id") != user_id})
             os.chmod(self.path, 0o600)
+        return result
 
 
 class LoginLimiter:
@@ -674,7 +714,13 @@ def role_refusal(user: User, held: frozenset[str], method: str, path: str) -> JS
 def install(app: FastAPI, users: UserStore, sessions: SessionStore, answer_for_key=None) -> None:
     if users.has_users():
         users.mark_set_up()
+        users.drop_retired_field()
     app.add_middleware(WebSocketsRefused)
+
+    @app.exception_handler(StoreBusy)
+    async def say_login_files_are_busy(_request: Request, error: StoreBusy):
+        logger.error("a request gave up waiting for a login file: %s", error)
+        return JSONResponse({"detail": LOGIN_FILES_BUSY}, status_code=503)
 
     @app.middleware("http")
     async def require_login(request: Request, call_next):

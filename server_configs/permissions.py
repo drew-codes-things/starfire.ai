@@ -80,12 +80,15 @@ FOR_KEYS = frozenset(name for name, permission in PERMISSIONS.items() if permiss
 ROUTES_BY_NEED = {
     (ANYONE,): (
         "GET /api/health", "POST /api/auth/login", "GET /api/auth/status", "POST /api/auth/setup",
-        "POST /hooks/{user_id}/{task_id}",
+        "POST /hooks/{user_id}/{task_id}", "GET /api/auth/passkey-login", "POST /api/auth/passkey-login",
+        "POST /api/auth/passkey-login/options",
     ),
     (SIGNED_IN,): (
         "GET /api/auth/me", "POST /api/auth/password", "POST /api/auth/logout", "GET /api/config",
         "GET /api/desktop/latest", "GET /api/arty-wait", "GET /api/mcp/servers/sign-in/callback",
-        "GET /preview-frame",
+        "GET /preview-frame", "POST /api/auth/passkeys/confirm", "GET /api/auth/passkeys", "POST /api/auth/passkeys",
+        "POST /api/auth/passkeys/options", "PATCH /api/auth/passkeys/{passkey_id}", "DELETE /api/auth/passkeys",
+        "DELETE /api/auth/passkeys/{passkey_id}",
     ),
     (MODELS_API,): ("GET /v1/models", "POST /v1/chat/completions"),
     (CHAT,): (
@@ -187,6 +190,7 @@ ROUTES_BY_NEED = {
     (MANAGE_ACCOUNTS,): (
         "GET /api/auth/users", "POST /api/auth/users", "PATCH /api/auth/users/{user_id}",
         "POST /api/auth/users/{user_id}/password", "DELETE /api/auth/users/{user_id}",
+        "DELETE /api/auth/users/{user_id}/passkeys",
     ),
     (MANAGE_ROLES,): ("GET /api/roles", "POST /api/roles", "PATCH /api/roles/{role_id}", "DELETE /api/roles/{role_id}"),
     (MANAGE_ROLES, "backup.manage"): ("POST /api/roles/repair",),

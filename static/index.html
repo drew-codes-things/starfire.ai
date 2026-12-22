@@ -375,6 +375,35 @@
                 <div class="settings-row"><button class="btn send" type="submit" id="passwordSubmit">Change password</button></div>
               </form>
               <p class="settings-hint" id="passwordStatus" role="status"></p>
+              <div id="passwordPasskeys" hidden>
+                <p class="settings-hint" id="passwordPasskeysText"></p>
+                <ul class="endpoint-list" id="passwordPasskeysList"></ul>
+                <div class="settings-row">
+                  <button class="btn" type="button" id="passwordPasskeysRemove">Remove all passkeys</button>
+                  <button class="btn" type="button" id="passwordPasskeysKeep">Keep them</button>
+                </div>
+              </div>
+            </div>
+            <div class="settings-card">
+              <h3>Passkeys</h3>
+              <p class="settings-hint">Log in with your fingerprint, face, screen lock or security key. Your password keeps working.</p>
+              <p class="settings-hint" id="passkeyProblem" hidden></p>
+              <form id="passkeyConfirmForm" novalidate>
+                <div class="settings-row">
+                  <input type="password" id="passkeyPassword" placeholder="Current password" aria-label="Current password, to manage passkeys" autocomplete="current-password" />
+                  <button class="btn send" type="submit" id="passkeyConfirm">Manage passkeys</button>
+                </div>
+              </form>
+              <div id="passkeyManage" hidden>
+                <form id="passkeyAddForm" novalidate>
+                  <div class="settings-row">
+                    <input type="text" id="passkeyName" maxlength="80" placeholder="Name, such as My phone" aria-label="Name for a new passkey" autocomplete="off" />
+                    <button class="btn send" type="submit" id="passkeyAdd">Add a passkey</button>
+                  </div>
+                </form>
+                <ul class="endpoint-list" id="passkeyList"></ul>
+              </div>
+              <p class="settings-hint" id="passkeyResult" role="status"></p>
             </div>
           </div>
 
@@ -1370,6 +1399,8 @@
   <script src="chatContextLogic.js"></script>
   <script src="projectsLogic.js"></script>
   <script src="mcpSignInLogic.js"></script>
+  <script src="passkeyLogic.js"></script>
+  <script src="settingsPasskeys.js"></script>
   <script src="answerGuard.js"></script>
   <script src="desktopUpdateLogic.js"></script>
   <script src="desktopUpdate.js"></script>

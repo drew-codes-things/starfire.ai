@@ -11,6 +11,7 @@ load_dotenv()
 
 from auth import AccountError, SessionStore, UserStore
 from config import config
+from passkeys import PasskeyStore, end_every_sign_in
 
 
 def main() -> int:
@@ -40,8 +41,9 @@ def main() -> int:
         print(f"not changed: {e}", file=sys.stderr)
         return 1
 
-    SessionStore(config.data_dir).revoke_all_for(user.id)
-    print(f"password updated for {user.email}; every signed-in browser has been logged out")
+    removed = end_every_sign_in(SessionStore(config.data_dir), PasskeyStore(config.data_dir), user.id)
+    print(f"password updated for {user.email}; every signed-in browser has been logged out"
+          + (f" and {removed} passkey(s) removed" if removed else ""))
     return 0
 
 

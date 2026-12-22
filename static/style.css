@@ -1703,6 +1703,7 @@ body.login-page {
 }
 .login-submit:hover:not(:disabled) { background: var(--accent-fill-hover); }
 .login-submit:disabled { opacity: .6; cursor: default; }
+.login-passkey { width: 100%; height: var(--touch); margin-top: var(--s-3); border-radius: var(--r-pill); font-size: 1rem; }
 
 .arty-devices-card { max-width: 560px; }
 .arty-devices-card input[type="text"] { height: var(--control-h); }

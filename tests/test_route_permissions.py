@@ -48,7 +48,8 @@ OLD_REFUSED_IN_THE_HANDLER = {
 NEW_ROUTES = {"GET /api/roles", "POST /api/roles", "PATCH /api/roles/{role_id}", "DELETE /api/roles/{role_id}",
               "PATCH /api/app-keys/{key_id}", "POST /api/roles/repair"}
 OPEN_TO_ANYONE = {"GET /api/health", "GET /api/auth/status", "POST /api/auth/setup", "POST /api/auth/login",
-                  "POST /hooks/{user_id}/{task_id}"}
+                  "POST /hooks/{user_id}/{task_id}", "GET /api/auth/passkey-login", "POST /api/auth/passkey-login",
+                  "POST /api/auth/passkey-login/options"}
 OPEN_TO_KEYS = {
     "GET /v1/models", "POST /v1/chat/completions", "GET /api/chat/sessions",
     "GET /api/chat/sessions/export", "GET /api/chat/tags", "GET /api/chat/sessions/{session_id}/branches",

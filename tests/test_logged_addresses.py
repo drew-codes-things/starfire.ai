@@ -24,7 +24,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
 ADDRESS_NAME = re.compile(r"(url|root|address|host|endpoint)$", re.IGNORECASE)
 REDACTORS = {"logged_address", "with_logged_addresses", "_logged_connection_name"}
-NOT_SERVER_ADDRESSES = {"app_key_api.py": {"address"}, "auth_routes.py": {"address"}, "email_client.py": {"smtp_host"}}
+NOT_SERVER_ADDRESSES = {"app_key_api.py": {"address"}, "auth_routes.py": {"address"}, "passkey_routes.py": {"address"}, "email_client.py": {"smtp_host"}}
 REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 

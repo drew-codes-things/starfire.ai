@@ -8,6 +8,7 @@ import re
 from api_key_manager import APIKeyManager
 from auth import KnownAddresses, User, UserStore
 from model_access import ModelAccessStore, ModelAccessUnreadable
+from passkeys import PasskeyStore
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,9 @@ def remove_account_leftovers(data_dir: str, user_id: str, email: str, user_dir: 
     for account_id in _mail_account_ids(user_dir) & set(stored):
         keys.delete(account_id)
     KnownAddresses(data_dir).forget(email)
+    removed_passkeys = PasskeyStore(data_dir).remove_all_for(user_id)
+    if removed_passkeys:
+        logger.info("deleting account %s removed its %d passkey(s)", user_id, removed_passkeys)
     try:
         ModelAccessStore(data_dir).set_allowed(user_id, None)
     except ModelAccessUnreadable as error:

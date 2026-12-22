@@ -56,6 +56,7 @@ import change_hooks
 import desktop_files
 import desktop_updates
 import key_access
+import passkey_routes
 import project_routes
 import remote_rules
 import role_routes
@@ -176,6 +177,7 @@ async def health():
     return {"ok": True, "version": VERSION}
 
 app.include_router(auth_routes.router)
+app.include_router(passkey_routes.router)
 app.include_router(routes.router)
 app.include_router(thread_routes.router)
 app.include_router(change_hooks.router)

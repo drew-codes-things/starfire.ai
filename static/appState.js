@@ -110,8 +110,7 @@ function setUpPasswordChange(user) {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || `failed (${response.status})`);
       form.reset();
-      status.className = 'settings-hint ok';
-      status.textContent = 'password changed - other browsers have been logged out';
+      showPasswordChanged(result.passkeys, body.password);
       showToast('Password changed');
     } catch (error) {
       status.className = 'settings-hint error';

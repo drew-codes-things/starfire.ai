@@ -518,6 +518,7 @@ async function refreshAccounts() {
         `<select class="account-role" aria-label="${escapeHtml(`Role of ${user.email}`)}"></select>` +
         `<button class="btn ghost account-models" type="button">models</button>` +
         `<button class="btn ghost account-reset" type="button">reset password</button>` +
+        `<button class="btn ghost account-passkeys" type="button">remove passkeys</button>` +
         `<button class="btn ghost account-toggle" type="button">${user.disabled ? 'enable' : 'disable'}</button>` +
         `<button class="endpoint-remove" type="button" title="Delete this account and its data" aria-label="Delete this account and its data">×</button>`;
       const role = li.querySelector('.account-role');
@@ -535,9 +536,17 @@ async function refreshAccounts() {
       models.onclick = () => chooseAccountModels(user);
       li.querySelector('.account-reset').disabled = !user.may_change;
       li.querySelector('.account-reset').onclick = async () => {
-        const password = await showDialog({ title: `new password for ${user.email}`, text: 'At least 10 characters. Every browser signed in to this account will be logged out.', input: '', inputType: 'password', placeholder: 'new password', okLabel: 'set password' });
+        const password = await showDialog({ title: `new password for ${user.email}`, text: 'At least 10 characters. Every browser signed in to this account will be logged out and its passkeys are removed.', input: '', inputType: 'password', placeholder: 'new password', okLabel: 'set password' });
         if (!password) return;
         try { await accountRequest('POST', `/api/auth/users/${user.id}/password`, { password }); setAccountResult(`password set for ${user.email}`, 'ok'); }
+        catch (e) { setAccountResult(e.message, 'error'); }
+      };
+      const passkeys = li.querySelector('.account-passkeys');
+      passkeys.disabled = isSelf || !user.may_change;
+      passkeys.onclick = async () => {
+        const ok = await showDialog({ title: `remove every passkey of ${user.email}?`, text: 'They can still log in with their password and add new passkeys. Browsers that are already logged in stay logged in; reset the password to log them out.', okLabel: 'remove passkeys', danger: true });
+        if (!ok) return;
+        try { const { removed } = await accountRequest('DELETE', `/api/auth/users/${user.id}/passkeys`); setAccountResult(`${removed} passkey(s) of ${user.email} removed`, 'ok'); }
         catch (e) { setAccountResult(e.message, 'error'); }
       };
       const toggle = li.querySelector('.account-toggle');

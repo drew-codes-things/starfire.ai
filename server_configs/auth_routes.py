@@ -5,14 +5,17 @@ from pydantic import BaseModel
 
 from auth import (ACCOUNT_LOCKOUT_SECONDS, ACCOUNT_MAX_FAILED_LOGINS, LOGIN_ATTEMPT_WINDOW_SECONDS,
                   LOGIN_ATTEMPTS_PER_ADDRESS, MAX_FIELD_CHARS, SESSION_COOKIE, WRONG_CURRENT_PASSWORD,
-                  AccountError, KnownAddresses, LoginLimiter, SessionStore, SetupCode, User, UserStore, client_address,
+                  AccountError, KnownAddresses, LoginLimiter, SessionStore, SetupCode, User, UserStore, accepted_session_token,
+                  client_address,
                   current_user, forget_legacy_cookie, normalise_email, parse_networks, request_host,
                   all_session_tokens, set_session_cookie)
 import access
 import account_creation
 import permissions
 from app_keys import AppKeyStore
+from atomic_io import StoreBusy
 from config import config
+from passkeys import PasskeyStore, end_every_sign_in
 
 router = APIRouter(prefix="/api/auth")
 users = UserStore(config.data_dir)
@@ -35,6 +38,7 @@ def needs_first_account() -> bool:
 setup_code = SetupCode(needs_first_account)
 
 MAX_FIELD_LENGTH = MAX_FIELD_CHARS
+PASSWORD_CHANGED_LOG_IN_AGAIN = "your password was changed - log in again with the new one"
 
 
 class LoginRequest(BaseModel):
@@ -73,7 +77,11 @@ class ResetPasswordRequest(BaseModel):
     password: str
 
 
-def _managing(request: Request):
+class SignInEnded(AccountError):
+    pass
+
+
+def managing(request: Request):
     return access.acting(users, request, permissions.MANAGE_ACCOUNTS)
 
 
@@ -81,7 +89,7 @@ HOLDS_MORE = "that account holds"
 GIVES_MORE = "that would give"
 
 
-def _reachable(actor: access.Actor, user_id: str) -> User | None:
+def reachable(actor: access.Actor, user_id: str) -> User | None:
     target = users.find_by_id(user_id)
     if target:
         actor.require_role(target.role, HOLDS_MORE)
@@ -98,9 +106,14 @@ def _registry():
     return user_data.registry
 
 
-def _start_session(request: Request, response: Response, user_id: str) -> None:
-    token = sessions.create(user_id, request_host(request))
+def _start_session(request: Request, response: Response, user_id: str, is_still_allowed=lambda: True,
+                   token: str = "") -> str:
+    token = sessions.create(user_id, request_host(request), token)
+    if not is_still_allowed():
+        sessions.revoke(token)
+        raise SignInEnded("the account changed during the sign-in")
     set_session_cookie(response, token)
+    return token
 
 
 def _already_signed_in_as(request: Request, email: str) -> bool:
@@ -114,31 +127,58 @@ def _account_wait(request: Request, email: str, address: str) -> int:
     return account_limiter.seconds_locked(email)
 
 
+def take_sign_in_attempt(address: str) -> None:
+    busy = address_attempts.take_attempt(address)
+    if busy:
+        raise HTTPException(status_code=429, headers={"Retry-After": str(busy)},
+                            detail=f"too many sign-in attempts from this address - try again in {busy} s")
+
+
+def refuse_locked_account(request: Request, email: str, address: str) -> None:
+    wait = limiter.seconds_locked(_limit_key(address, email)) or _account_wait(request, email, address)
+    if wait:
+        raise HTTPException(status_code=429, detail=f"too many attempts - try again in {wait // 60 + 1} min")
+
+
+def record_failed_sign_in(email: str, address: str) -> None:
+    limiter.record_failure(_limit_key(address, email))
+    account_limiter.record_failure(email)
+
+
+def complete_sign_in(user: User, address: str, request: Request, response: Response, is_still_allowed,
+                     token: str = "") -> dict:
+    _start_session(request, response, user.id, is_still_allowed, token)
+    limiter.reset(_limit_key(address, user.email))
+    address_attempts.reset(address)
+    known_addresses.remember(user.email, address)
+    return user.public()
+
+
+def _limit_key(address: str, email: str) -> str:
+    return f"{address}|{email}"
+
+
+def _refuse_password_sign_in(email: str, address: str) -> HTTPException:
+    record_failed_sign_in(email, address)
+    logger.warning("failed sign-in for %s from %s", email, address)
+    return HTTPException(status_code=401, detail="wrong email or password")
+
+
 @router.post("/login")
 def login(body: LoginRequest, request: Request, response: Response):
     if len(body.email) > MAX_FIELD_LENGTH or len(body.password) > MAX_FIELD_LENGTH:
         raise HTTPException(status_code=400, detail="email or password is too long")
     address = client_address(request, TRUSTED_PROXIES, config.client_ip_header)
-    busy = address_attempts.take_attempt(address)
-    if busy:
-        raise HTTPException(status_code=429, headers={"Retry-After": str(busy)},
-                            detail=f"too many sign-in attempts from this address - try again in {busy} s")
+    take_sign_in_attempt(address)
     email = normalise_email(body.email)
-    limit_key = f"{address}|{email}"
-    wait = limiter.seconds_locked(limit_key) or _account_wait(request, email, address)
-    if wait:
-        raise HTTPException(status_code=429, detail=f"too many attempts - try again in {wait // 60 + 1} min")
+    refuse_locked_account(request, email, address)
     user = users.verify(body.email, body.password)
     if not user:
-        limiter.record_failure(limit_key)
-        account_limiter.record_failure(email)
-        logger.warning("failed sign-in for %s from %s", email, address)
-        raise HTTPException(status_code=401, detail="wrong email or password")
-    limiter.reset(limit_key)
-    address_attempts.reset(address)
-    known_addresses.remember(email, address)
-    _start_session(request, response, user.id)
-    return user.public()
+        raise _refuse_password_sign_in(email, address)
+    try:
+        return complete_sign_in(user, address, request, response, lambda: users.is_unchanged(user))
+    except SignInEnded:
+        raise _refuse_password_sign_in(email, address)
 
 
 @router.get("/status")
@@ -181,7 +221,7 @@ def setup(body: SetupRequest, request: Request, response: Response):
 
 @router.get("/users")
 def list_users(request: Request):
-    with _managing(request) as actor:
+    with managing(request) as actor:
         problem = access.roles_file_problem()
         made = [] if problem else [role.id for role in access.custom_roles().list()]
         offered = [*permissions.BUILT_IN_ROLES, *made]
@@ -196,12 +236,14 @@ def create_user(body: NewUserRequest, request: Request):
     if len(body.email) > MAX_FIELD_LENGTH or len(body.password) > MAX_FIELD_LENGTH:
         raise HTTPException(status_code=400, detail="email or password is too long")
     try:
-        with _managing(request) as actor:
+        with managing(request) as actor:
             actor.require_role(body.role, GIVES_MORE)
             user = account_creation.create_account(users, config.data_dir, body.email, body.name, body.password, body.role)
             actor.record("made account %s with role %s", user.id, user.role)
     except AccountError as error:
         raise HTTPException(status_code=400, detail=str(error))
+    except StoreBusy:
+        raise
     except OSError as error:
         logger.error("a new account could not be given its default models, so it was not made: %s", error)
         raise HTTPException(status_code=500, detail="the account could not be given its default models, so it was "
@@ -211,10 +253,10 @@ def create_user(body: NewUserRequest, request: Request):
 
 @router.patch("/users/{user_id}")
 def update_user(user_id: str, body: UpdateUserRequest, request: Request):
-    with _managing(request) as actor:
+    with managing(request) as actor:
         if user_id == actor.user.id and (body.role not in (None, actor.user.role) or body.disabled):
             raise HTTPException(status_code=400, detail="you can't demote or disable your own account")
-        before = _reachable(actor, user_id)
+        before = reachable(actor, user_id)
         if body.role is not None:
             actor.require_role(body.role, GIVES_MORE)
         try:
@@ -233,23 +275,27 @@ def update_user(user_id: str, body: UpdateUserRequest, request: Request):
 def reset_user_password(user_id: str, body: ResetPasswordRequest, request: Request):
     if len(body.password) > MAX_FIELD_LENGTH:
         raise HTTPException(status_code=400, detail="that password is too long")
-    with _managing(request) as actor:
-        _reachable(actor, user_id)
+    with managing(request) as actor:
+        reachable(actor, user_id)
         try:
             users.set_password(user_id, body.password, body.password)
         except AccountError as error:
             raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
-        sessions.revoke_all_for(user_id)
-        app_keys.revoke_all_for(user_id)
+        try:
+            removed = end_every_sign_in(sessions, PasskeyStore(config.data_dir), user_id)
+        finally:
+            app_keys.revoke_all_for(user_id)
+        if removed:
+            logger.info("password reset by %s removed %d passkey(s) of account %s", actor.user.email, removed, user_id)
     return {"ok": True}
 
 
 @router.delete("/users/{user_id}")
 def delete_user(user_id: str, request: Request):
-    with _managing(request) as actor:
+    with managing(request) as actor:
         if user_id == actor.user.id:
             raise HTTPException(status_code=400, detail="you can't delete your own account")
-        _reachable(actor, user_id)
+        reachable(actor, user_id)
         return _delete_account(user_id)
 
 
@@ -282,25 +328,39 @@ def _remove_everything_but_the_login(target: User) -> None:
         registry.delete_user_data(target.id)
 
 
+def _passkeys_that_still_work(user: User, old_token: str, new_token: str) -> list[dict] | None:
+    try:
+        return PasskeyStore(config.data_dir).keep_through_password_change(user.id, old_token, new_token)
+    except OSError as error:
+        logger.error("%s changed their password but their passkeys could not be listed: %s", user.email, error)
+        return None
+
+
 @router.post("/password")
 def change_password(body: PasswordRequest, request: Request, response: Response):
     user = current_user(request, users, sessions)
     if not user:
         raise HTTPException(status_code=401, detail="not logged in")
-    wait = password_change_limiter.seconds_locked(user.id)
+    wait = password_change_limiter.take_attempt(user.id)
     if wait:
         raise HTTPException(status_code=429, detail=f"too many wrong passwords - try again in {wait // 60 + 1} min",
                             headers={"Retry-After": str(wait)})
     try:
-        users.change_password(user.id, body.current, body.password, body.confirm)
+        old_token = accepted_session_token(request, sessions)
+        verified = users.check_password_change(user.id, body.current, body.password, body.confirm)
+        changed = sessions.revoke_all_after(user.id, lambda: users.replace_password(verified, body.password))
     except AccountError as error:
-        if str(error) == WRONG_CURRENT_PASSWORD:
-            password_change_limiter.record_failure(user.id)
+        if str(error) != WRONG_CURRENT_PASSWORD:
+            password_change_limiter.reset(user.id)
         raise HTTPException(status_code=400, detail=str(error))
     password_change_limiter.reset(user.id)
-    sessions.revoke_all_for(user.id)
-    _start_session(request, response, user.id)
-    return {"ok": True}
+    try:
+        new_token = _start_session(request, response, user.id, lambda: users.is_unchanged(changed))
+    except SignInEnded:
+        raise HTTPException(status_code=409, detail="your password was changed again meanwhile - log in with the newest one")
+    except StoreBusy:
+        raise HTTPException(status_code=503, detail=PASSWORD_CHANGED_LOG_IN_AGAIN)
+    return {"ok": True, "passkeys": _passkeys_that_still_work(user, old_token, new_token)}
 
 
 @router.post("/logout")

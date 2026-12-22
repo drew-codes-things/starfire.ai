@@ -1,3 +1,4 @@
+import errno
 import functools
 import glob
 import json
@@ -6,6 +7,17 @@ import os
 import tempfile
 import threading
 import time
+
+if os.name == "nt":
+    import msvcrt
+
+    def try_file_lock(descriptor: int) -> None:
+        msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl
+
+    def try_file_lock(descriptor: int) -> None:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 logger = logging.getLogger(__name__)
 
@@ -16,17 +28,67 @@ _unopenable_stores_guard = threading.Lock()
 SET_ASIDE_PATTERNS = ("*.unreadable-*", os.path.join("users", "*", "*.unreadable-*"),
                       os.path.join("users", "*", "projects", "*", "*.unreadable-*"))
 SET_ASIDE_MARK = ".unreadable-"
+LOCK_FILE_SUFFIX = ".lock"
+LOCK_FILE_MODE = 0o600
+PROCESS_LOCK_WAIT_SECONDS = 30
+PROCESS_LOCK_RETRY_SECONDS = 0.01
+NO_FILE_LOCKS_HERE = frozenset({errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
+
+class StoreBusy(TimeoutError):
+    pass
 
 def lock_for(path: str) -> threading.RLock:
     resolved = os.path.realpath(path)
     with _locks_by_path_guard:
         return _locks_by_path.setdefault(resolved, threading.RLock())
 
-def holds_file_lock(path_attribute: str = "path"):
+def lock_between_processes(descriptor: int, path: str) -> None:
+    deadline = time.monotonic() + PROCESS_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            try_file_lock(descriptor)
+            return
+        except (BlockingIOError, PermissionError) as error:
+            if time.monotonic() >= deadline:
+                raise StoreBusy(f"another process kept {path} locked for {PROCESS_LOCK_WAIT_SECONDS} s") from error
+        except OSError as error:
+            if error.errno not in NO_FILE_LOCKS_HERE:
+                raise
+            logger.warning("%s is not guarded against other processes, its disk has no file locks: %s", path, error)
+            return
+        time.sleep(PROCESS_LOCK_RETRY_SECONDS)
+
+class ProcessLock:
+    def __init__(self, path: str):
+        self.path = path
+        self._thread_lock = lock_for(path)
+        self._descriptor = -1
+
+    def __enter__(self) -> None:
+        self._thread_lock.acquire()
+        try:
+            descriptor = os.open(self.path + LOCK_FILE_SUFFIX, os.O_RDWR | os.O_CREAT, LOCK_FILE_MODE)
+            try:
+                lock_between_processes(descriptor, self.path)
+            except BaseException:
+                os.close(descriptor)
+                raise
+            self._descriptor = descriptor
+        except BaseException:
+            self._thread_lock.release()
+            raise
+
+    def __exit__(self, *_exception) -> None:
+        try:
+            os.close(self._descriptor)
+        finally:
+            self._thread_lock.release()
+
+def holds_file_lock(path_attribute: str = "path", lock_of=lock_for):
     def decorate(method):
         @functools.wraps(method)
         def locked(self, *args, **kwargs):
-            with lock_for(getattr(self, path_attribute)):
+            with lock_of(getattr(self, path_attribute)):
                 return method(self, *args, **kwargs)
         return locked
     return decorate

@@ -29,6 +29,33 @@ browser that was signed in):
 python reset_password.py you@example.com
 ```
 
+### Passkeys
+
+A passkey logs you in with a fingerprint, face, screen lock or security key instead of typing the
+password. Under **Settings → Account → Passkeys**, enter your password again (that opens the list for
+10 minutes in this browser), then add, rename or remove your own passkeys, up to 20. The login page then
+offers **Log in with a passkey**, with no email to type. The password always keeps working, so removing
+the last passkey never locks anyone out.
+
+Passkeys belong to one address: the one in `PUBLIC_BASE_URL`, which must be `https` with a host name, or
+`http://localhost:<PORT>` when it is unset. On any other address, or a page that is neither `https` nor
+`localhost`, they are off and the page says why; an admin of a public site must set `PUBLIC_BASE_URL` and
+restart starfire. Changing the address makes the passkeys made for the old
+one useless; remove them and add new ones.
+
+A passkey login follows the password rules: the same tries per address, the same account locks, no
+disabled accounts, and the same 30-day session. A refused passkey gets the same answer whatever the reason.
+The device must check who is using it (fingerprint, face or PIN) and must store the passkey itself, so an
+old security key that can't do either is refused.
+
+Removing a passkey does not log out browsers that are already logged in; changing the password does. A
+password set for you (by an admin or `reset_password.py`) also removes your passkeys. Changing your own password keeps them, so the page
+then lists them with when each was added and last used, and offers to remove all but the one you logged in
+with; that also logs out every other browser once more. Removal is the marked choice when a passkey was
+added after your old password was set, because someone who knew that password could have added it. An admin can remove all of a person's passkeys with **remove passkeys** under
+**Settings → Accounts**, but can't add or see them. An account whose role may manage accounts can do that
+only for accounts that hold no more than it does.
+
 To copy logins from Open WebUI instead (same email and password - only the bcrypt hash is
 copied):
 
