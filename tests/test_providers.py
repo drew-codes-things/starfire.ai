@@ -8,22 +8,22 @@ from config import config
 
 
 def test_configured_ollama_on_another_host_is_native(monkeypatch):
-    monkeypatch.setattr(config, "ollama_base_url", "http://192.168.1.13:11435")
-    base = "http://192.168.1.13:11435"
+    monkeypatch.setattr(config, "ollama_base_url", "http://192.168.50.10:11435")
+    base = "http://192.168.50.10:11435"
     assert providers._detect_provider(base) == "ollama"
-    assert providers.build_models_url(base) == "http://192.168.1.13:11435/api/tags"
-    assert providers.build_chat_url(base) == "http://192.168.1.13:11435/api/chat"
+    assert providers.build_models_url(base) == "http://192.168.50.10:11435/api/tags"
+    assert providers.build_chat_url(base) == "http://192.168.50.10:11435/api/chat"
 
 
 def test_openai_style_paths_on_the_ollama_host_stay_openai(monkeypatch):
-    monkeypatch.setattr(config, "ollama_base_url", "http://192.168.1.13:11435")
-    assert providers._detect_provider("http://192.168.1.13:11435/v1") == "openai"
+    monkeypatch.setattr(config, "ollama_base_url", "http://192.168.50.10:11435")
+    assert providers._detect_provider("http://192.168.50.10:11435/v1") == "openai"
 
 
 def test_other_hosts_are_not_treated_as_ollama(monkeypatch):
-    monkeypatch.setattr(config, "ollama_base_url", "http://192.168.1.13:11435")
-    assert providers._detect_provider("http://192.168.1.13:8081/v1") == "openai"
-    assert providers._detect_provider("http://192.168.1.13:11436") == "openai"
+    monkeypatch.setattr(config, "ollama_base_url", "http://192.168.50.10:11435")
+    assert providers._detect_provider("http://192.168.50.10:8081/v1") == "openai"
+    assert providers._detect_provider("http://192.168.50.10:11436") == "openai"
 
 
 def test_default_local_ollama_still_detected(monkeypatch):

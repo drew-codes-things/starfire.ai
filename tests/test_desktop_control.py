@@ -605,7 +605,7 @@ def offered(monkeypatch):
 
 @pytest.fixture
 def local():
-    return routes.endpoints.add("http://192.168.1.13:11434", kind="ollama")
+    return routes.endpoints.add("http://192.168.50.10:11434", kind="ollama")
 
 
 @pytest.fixture
@@ -655,7 +655,7 @@ def test_a_cloud_or_other_remote_host_is_never_offered_the_tool_while_the_look_s
 
 
 def test_a_remote_model_through_a_local_connection_is_never_offered_the_tool(app, offered):
-    engine = routes.endpoints.add("http://192.168.1.13:8080/v1", kind="api-key")
+    engine = routes.endpoints.add("http://192.168.50.10:8080/v1", kind="api-key")
     admin = login(app, "admin@example.com")
     chat(admin, engine.id, model="remote/starfire/remote-model-a", desktop_control=True)
     chat(admin, engine.id, model=LOCAL_MODEL, desktop_control=True)
@@ -708,7 +708,7 @@ def test_a_connection_under_arty_s_rules_is_never_offered_the_tool_even_on_a_hom
 def test_another_connection_on_the_ruled_server_is_not_local_either(app, monkeypatch):
     remote_a = routes.endpoints.add("http://192.168.1.50:8080/v1", kind="api-key")
     same_box = routes.endpoints.add("http://192.168.1.50:11434", kind="ollama")
-    home = routes.endpoints.add("http://192.168.1.13:11434", kind="ollama")
+    home = routes.endpoints.add("http://192.168.50.10:11434", kind="ollama")
     monkeypatch.setattr(config, "remote_rules_connections", remote_a.id)
     assert not routes._runs_on_a_local_model(remote_a, LOCAL_MODEL)
     assert not routes._runs_on_a_local_model(same_box, LOCAL_MODEL)
@@ -742,7 +742,7 @@ def test_an_admin_in_starfire_desktop_is_told_why_the_page_could_not_offer_contr
 
 
 def test_a_remote_model_is_named_as_the_reason(app, offered, cloud):
-    engine = routes.endpoints.add("http://192.168.1.13:8080/v1", kind="api-key")
+    engine = routes.endpoints.add("http://192.168.50.10:8080/v1", kind="api-key")
     admin = login(app, "admin@example.com")
     chat(admin, cloud.id, model="gpt-4o", desktop_control=True, desktop_screen=True)
     chat(admin, engine.id, model="remote/starfire/remote-model-a", desktop_control=True)
@@ -828,7 +828,7 @@ def test_a_scheduled_task_never_gets_the_tool(monkeypatch):
         return "done"
 
     monkeypatch.setattr(routes, "endpoints", SimpleNamespace(get=lambda endpoint_id: SimpleNamespace(
-        id="e", provider="ollama", base_url="http://192.168.1.13:11434", label=""), list=lambda: []))
+        id="e", provider="ollama", base_url="http://192.168.50.10:11434", label=""), list=lambda: []))
     monkeypatch.setattr(routes, "_api_key_for", lambda endpoint_id, provider: None)
     monkeypatch.setattr(routes, "approval_policy", SimpleNamespace(get=lambda: routes.ApprovalPolicy()))
     monkeypatch.setattr(routes, "_check_scheduled_generation", lambda model: None)
@@ -848,7 +848,7 @@ def test_no_collected_run_offers_the_tool_whatever_it_is_handed(monkeypatch):
 
     monkeypatch.setattr(agent_loop, "stream_chat_once", model)
     answer = asyncio.run(agent_loop.run_chat_collected(
-        "http://192.168.1.13:11434", None, LOCAL_MODEL, [{"role": "user", "content": "open discord"}],
+        "http://192.168.50.10:11434", None, LOCAL_MODEL, [{"role": "user", "content": "open discord"}],
         enabled_builtin_tools={TOOL, "manage_notes"}, ctx=controlling()))
     assert answer == "done"
     assert offered_runs and all(TOOL not in offered for offered in offered_runs)
