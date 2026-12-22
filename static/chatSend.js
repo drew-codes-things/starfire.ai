@@ -215,6 +215,24 @@ async function sendWhileBusy(text, model, extra) {
   if (turn.stopped) return endTurnStoppedBeforeReply(model);
   const sessionId = isTemporaryChat() ? '' : currentSessionId || '';
   const aiIdx = messages.length;
+  const giveBack = () => {
+    messages.splice(userIdx, 1);
+    rerenderAll();
+    if (sentFromComposer && !els.input.value) {
+      els.input.value = text;
+      els.input.style.height = Math.min(els.input.scrollHeight, COMPOSER_MAX_HEIGHT_PX) + 'px';
+    }
+    if (sessionId) persistSession();
+  };
+  if (isFolderOpenHere()) {
+    const answering = concreteModel();
+    const hasPictures = Boolean(extra.attachments && extra.attachments.length);
+    await streamReply({
+      turn, model: answering, aiIdx, startsNewChat, giveBack,
+      open: signal => folderChat.ask({ text: extra.content || text, model: answering, signal, hasPictures }),
+    });
+    return;
+  }
   const desktopScreen = await desktopScreenOffered();
   if (turn.stopped) return endTurnStoppedBeforeReply(model);
   const desktopBrowser = await desktopBrowserOffered();
@@ -223,7 +241,7 @@ async function sendWhileBusy(text, model, extra) {
   if (turn.stopped) return endTurnStoppedBeforeReply(model);
 
   await streamReply({
-    turn, model, aiIdx, startsNewChat,
+    turn, model, aiIdx, startsNewChat, giveBack,
     open: signal => fetch('/api/chat_stream', {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -247,15 +265,6 @@ async function sendWhileBusy(text, model, extra) {
         ...(sessionId ? { session_id: sessionId, reply_index: aiIdx } : {}),
       }),
     }),
-    giveBack: () => {
-      messages.splice(userIdx, 1);
-      rerenderAll();
-      if (sentFromComposer && !els.input.value) {
-        els.input.value = text;
-        els.input.style.height = Math.min(els.input.scrollHeight, COMPOSER_MAX_HEIGHT_PX) + 'px';
-      }
-      if (sessionId) persistSession();
-    },
   });
 }
 
@@ -398,6 +407,8 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
       noteStep(replyMeter);
       liveChatStats.follow(replyMeter);
       printLine('» calling ' + obj.tool_start.replace(/^mcp__[^_]+__/, '') + '…', 'info');
+    } else if (obj.folder_step) {
+      printLine('» ' + obj.folder_step, 'info');
     } else if (obj.tool_result) {
       showToolResult(obj.tool_result);
     } else if (obj.shell_pending) {

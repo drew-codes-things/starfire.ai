@@ -1,0 +1,23 @@
+body.folder-page { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 20px; gap: 12px; }
+.folder-page header p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.folder-page #about { flex: 0 1 auto; min-height: 60px; max-height: 50%; overflow-y: auto; }
+.folder-page #content { flex: 1 0 110px; }
+.place { color: var(--text); background: var(--raised); border-radius: 4px; padding: 1px 6px; }
+.folder-page .warning { color: var(--accent-text); font-weight: 500; }
+.code { font: 0.86rem/1.5 var(--mono); direction: ltr; }
+.scroll { flex: 1; min-height: 80px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
+.scroll:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.line { min-height: 1.5em; padding: 0 12px 0 28px; position: relative; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; unicode-bidi: bidi-override; direction: ltr; }
+.line.removed { background: rgba(229, 56, 59, 0.18); }
+.line.added { background: rgba(95, 217, 144, 0.18); }
+.line.removed::before, .line.added::before { position: absolute; left: 10px; }
+.line.removed::before { content: '-'; }
+.line.added::before { content: '+'; }
+.line.folded { color: var(--muted); font-style: italic; border-block: 1px solid var(--line); }
+.hidden-code { background: var(--accent-fill); color: #ffffff; border-radius: 3px; padding: 0 3px; }
+.folder-page footer { display: flex; align-items: center; gap: 10px; }
+.folder-page footer .status { flex: 1; margin: 0; }
+.viewer { flex: 1; display: flex; gap: 12px; min-height: 0; }
+.viewer nav { width: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.viewer nav button { text-align: left; padding: 5px 10px; border-color: transparent; font-weight: 400; overflow-wrap: anywhere; }
+.viewer-file { flex: 1; min-width: 0; display: flex; flex-direction: column; }

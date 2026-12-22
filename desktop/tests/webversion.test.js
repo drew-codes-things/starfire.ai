@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { WEB_CHANNELS, VERSION_CHANNEL, NOTICE_CHANNELS, registerVersionAnswer, isPageBridgeChanged } = require('../src/webBridge');
+const { WEB_CHANNELS, VERSION_CHANNEL, NOTICE_CHANNELS, FILES_CHANNELS, registerVersionAnswer, isPageBridgeChanged } = require('../src/webBridge');
 const { DEFAULT_SETTINGS, applySettingsPatch, loadSettings } = require('../src/settings');
 const os = require('node:os');
 
@@ -79,7 +79,7 @@ test('the preload hands the page the version and the system, whether or not the 
     assert.equal(exposed.starfireDesktopApp.arch, 'arm64');
     assert.deepEqual(Object.keys(exposed).sort(), allowed ? ['starfireDesktopApp', 'starfireDesktopLink'] : ['starfireDesktopApp']);
     const linkChannels = allowed ? [WEB_CHANNELS.allowed] : [WEB_CHANNELS.allowed, WEB_CHANNELS.unlinked];
-    assert.deepEqual(sent, [VERSION_CHANNEL, ...linkChannels, NOTICE_CHANNELS.offered]);
+    assert.deepEqual(sent, [VERSION_CHANNEL, ...linkChannels, NOTICE_CHANNELS.offered, FILES_CHANNELS.offered]);
   }
 });
 

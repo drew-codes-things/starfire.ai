@@ -205,6 +205,7 @@ function currentChatTitle() {
 }
 
 function onChatChanged() {
+  followFolderChat();
   renderSidebar();
   updateControlsScope();
   const hash = currentSessionId ? '#chat=' + currentSessionId : '';

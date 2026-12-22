@@ -43,7 +43,7 @@ sent anywhere unless you add a hosted provider yourself. It is built on FastAPI 
 | **Desktop app** | starfire in its own window, with a tray icon, a quick-ask shortcut (Ctrl+Shift+Space by default), notifications and the link to Arty Desktop. It connects to a starfire server you already run. | [Downloads](https://github.com/drew-codes-things/starfire.ai/releases/tag/desktop-v1.0.0) for Debian (`.deb` or AppImage) and Windows, then [Set up starfire Desktop](desktop/README.md#set-up-starfire-desktop) |
 
 The desktop app does not replace the server: start with the web app, then add the desktop app on any computer that
-should have starfire in a window of its own. With the link to Arty Desktop on, the chat can look at your screen, open
+should have starfire in a window of its own. It can also let a chat work on a folder of that computer, through ArtyCode. With the link to Arty Desktop on, the chat can look at your screen, open
 pages in your browsers and control your PC, and each step waits for your click on that computer. See
 [Arty, Arty CLI and starfire.ai](docs/arty.md#controlling-your-pc).
 

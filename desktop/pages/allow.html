@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>starfire: allow this?</title>
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="folder.css">
+</head>
+<body class="folder-page">
+  <header id="about" tabindex="0" role="region" aria-label="What is asked">
+    <h1 id="title">Allow this?</h1>
+    <p><span id="place-label"></span> <span id="place" class="code place"></span></p>
+    <p id="question" class="code" hidden></p>
+    <div id="notes"></div>
+    <p id="hidden-note" class="warning" hidden>Characters that cannot be seen are shown as marked codes.</p>
+    <p id="letters-note" class="warning" hidden>There are letters outside plain English here. Some look the same as ordinary ones.</p>
+    <p id="nothing-note" class="warning" hidden>Only line endings or spaces at the ends of lines would change.</p>
+  </header>
+  <div id="content" class="code scroll" tabindex="0" role="region" aria-label="What would be done"></div>
+  <footer>
+    <span id="status" class="status" role="status" aria-live="polite"></span>
+    <button id="deny" type="button" autofocus>Don't allow</button>
+    <button id="allow" type="button" class="primary" disabled>Allow once</button>
+  </footer>
+  <script src="folder-lines.js"></script>
+  <script src="allow.js"></script>
+</body>
+</html>

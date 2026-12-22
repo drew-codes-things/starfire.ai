@@ -257,6 +257,60 @@ remote connection, or the model is too small for the tool. With the link off or 
 starfire page only that (`starfireDesktopUnlinked`), with nothing to call. Ruled connections, `/v1` and ordinary
 accounts get no note.
 
+### 6c. Work on a folder on this computer
+
+Any account can let a chat work on one folder of this computer. The model you picked in starfire does the thinking, and
+[ArtyCode](https://github.com/drew-codes-things/ArtyCode) on this computer does the work and keeps its own rules. It does
+not need the link to Arty Desktop.
+
+1. Install ArtyCode yourself. starfire Desktop never downloads or installs it: when it is missing, a window offers to
+   open its install page, to show the command, or to only look at the files.
+2. In a chat, open the **+** menu and choose **Work on a folder on this computer**. Pick the folder in the system's own
+   dialog. A whole drive, your home folder, a network share and folders that keep keys are refused.
+3. With an online model a warning says that file contents go to it over the internet. It starts on **Cancel**, and it
+   comes back when you switch to another online model or connection while the folder is open.
+4. Once ArtyCode runs, a window says whether there is a sandbox, that a command you allow can read files such as `.env`, and
+   that the starfire server can read the ordinary files. The folder opens only when you agree. It starts on **Cancel**.
+5. Ask. A chip shows the folder. **Look only** on the chip keeps the model from changing files or running commands.
+6. When the model wants to change a file or run a command, a window of the desktop app shows the whole change or the exact
+   command, with characters that cannot be seen as marked codes. Nothing happens until you press **Allow once**. **Don't
+   allow**, Esc, closing that window and **Stop** all mean no.
+
+What to know:
+
+- **Rules.** ArtyCode's deny rules win, also after you pressed Allow. A command always needs your Allow, even one
+  ArtyCode would run without asking. When ArtyCode has allow rules or hooks saved, on this computer or in the folder, the app
+  asks about every change first, because ArtyCode may not; ArtyCode can then ask a second time. In that case a change must fit
+  the file exactly, and notebooks cannot be changed, because the result could not be shown.
+- **What you see is what is written.** Only one change to the same file is taken from one reply. A change is refused when the
+  file is no longer the one it was worked out from. New notebook cells and line ends that the window could not show are refused too.
+- **Naming a file with `@`** does not attach it. The model gets the words as typed and can open the file itself, under the same
+  checks as any other file.
+- **Sandbox.** ArtyCode is asked to run commands in its sandbox: only the folder can be written and there is no network.
+  Where the system has no sandbox, ArtyCode runs the command without one: it can then read, change and delete files outside
+  the folder. The window that opens the folder and every question about a command say so, also when ArtyCode did not confirm
+  its sandbox.
+- **Secrets.** Files are recognised by their name (`.env`, private keys, `credentials`, `.npmrc` and the
+  like). The model's file tools do not read or change them, and search lines from them are left out of what the model gets.
+  A secret inside a file with an ordinary name, or under a second name made with a hard link, is not noticed, and a command
+  you allow can read any file it can reach, with or without a sandbox.
+- **Checks after a change.** ArtyCode can run a linter, a type checker or a hook by itself after a change. What it prints is
+  left out of what the model gets, because it can quote a file that keeps secrets. The model can ask to run the check as a
+  command, which needs your Allow.
+- **Notes for ArtyCode.** ArtyCode gives `ARTY.md` and `AGENTS.md` to the model by itself, without a question, and the first
+  line or description of each skill in `.arty/skills`. When one of them is a link that leads out of the folder or to a file that keeps
+  secrets, the folder is not opened, and the message says what is wrong. A skill may have any name, and a link to a
+  Markdown file in `.arty` in the same folder is fine. This is checked again before everything sent to the model, and for a folder below when
+  a file in it is used. A program on this computer that puts such a link there and takes it away again between two checks
+  is not noticed.
+- **One chat, one folder.** ArtyCode keeps its own memory of the work, so it does not see what was said before the folder
+  was opened, nor the chat's system prompt. Pictures cannot be sent to it, and **Regenerate** and **Continue** answer
+  without the folder.
+- **When it closes.** The folder closes, and ArtyCode is stopped, when you open another chat, reload, close the window (also
+  to the tray), change the address or quit. If ArtyCode crashes or stops answering, a window says so and names a change
+  that may not have been made. Files are swapped in whole, so none is left half written.
+- **Arty models** can be used for this by admins only, as with app keys that bring their own tools.
+
 ### 7. Update
 
 - The starfire web app updates with your server: when the server is updated, the app shows the new version the next time
@@ -303,6 +357,10 @@ Deleting the config folder also forgets the Arty link on this PC; unlink in Arty
 | Light says **Arty Desktop did not prove itself** | Nothing was sent. Unpair in starfire, then pair again. If you did not unlink in Arty Desktop, something other than Arty Desktop may be answering on its port, so do not pair until you know what. |
 | "Look at my ..." does nothing or the chat answers without looking | You need an admin account, starfire Desktop (not a browser), the link **Connected** and the request made in a chat window of the app. A look is also refused while Arty Desktop's computer control is off, while Arty Desktop is already waiting on another step, or for a minute after three refusals in a row. |
 | "Open my ..." gets no further than saying it cannot control the PC | The reply names the reason; fix that one. You need an admin account, starfire Desktop, the link **Connected**, **Use your mouse and keyboard** available in Settings (turn on computer control and screen control in Arty Desktop) and a local model with the full tool set. Remote connections and small models never get it. |
+| **Work on a folder on this computer** is missing from the + menu | The page is open in a browser, or starfire Desktop is too old. |
+| `ArtyCode has a saved model server called "outside"...` | ArtyCode would use that server instead of starfire. Give it another name in ArtyCode. |
+| `This starfire server is too old for working on a folder.` | Update the starfire server. |
+| ArtyCode is installed but starfire Desktop does not find it | It looks in the full folders on your PATH and in `~/.local/bin`, and on Windows in ArtyCode's own install folder first. A program inside the picked folder is never used. Sign out and in again after an install that changed PATH. |
 | The shortcut does nothing | Another program may hold it (starfire says so in Settings); choose a different one. On a Wayland desktop that does not pass global shortcuts through, bind a shortcut in your desktop's own settings to the command `starfire --quick-ask` (or `~/Applications/starfire.AppImage --quick-ask`). |
 | No tray icon or the window does not come back after closing it | Some desktops (plain GNOME) have no tray. Switch off **Closing the window keeps starfire in the tray**. |
 | Need to start over | Quit starfire and delete the config folder (see Uninstall). The next start shows the first-run screen again. |
@@ -345,6 +403,8 @@ Deleting the config folder also forgets the Arty link on this PC; unlink in Arty
   clear line when you said no, Arty is not running or no window matches; the model is told to say it could not look. The
   tool is never offered in a normal browser or to an ordinary account, and the picture is not kept on the server beyond
   that chat message.
+- **Work on a folder** - the chat can read, search and edit the files of one folder you pick and run commands in it, through
+  ArtyCode on this computer (see [step 6c](#6c-work-on-a-folder-on-this-computer)).
 - **Its own icon** - starfire's red logo on a red tile, so it never gets mixed up with Arty Desktop in the taskbar.
 
 ### Wayland
@@ -368,6 +428,23 @@ running app to show the quick-ask window. `STARFIRE_WAYLAND=1` starts the app as
   the page only whether the link is connected and the checked capability list. Separately, the same top frame learns the
   app's version number (`starfireDesktopApp.version`, for the update notice, only while **Tell me when a new starfire
   Desktop is out** is on), and nothing else. Nothing else in the page can reach the app.
+- Working on a folder adds one more object to that same page, `starfireDesktopFiles`, with `open(connection, model)`,
+  `ask(text, connection, model, mode)`, `stop()`, `close()` and `onEvent(listener)`. The page can never name a folder, a
+  file or a command, and it is not sent file contents, diffs or command output by the app; it does get the model's
+  words, which may quote them, and each step's title. The sender is checked on every call, and opening needs a recent click.
+- While a folder is open, the page can ask the model questions about it without another click. Whoever controls your starfire
+  server could therefore read the folder's ordinary files through the model, but could not change a file or run a
+  command without your Allow. Open a folder only with a server you trust, and close it when you are done.
+- The Allow window and the file viewer are local pages in their own windows with their own small preloads. Allow counts
+  only from that window and only after the request has been on screen for a moment.
+- ArtyCode runs as a separate program with a short list of environment variables, without your starfire session. It
+  reaches the model through an address on `127.0.0.1` that exists only while a folder is open, takes a random key
+  made for that one run, and only answers while a question is running. The app itself adds your session when it passes the request on.
+- Every tool call of the model is checked in the app before ArtyCode sees it: only a fixed list of file and command tools, with
+  known values, and only paths that really resolve inside the folder (links, `..`, `~`, and on Windows network, device,
+  drive, stream and short names). Calls a model writes as plain text go through the same checks. ArtyCode gets the model's
+  words with stand-ins for `{` and `\`, and your question with one for `@`, so it can find no call and no file to attach in
+  them by itself. The app puts the real characters back for the model and the chat.
 - Navigation, redirects and new windows are limited to the configured starfire origin. Any other link opens in the
   system browser (web and mail links only), and only for the main frame right after a click or key press in the window
   (one opening per click); other schemes (`file:`, `javascript:`, `data:` and the like) are refused.
@@ -433,6 +510,10 @@ cd desktop && npm test
 Covers the address rules and health check, the navigation guard and permissions, settings, the shortcut parsing and
 registration, autostart entries, notifications, quick-ask delivery, the settings controller, the IPC checks, and static
 checks that every local page keeps the strict CSP and that no insecure Electron option is used.
+
+The folder tests use a fake ArtyCode that speaks its protocol (`tests/fixtures/fakeHelper.js`). On Windows they start it
+with Node in place of `arty-cli.exe`, and check the path rules against a real disk; on other systems the Windows path rules
+are tested with Windows path functions only. The Mac build script test needs Git for Windows there.
 
 The packaged AppImage was also launched headless (`--ozone-platform=headless`, no X server needed) against a local starfire
 on `127.0.0.1` with a scratch data folder and driven over the Chrome DevTools port: first run, address checks, sign in, a

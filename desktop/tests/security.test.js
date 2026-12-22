@@ -121,4 +121,14 @@ test('the packaged files list covers every module the app requires', () => {
   assert.ok(pkg.build.files.includes('main.js'));
   assert.ok(pkg.build.files.includes('preload.js'));
   assert.ok(pkg.build.files.includes('preload-web.js'));
+  assert.ok(pkg.build.files.includes('preload-allow.js'));
+  assert.ok(pkg.build.files.includes('preload-viewer.js'));
+});
+
+test('the Allow window and the file viewer have their own small bridges, and the starfire page has neither', () => {
+  const { ALLOW_CHANNELS, VIEWER_CHANNELS } = require('../src/folderWindows');
+  const channelsIn = (name) => [...fs.readFileSync(path.join(ROOT, name), 'utf8').matchAll(/'(starfire[a-z-]*:[a-z-]+)'/g)].map((match) => match[1]).sort();
+  assert.deepEqual(channelsIn('preload-allow.js'), Object.values(ALLOW_CHANNELS).sort());
+  assert.deepEqual(channelsIn('preload-viewer.js'), Object.values(VIEWER_CHANNELS).sort());
+  assert.ok(channelsIn('preload-web.js').every((channel) => channel.startsWith('starfire-web:')));
 });

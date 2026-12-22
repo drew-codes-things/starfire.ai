@@ -34,6 +34,7 @@ function renderPlusMenuTools() {
 function refreshActiveTools() {
   const box = $('activeTools');
   box.innerHTML = '';
+  appendFolderChip(box);
   for (const [id, label] of TOOL_TOGGLES) {
     const source = $(id);
     if (!source || !source.checked) continue;
@@ -83,6 +84,7 @@ $('plusMenu').addEventListener('click', e => {
   $('plusMenu').hidden = true;
   $('plusBtn').setAttribute('aria-expanded', 'false');
   if (act.dataset.act === 'upload') $('attachFileInput').click();
+  else if (act.dataset.act === 'folder') openFolderHere();
   else if (act.dataset.act === 'knowledge') insertTrigger('#');
   else if (act.dataset.act === 'prompts') insertTrigger('/');
   else if (act.dataset.act === 'tool-settings') openSettings('tools');

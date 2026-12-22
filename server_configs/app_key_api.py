@@ -143,6 +143,10 @@ def presented_key(request: Request) -> str:
     return value.strip() if scheme.lower() == BEARER else ""
 
 
+def ledger_of(key: AppKey):
+    return getattr(key, "ledger", auth_routes.app_keys)
+
+
 def open_account(user_id: str):
     account = auth_routes.users.find_by_id(user_id)
     return account if account and not account.disabled else None
@@ -366,7 +370,7 @@ async def read_request(request: Request) -> dict:
 
 def take_replies(key: AppKey) -> None:
     try:
-        reached = auth_routes.app_keys.take_reply(key.id)
+        reached = ledger_of(key).take_reply(key.id)
     except AppKeyError as error:
         raise ApiRefusal(401, NOT_VALID, "invalid_api_key") from error
     if reached:
@@ -375,7 +379,7 @@ def take_replies(key: AppKey) -> None:
     with user_data.run_as(key.user_id):
         refusal = routes._generation_refusal()
     if refusal:
-        auth_routes.app_keys.give_back_reply(key.id)
+        ledger_of(key).give_back_reply(key.id)
         raise ApiRefusal(429, refusal.message, "rate_limit_exceeded", {"Retry-After": str(refusal.retry_after_seconds)})
 
 
@@ -402,7 +406,7 @@ async def owning_connection(key: AppKey, model_id: str):
 
 
 def key_still_works(key: AppKey) -> bool:
-    return auth_routes.app_keys.is_live(key.id) and open_account(key.user_id) is not None
+    return ledger_of(key).is_live(key.id) and open_account(key.user_id) is not None
 
 
 class ReplyWatch:
@@ -796,31 +800,31 @@ async def arty_rules(endpoint, model: str, body: dict, key: AppKey) -> remote_ru
     if problem := remote_rules.message_problem(body["messages"]):
         raise bad_request(problem)
     try:
-        return await remote_rules.rules_for(model, plain_text_messages(body["messages"]), caller=caller_of(body),
+        return await remote_rules.rules_for(model, plain_text_messages(body["messages"]), caller=caller_of(body, key),
                                             may_be_unrestricted=routes._lists_model(endpoint, model))
     except (HTTPException, ValueError) as error:
         logger.warning("app key %r: no Arty rules for %r (%s)", key.name, model, type(error).__name__)
         raise ApiRefusal(502, RULES_MISSING, "upstream_error", gives_back_reply=True) from error
 
 
-def remote_tools_only(tools) -> list[dict]:
-    allowed = set(config.remote_tool_names())
+def remote_tools_only(tools, key: AppKey) -> list[dict]:
+    allowed = set(config.remote_tool_names()) | getattr(key, "client_tools", frozenset())
     return [remote_rules.ruled_tool(tool) for tool in tools or [] if tool["function"]["name"] in allowed]
 
 
-def caller_of(body: dict) -> remote_rules.CallerText:
-    tools = remote_rules.tool_texts(remote_tools_only(body.get("tools")))
+def caller_of(body: dict, key: AppKey) -> remote_rules.CallerText:
+    tools = remote_rules.tool_texts(remote_tools_only(body.get("tools"), key))
     return remote_rules.caller_text(body["messages"], tools=tools)
 
 
-def under_arty_rules(body: dict, rules: remote_rules.ArtyRules) -> dict:
+def under_arty_rules(body: dict, rules: remote_rules.ArtyRules, key: AppKey) -> dict:
     messages = remote_rules.ruled_messages(remote_rules.kept_messages(body["messages"], rules))
     caller_system = "\n\n".join(m["content"] for m in messages if m["role"] in SYSTEM_ROLES)
     system = remote_rules.system_with_rules(rules, caller_system, routes.PRIVATE_INSTRUCTIONS_NOTE)
     ruled = {name: value for name, value in body.items() if name not in ("tools", "tool_choice")}
     ruled["messages"] = [{"role": "system", "content": system},
                          *(m for m in messages if m["role"] not in SYSTEM_ROLES)]
-    tools = remote_tools_only(body.get("tools"))
+    tools = remote_tools_only(body.get("tools"), key)
     return {**ruled, "tools": tools} if tools else ruled
 
 
@@ -831,7 +835,8 @@ async def declined_events(text: str):
 async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey, request: Request,
                  cleanups: list) -> Response:
     api_key = routes._api_key_for(endpoint.id, endpoint.provider)
-    sent = {**(standard_fields_only(body) if own_tools else body), "model": model}
+    own_tools_fields = getattr(key, "own_tools_fields", {})
+    sent = {**({**standard_fields_only(body), **own_tools_fields} if own_tools else body), "model": model}
     said = plain_text_messages(sent["messages"])
     declined = await screen_checks.declined_request(model, said,
                                                    arty_checks_it=remote_rules.applies_to(endpoint, routes._all_endpoints))
@@ -848,12 +853,12 @@ async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey,
         events = declined_events(rules.declined)
     else:
         events = content_screen.guarded_events(remote_rules.without_em_dashes_in_events(
-            remote_rules.without_rules_text_in_events(translated_events(endpoint, api_key, under_arty_rules(sent, rules), model),
-                                                      remote_rules.rules_text(rules, caller_of(sent).everything(),
+            remote_rules.without_rules_text_in_events(translated_events(endpoint, api_key, under_arty_rules(sent, rules, key), model),
+                                                      remote_rules.rules_text(rules, caller_of(sent, key).everything(),
                                                                               remote_rules.earlier_replies(sent["messages"])))),
             screen_checks.reply_context(said), screen_checks.request_of(said))
     if body.get("stream"):
-        give_back = functools.partial(auth_routes.app_keys.give_back_reply, key.id)
+        give_back = functools.partial(ledger_of(key).give_back_reply, key.id)
         return StreamingResponse(while_the_key_works(translated_stream(events, reply, key, give_back), key),
                                  media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
     return json_response(await unless_stopped(translated_whole(events, reply, key), request, key))
@@ -867,11 +872,11 @@ async def answer_counted(endpoint, model: str, own_tools: bool, body: dict, key:
         return await answer(endpoint, model, own_tools, body, key, request, cleanups)
     except ApiRefusal as refusal:
         if refusal.gives_back_reply:
-            auth_routes.app_keys.give_back_reply(key.id)
+            ledger_of(key).give_back_reply(key.id)
         raise
     except Exception as error:
         if answered_quickly(started_at):
-            auth_routes.app_keys.give_back_reply(key.id)
+            ledger_of(key).give_back_reply(key.id)
         log_starfire_failure(key, model)
         raise ApiRefusal(500, STARFIRE_FAILED, "server_error") from error
 

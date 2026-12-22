@@ -55,7 +55,14 @@ test('the template tray icons are 18 and 36 pixels, black with transparency', ()
 
 test('the Mac build script refuses to run anywhere but macOS', { skip: process.platform === 'darwin' }, () => {
   const { spawnSync } = require('node:child_process');
-  const result = spawnSync('bash', [path.join(root, 'build-app-mac.sh')], { encoding: 'utf8' });
+  let shell = 'bash';
+  let env = process.env;
+  if (process.platform === 'win32') {
+    const gitTools = path.resolve(spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim(), '..', '..', '..', 'usr', 'bin');
+    shell = path.join(gitTools, 'sh.exe');
+    env = { ...process.env, PATH: `${gitTools}${path.delimiter}${process.env.PATH}` };
+  }
+  const result = spawnSync(shell, [path.join(root, 'build-app-mac.sh')], { encoding: 'utf8', env });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /macOS/);
   assert.equal(result.stdout, '');

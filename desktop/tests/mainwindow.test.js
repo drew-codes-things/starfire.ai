@@ -75,3 +75,34 @@ test('focusConnect reports whether a connect window was open and focuses it', ()
   assert.equal(manager.focusConnect(), true);
   assert.equal(windows.length, 1);
 });
+
+test('leaving the starfire page is told in every way it can happen', () => {
+  const listeners = new Map();
+  let left = 0;
+  let closesToTray = true;
+  class LeavingWindow {
+    constructor() {
+      this.webContents = { on: (name, handler) => listeners.set(`page ${name}`, handler), setWindowOpenHandler() {} };
+    }
+    on(name, handler) { listeners.set(name, handler); }
+    loadURL() {}
+    show() {}
+    focus() {}
+    hide() {}
+    isMinimized() { return false; }
+  }
+  const electron = { BrowserWindow: LeavingWindow, Notification: {}, screen: {}, shell: {}, app: { quit() {} } };
+  const controller = { get: () => ({ ...DEFAULT_SETTINGS, address: ADDRESS, closeToTray: closesToTray }) };
+  createWindowManager({ electron, controller, pagesDir: '', preloadPath: '', webPreloadPath: '', iconPath: '', onMainLeft: () => { left += 1; } }).showMain();
+  listeners.get('page did-start-navigation')({ isMainFrame: true, isSameDocument: true });
+  listeners.get('page did-start-navigation')({ isMainFrame: false, isSameDocument: false });
+  assert.equal(left, 0);
+  listeners.get('page did-start-navigation')({ isMainFrame: true, isSameDocument: false });
+  listeners.get('page render-process-gone')();
+  listeners.get('close')({ preventDefault() {} });
+  assert.equal(left, 3);
+  closesToTray = false;
+  listeners.get('close')({ preventDefault() {} });
+  listeners.get('closed')();
+  assert.equal(left, 4);
+});

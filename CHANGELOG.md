@@ -6,6 +6,13 @@
 - **Source numbers**: replies that use your documents, web search or deep research cite passages as `[n]`; select a
   number to see that passage highlighted, with a PDF opened at its page, and whether the source has since changed or
   been deleted. Uploaded PDFs are now kept (they count towards the document storage limit).
+- **starfire Desktop: work on a folder on this computer**: the plus menu opens a folder you pick, and the chat's own
+  model, local or online, can then read, search and edit its files and run commands there. The work is done by ArtyCode,
+  which has to be installed on that computer, under its allow, ask and deny rules and its sandbox. Every command and every edit waits for **Allow once**
+  in a window of the desktop app that shows the exact command or change. Files outside the folder and files that keep
+  secrets, such as `.env`, are refused, and an online model is only used after a clear warning. Without ArtyCode there is a
+  look-only file viewer. Needs this server version and a starfire Desktop newer than 1.2.0. See
+  [the desktop guide](desktop/README.md#6c-work-on-a-folder-on-this-computer).
 - **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
   messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
   window is named separately when known), the point where

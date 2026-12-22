@@ -12,6 +12,16 @@ const NOTICE_CHANNELS = {
   offered: 'starfire-web:reply-notice',
   ready: 'starfire-web:reply-ready',
 };
+const FILES_CHANNELS = {
+  offered: 'starfire-web:files',
+  open: 'starfire-web:files-open',
+  ask: 'starfire-web:files-ask',
+  stop: 'starfire-web:files-stop',
+  close: 'starfire-web:files-close',
+  event: 'starfire-web:files-event',
+};
+const FILES_OPEN_FIELDS = ['endpointId', 'model'];
+const FILES_ASK_FIELDS = ['text', 'endpointId', 'model', 'mode'];
 const LOOK_FIELDS = ['app'];
 const OPEN_FIELDS = ['url', 'browser'];
 const CONTROL_FIELDS = ['action', 'arguments'];
@@ -137,7 +147,37 @@ function registerReplyNotice({ ipcMain, controller, isMainWindow, onReplyReady }
   });
 }
 
+function registerFilesBridge({ ipcMain, controller, isMainWindow, consumeGesture, folder }) {
+  function isMainStarfirePage(event) {
+    return isMainWindow(event) && isStarfirePage(event.senderFrame, controller.get().address);
+  }
+
+  function handle(channel, fields, handler) {
+    ipcMain.handle(channel, async (event, request) => {
+      if (!isMainStarfirePage(event)) throw new Error(`Refused ${channel}: it did not come from the starfire page.`);
+      if (!isTextRequest(request, fields)) return refuseLook('That is not a request starfire Desktop knows.');
+      return handler(request, event);
+    });
+  }
+
+  ipcMain.on(FILES_CHANNELS.offered, (event) => {
+    event.returnValue = isMainStarfirePage(event);
+  });
+  handle(FILES_CHANNELS.open, FILES_OPEN_FIELDS, (request, event) => (
+    consumeGesture(event.sender) ? folder.open(request) : { ok: false, reason: 'click', error: 'Click in this window to open a folder.' }
+  ));
+  handle(FILES_CHANNELS.ask, FILES_ASK_FIELDS, (request) => folder.ask(request));
+  handle(FILES_CHANNELS.stop, [], () => folder.stop());
+  handle(FILES_CHANNELS.close, [], () => folder.close());
+}
+
+function sendFilesEvent({ window, address, value }) {
+  if (!window || window.isDestroyed()) return;
+  const frame = window.webContents.mainFrame;
+  if (isStarfirePage(frame, address)) frame.send(FILES_CHANNELS.event, value);
+}
+
 module.exports = {
-  WEB_CHANNELS, VERSION_CHANNEL, NOTICE_CHANNELS, isBridgeOffered, isStarfirePage, isPageBridgeChanged, registerWebBridge,
-  registerVersionAnswer, registerReplyNotice,
+  WEB_CHANNELS, VERSION_CHANNEL, NOTICE_CHANNELS, FILES_CHANNELS, isBridgeOffered, isStarfirePage, isPageBridgeChanged, registerWebBridge,
+  registerVersionAnswer, registerReplyNotice, registerFilesBridge, sendFilesEvent,
 };

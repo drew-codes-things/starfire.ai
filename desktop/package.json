@@ -35,6 +35,8 @@
       "main.js",
       "preload.js",
       "preload-web.js",
+      "preload-allow.js",
+      "preload-viewer.js",
       "src/**/*",
       "pages/**/*",
       "assets/**/*"

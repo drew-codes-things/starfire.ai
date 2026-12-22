@@ -217,6 +217,7 @@
                 <button class="icon-btn" type="button" id="plusBtn" title="Attach files and tools" aria-label="Attach files and tools" aria-haspopup="menu" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
                 <div class="menu up" id="plusMenu" role="menu" hidden>
                   <button type="button" role="menuitem" data-act="upload">Upload files</button>
+                  <button type="button" role="menuitem" data-act="folder" id="plusFolder" hidden>Work on a folder on this computer</button>
                   <button type="button" role="menuitem" data-act="knowledge">Attach knowledge (#)</button>
                   <button type="button" role="menuitem" data-act="prompts">Insert a prompt (/)</button>
                   <div class="menu-heading tools-only">Tools</div>
@@ -1310,6 +1311,8 @@
   <script src="chatMessages.js"></script>
   <script src="codeBlocks.js"></script>
   <script src="chatCards.js"></script>
+  <script src="desktopFilesLogic.js"></script>
+  <script src="desktopFiles.js"></script>
   <script src="chatSend.js"></script>
   <script src="helperTasks.js"></script>
   <script src="settings.js"></script>

@@ -15,7 +15,7 @@ const ABORTED_LOAD_CODE = -3;
 const SIGN_IN_HINT = 'Sign in to starfire, then ask again.';
 const EMPTY_QUESTION = 'Type a question first.';
 
-function createWindowManager({ electron, controller, pagesDir, preloadPath, webPreloadPath, iconPath }) {
+function createWindowManager({ electron, controller, pagesDir, preloadPath, webPreloadPath, iconPath, onMainLeft = () => {} }) {
   const { BrowserWindow, Notification, screen, shell } = electron;
   let main = null;
   let connect = null;
@@ -88,9 +88,15 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
       if (quitting || !controller.get().closeToTray) return;
       event.preventDefault();
       main.hide();
+      onMainLeft();
     });
+    main.webContents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) onMainLeft();
+    });
+    main.webContents.on('render-process-gone', () => onMainLeft());
     main.on('closed', () => {
       main = null;
+      onMainLeft();
       if (!quitting && !controller.get().closeToTray) electron.app.quit();
     });
     loadStarfire();
@@ -293,6 +299,7 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
     mainIsHidden,
     mainIsFocused,
     isMainContents,
+    mainWindow: () => main,
     consumeGesture,
     reloadMain,
     allWindows,
