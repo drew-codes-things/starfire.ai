@@ -26,6 +26,7 @@ import auth_routes
 import auto_model
 import browser_open
 import builtin_tools
+import chat_context
 import chat_session_store
 import code_check
 import desktop_control
@@ -2267,8 +2268,7 @@ async def chat_stream_endpoint(body: ChatBody):
         raise
     api_key = _api_key_for(endpoint.id, endpoint.provider)
 
-    DEFAULT_CONTEXT_BUDGET_TOKENS = 8192
-    num_ctx = fixed_context_for(endpoint.base_url, model) or (options or {}).get("num_ctx", DEFAULT_CONTEXT_BUDGET_TOKENS)
+    num_ctx = chat_context.trim_window(fixed_context_for(endpoint.base_url, model), options)
     messages = _message_times_for(endpoint, trim_to_budget(body.messages, num_ctx))
     ruled_connection = remote_rules.applies_to(endpoint, _all_endpoints)
     if ruled_connection:
@@ -2477,6 +2477,140 @@ async def update_chat_session(session_id: str, body: UpdateChatSessionBody):
     if not chat_sessions.update(session_id, **fields):
         raise HTTPException(404, "session not found")
     return {"ok": True}
+
+COMPACT_DECLINED = "The summary could not be made because the content checks declined it, so nothing was changed."
+COMPACT_NOT_HERE = "Arty keeps its own memory of this chat, so it cannot be compacted here. Pick another model to compact it."
+
+class ContextBody(BaseModel):
+    endpoint_id: str = ""
+    model: str = ""
+    system: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT_CHARS)
+    options: dict | None = None
+    enabled_mcp_servers: list[str] = []
+    enabled_builtin_tools: list[str] = []
+
+class CompactBody(BaseModel):
+    endpoint_id: str = ""
+    model: str = ""
+
+def _own_session_or_404(session_id: str):
+    session = chat_sessions.get(session_id)
+    if not session:
+        raise HTTPException(404, "session not found")
+    return session
+
+def _endpoint_and_model_for(session, endpoint_id: str, model: str):
+    endpoint_id, model = endpoint_id or session.endpoint_id, model or session.model
+    if endpoint_id and model:
+        endpoint_id, model = _renamed_or_refused(endpoint_id, model)
+    return (endpoints.get(endpoint_id) if endpoint_id else None), model
+
+def _reported_window(messages: list[dict]) -> int:
+    for message in reversed(messages):
+        usage = message.get("usage") if message.get("role") == "assistant" else None
+        window = usage.get("context_window") if isinstance(usage, dict) else None
+        if isinstance(window, int) and window > 0:
+            return window
+    return 0
+
+def _window_and_source(endpoint, model: str, options: dict | None, messages: list[dict]) -> tuple[int | None, str]:
+    fixed = fixed_context_for(endpoint.base_url, model) if endpoint else 0
+    chosen = (options or {}).get("num_ctx")
+    if fixed:
+        return fixed, "engine"
+    if isinstance(chosen, (int, float)) and not isinstance(chosen, bool) and chosen > 0:
+        return int(chosen), "chat setting"
+    if endpoint and endpoint.provider == OLLAMA_PROVIDER and config.num_ctx_for(model):
+        return config.num_ctx_for(model), "server setting"
+    reported = _reported_window(messages)
+    return (reported, "last reply") if reported else (None, "unknown")
+
+def _offered_tool_schemas(endpoint, model: str, body: ContextBody) -> list[dict]:
+    builtins = set(body.enabled_builtin_tools) - builtin_tools.DESKTOP_TOOLS
+    mcp_ids = set(body.enabled_mcp_servers)
+    provider = endpoint.provider if endpoint else ""
+    if not (builtins or mcp_ids) or _brings_own_tools(model) or not model_capabilities.supports_tools(provider, model):
+        return []
+    if endpoint and remote_rules.applies_to(endpoint, _all_endpoints):
+        builtins, mcp_ids = remote_rules.allowed_tools(builtins), set()
+    tier = model_capabilities.tool_tier(provider, model)
+    ctx = _tool_context(base_url=endpoint.base_url if endpoint else "", model=model, endpoint_id=endpoint.id if endpoint else "")
+    usable = builtin_tools.tools_for_account(model_capabilities.tools_for_tier(tier, builtins), ctx)
+    usable_mcp = mcp_ids if ctx.may_use_host_tools else set()
+    schemas = builtin_tools.schemas_for(usable) + mcp_manager.get_all_openai_schemas(usable_mcp)
+    cap = model_capabilities.tool_cap_for_tier(tier)
+    return schemas[:cap] if cap is not None else schemas
+
+@router.post("/chat/sessions/{session_id}/context")
+async def chat_context_breakdown(session_id: str, body: ContextBody):
+    session = _own_session_or_404(session_id)
+    endpoint, model = _endpoint_and_model_for(session, body.endpoint_id, body.model)
+    options = body.options if body.options is not None else session.params
+    window, source = _window_and_source(endpoint, model, options, session.messages)
+    fixed = fixed_context_for(endpoint.base_url, model) if endpoint else 0
+    system = body.system if body.system is not None else session.system_prompt
+    return {"session_id": session.id, "model": model,
+            **chat_context.context_breakdown(session.messages, _system_with_private_note(system, model),
+                                             _offered_tool_schemas(endpoint, model, body), window, source,
+                                             chat_context.trim_window(fixed, options), len(session.compactions))}
+
+async def _summary_reply(endpoint, model: str, messages: list[dict]) -> str:
+    from agent_loop import run_chat_collected
+
+    declined = await screen_checks.declined_request(model, messages)
+    if declined:
+        raise HTTPException(400, COMPACT_DECLINED)
+    api_key = _api_key_for(endpoint.id, endpoint.provider)
+    text = await run_chat_collected(endpoint.base_url, api_key, model, messages)
+    if screen_checks.checked_text(text, messages) != text:
+        raise HTTPException(400, COMPACT_DECLINED)
+    return text
+
+def _require_no_running_reply(session_id: str) -> None:
+    if reply_runs.running_for_session(user_data.current_user_id.get(), session_id):
+        raise HTTPException(409, "a reply is already being written in this chat")
+
+@router.post("/chat/sessions/{session_id}/compact")
+async def compact_chat_session(session_id: str, body: CompactBody):
+    session = _own_session_or_404(session_id)
+    _require_no_running_reply(session_id)
+    older = chat_context.older_messages(session.messages)
+    if not older or not chat_context.transcript_of(older):
+        raise HTTPException(400, "there are not enough earlier messages to compact yet")
+    endpoint, model = _endpoint_and_model_for(session, body.endpoint_id, body.model)
+    if not endpoint or not model:
+        raise HTTPException(400, "pick a model for this chat first")
+    if _is_the_arty_connection(endpoint) or remote_rules.applies_to(endpoint, _all_endpoints):
+        raise HTTPException(400, COMPACT_NOT_HERE)
+    _require_model(model, endpoint)
+    await _require_connection_up(endpoint)
+    await _require_listed_model(endpoint, model)
+    _take_generation()
+    try:
+        text = await _summary_reply(endpoint, model, [{"role": "user", "content": chat_context.summary_request_for(older)}])
+    except RuntimeError as failure:
+        _give_back_generation()
+        raise HTTPException(502, f"the model could not summarise this chat: {failure}") from failure
+    except HTTPException:
+        _give_back_generation()
+        raise
+    if not text.strip():
+        _give_back_generation()
+        raise HTTPException(502, "the model returned an empty summary, so nothing was changed")
+    _require_no_running_reply(session_id)
+    summary = chat_context.summary_message(text, model, len(older))
+    if not chat_sessions.compact(session_id, older, summary):
+        raise HTTPException(409, "the chat changed while it was being summarised, so nothing was changed")
+    return {"ok": True, "summarised": len(older), "messages": chat_sessions.get(session_id).messages}
+
+@router.post("/chat/sessions/{session_id}/compact/undo")
+async def undo_chat_compaction(session_id: str):
+    _own_session_or_404(session_id)
+    _require_no_running_reply(session_id)
+    restored = chat_sessions.undo_compaction(session_id)
+    if not restored:
+        raise HTTPException(409, "there is no compaction to undo, or the chat has changed since")
+    return {"ok": True, "restored": restored, "messages": chat_sessions.get(session_id).messages}
 
 @router.delete("/chat/sessions/{session_id}")
 async def delete_chat_session(session_id: str):

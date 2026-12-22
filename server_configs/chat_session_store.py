@@ -12,7 +12,8 @@ from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 TAG_QUERY_PREFIX = "tag:"
 MAX_TAG_LENGTH = 32
 MAX_KEPT_REPLY_DIGESTS = 1000
-SERVER_ONLY_FIELDS = frozenset({"id", "starfire_replies"})
+MAX_KEPT_COMPACTIONS = 5
+SERVER_ONLY_FIELDS = frozenset({"id", "starfire_replies", "compactions"})
 
 def reply_digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
@@ -40,6 +41,7 @@ class ChatSession:
     params: dict | None = None
     untrusted_content: bool = False
     starfire_replies: list[str] = field(default_factory=list)
+    compactions: list[dict] = field(default_factory=list)
     created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -66,6 +68,7 @@ class ChatSessionStore:
                 system_prompt=item.get("system_prompt"), params=item.get("params"),
                 untrusted_content=item.get("untrusted_content") is True,
                 starfire_replies=digests_in(item.get("starfire_replies")),
+                compactions=[c for c in item.get("compactions") or [] if isinstance(c, dict)],
                 created=item.get("created", ""), updated=item.get("updated", ""),
             ))
         return sessions
@@ -170,6 +173,36 @@ class ChatSessionStore:
         session.updated = datetime.now(timezone.utc).isoformat()
         self._save(sessions)
         return True
+
+    @holds_file_lock()
+    def compact(self, session_id: str, older: list[dict], summary: dict) -> bool:
+        sessions = self._load()
+        session = next((s for s in sessions if s.id == session_id), None)
+        if not session or not older or session.messages[:len(older)] != older:
+            return False
+        session.compactions = [*session.compactions,
+                               {"at": datetime.now(timezone.utc).isoformat(), "messages": older, "summary": summary}][-MAX_KEPT_COMPACTIONS:]
+        session.messages = [summary, *session.messages[len(older):]]
+        session.updated = datetime.now(timezone.utc).isoformat()
+        self._save(sessions)
+        return True
+
+    @holds_file_lock()
+    def undo_compaction(self, session_id: str) -> int:
+        sessions = self._load()
+        session = next((s for s in sessions if s.id == session_id), None)
+        if not session or not session.compactions:
+            return 0
+        latest = session.compactions[-1]
+        if not session.messages or session.messages[0] != latest.get("summary"):
+            return 0
+        session.messages = [*latest["messages"], *session.messages[1:]]
+        session.compactions = session.compactions[:-1]
+        digest = reply_digest(str(latest["summary"].get("content") or ""))
+        session.starfire_replies = [d for d in session.starfire_replies if d != digest]
+        session.updated = datetime.now(timezone.utc).isoformat()
+        self._save(sessions)
+        return len(latest["messages"])
 
     @holds_file_lock()
     def delete(self, session_id: str) -> bool:

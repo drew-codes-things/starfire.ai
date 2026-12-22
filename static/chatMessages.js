@@ -627,6 +627,7 @@ function chatStatsFollower() {
       clearTimeout(timer);
       timer = null;
       showChatStats();
+      scheduleContextRefresh();
     },
     redraw() {
       showChatStats(live);
@@ -647,6 +648,7 @@ function rerenderAll() {
   if (!messages.length) renderWelcome();
   showOpenApprovals();
   liveChatStats.redraw();
+  scheduleContextRefresh();
 }
 
 function rerenderInPlace() {

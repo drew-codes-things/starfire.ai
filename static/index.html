@@ -246,6 +246,18 @@
         <button class="icon-btn" id="controlsCloseBtn" type="button" title="Close chat controls" aria-label="Close chat controls"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="controls-body">
+        <div class="controls-label" id="contextLabel">Context</div>
+        <div class="context-view" id="contextView" aria-labelledby="contextLabel" aria-busy="false">
+          <p class="context-headline" id="contextHeadline" role="status">Open a saved chat to see how full its context is.</p>
+          <div class="context-meter" id="contextMeter" role="meter" aria-labelledby="contextLabel" aria-valuemin="0" aria-valuemax="100" hidden><span class="context-meter-used" id="contextMeterUsed"></span></div>
+          <ul class="context-rows" id="contextRows"></ul>
+          <ul class="context-notes settings-hint" id="contextNotes"></ul>
+          <div class="controls-actions">
+            <button class="btn ghost" id="compactBtn" type="button" disabled>Compact</button>
+            <button class="btn ghost" id="undoCompactBtn" type="button" hidden>Undo compact</button>
+          </div>
+        </div>
+
         <label class="controls-label" for="sysPrompt">System prompt</label>
         <textarea id="sysPrompt" class="settings-textarea" rows="5" placeholder="Optional system prompt…" spellcheck="false"></textarea>
         <p class="settings-hint" id="controlsScope" role="status"></p>
@@ -1277,6 +1289,7 @@
   <script src="providers.js"></script>
   <script src="uiLogic.js"></script>
   <script src="chatStatsLogic.js"></script>
+  <script src="chatContextLogic.js"></script>
   <script src="mcpSignInLogic.js"></script>
   <script src="answerGuard.js"></script>
   <script src="desktopUpdateLogic.js"></script>

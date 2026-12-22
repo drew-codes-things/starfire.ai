@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
+  messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
+  window is named separately when known), the point where
+  summarising is worth doing, and any older messages already left out of the prompt. **Compact** summarises all but
+  the last four messages into one kept summary with the chat's own model; the originals stay in the chat's record
+  and **Undo compact** puts them back (the last 5 compactions per chat are kept). Arty connections cannot be compacted here, as Arty keeps its own memory.
 - **Image service**: `IMAGE_SERVICE_URL` and `IMAGE_SERVICE_KEY_FILE` point `generate_image` at one image service
   (OpenAI-style `/v1/images/generations`, PNG in `b64_json`). When set it is the only place pictures come from: no
   ComfyUI, OpenAI or chat connection is tried, and a service that is down or refuses gives a plain error.

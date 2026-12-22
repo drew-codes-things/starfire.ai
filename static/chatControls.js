@@ -113,6 +113,7 @@ function chatOptions() {
 function toggleControls(force) {
   const panel = $('controlsPanel');
   panel.hidden = typeof force === 'boolean' ? !force : !panel.hidden;
+  if (!panel.hidden) refreshContextView();
   $('controlsBtn').classList.toggle('active', !panel.hidden);
   $('controlsScrim').hidden = panel.hidden || !isNarrowScreen();
 }
@@ -140,3 +141,106 @@ $('exportBtn').onclick = e => {
 $('exportMenu').querySelectorAll('[data-format]').forEach(btn => {
   btn.onclick = () => { $('exportMenu').hidden = true; exportChat(btn.dataset.format); };
 });
+
+const CONTEXT_REFRESH_DELAY_MS = 700;
+const NO_CONTEXT_YET = 'Open a saved chat to see how full its context is.';
+let contextRefreshTimer = null;
+let contextRequestNumber = 0;
+
+function currentContextRequestBody() {
+  const model = currentModel();
+  return contextRequestBody(model, chatOptions(), els.sysPrompt.value, enabledMcpServers, enabledBuiltinTools,
+    !!model && modelHasOwnTools(model), !!model && isAutoChoice(model));
+}
+
+function paintContextView(view) {
+  const shown = contextView(view);
+  const meter = $('contextMeter');
+  $('contextHeadline').textContent = shown.headline;
+  meter.hidden = shown.percent === null;
+  meter.className = 'context-meter ' + shown.state;
+  meter.setAttribute('aria-valuenow', String(shown.percent));
+  meter.setAttribute('aria-valuetext', shown.headline);
+  $('contextMeterUsed').style.width = shown.percent + '%';
+  $('contextRows').replaceChildren(...shown.rows.map(row => {
+    const item = document.createElement('li');
+    const name = document.createElement('span');
+    const amount = document.createElement('span');
+    name.textContent = row.label;
+    amount.textContent = row.text;
+    item.append(name, amount);
+    return item;
+  }));
+  $('contextNotes').replaceChildren(...shown.notes.map(note => {
+    const item = document.createElement('li');
+    item.textContent = note;
+    return item;
+  }));
+  $('compactBtn').disabled = !shown.canCompact || busy;
+  $('compactBtn').classList.toggle('ghost', !shown.suggestCompact);
+  $('undoCompactBtn').hidden = !shown.canUndo;
+}
+
+function paintNoContextView(text) {
+  $('contextHeadline').textContent = text;
+  $('contextMeter').hidden = true;
+  $('contextRows').replaceChildren();
+  $('contextNotes').replaceChildren();
+  $('compactBtn').disabled = true;
+  $('undoCompactBtn').hidden = true;
+}
+
+async function refreshContextView() {
+  if ($('controlsPanel').hidden) return;
+  if (!currentSessionId || isTemporaryChat()) {
+    paintNoContextView(NO_CONTEXT_YET);
+    return;
+  }
+  const requestNumber = ++contextRequestNumber;
+  const sessionId = currentSessionId;
+  try {
+    const view = await apiJson(`/api/chat/sessions/${sessionId}/context`, { method: 'POST', body: currentContextRequestBody() });
+    if (requestNumber === contextRequestNumber && sessionId === currentSessionId) paintContextView(view);
+  } catch (e) {
+    if (requestNumber === contextRequestNumber) paintNoContextView(`Could not read the context: ${e.message}`);
+  }
+}
+
+function scheduleContextRefresh() {
+  if ($('controlsPanel').hidden) return;
+  clearTimeout(contextRefreshTimer);
+  contextRefreshTimer = setTimeout(refreshContextView, CONTEXT_REFRESH_DELAY_MS);
+}
+
+async function changeCompaction(button, path, doneText, mergeResult) {
+  if (busy || !currentSessionId) return;
+  const sessionId = currentSessionId;
+  const view = $('contextView');
+  busy = true;
+  view.setAttribute('aria-busy', 'true');
+  button.disabled = true;
+  try {
+    const model = currentModel();
+    const picked = model && !isAutoChoice(model) ? { endpoint_id: model.endpoint_id, model: model.id } : {};
+    const result = await apiJson(`/api/chat/sessions/${sessionId}/${path}`, { method: 'POST', body: picked });
+    if (sessionId !== currentSessionId) return;
+    messages = mergeResult(messages, result);
+    rerenderAll();
+    showToast(doneText);
+  } catch (e) {
+    showToast(e.message, 'error');
+  } finally {
+    busy = false;
+    view.setAttribute('aria-busy', 'false');
+    await refreshContextView();
+    const next = [button, $('compactBtn'), $('controlsCloseBtn')].find(candidate => !candidate.hidden && !candidate.disabled);
+    next.focus();
+  }
+}
+
+$('compactBtn').onclick = () => changeCompaction($('compactBtn'), 'compact', 'Older messages were summarised. Undo compact brings them back.',
+  (local, result) => messagesAfterCompact(local, result.summarised, result.messages[0]));
+$('undoCompactBtn').onclick = () => changeCompaction($('undoCompactBtn'), 'compact/undo', 'The original messages are back.',
+  (local, result) => messagesAfterUndo(local, result.messages.slice(0, result.restored)));
+els.modelList.addEventListener('change', scheduleContextRefresh);
+els.sysPrompt.addEventListener('input', scheduleContextRefresh);
