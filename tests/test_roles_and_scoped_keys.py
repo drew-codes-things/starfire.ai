@@ -945,8 +945,8 @@ def test_a_finished_reply_is_only_saved_in_the_chat_of_an_account_that_may_chang
     placed = []
     monkeypatch.setattr(routes, "finished_reply", lambda chunks, model, endpoint_id: "hello")
     monkeypatch.setattr(routes, "chat_sessions", SimpleNamespace(
-        place_reply=lambda session_id, index, reply, trusted: placed.append(reply)))
-    run = SimpleNamespace(chunks=[], user_id=sam.user_id, session_id="s", reply_index=0)
+        place_reply=lambda session_id, index, reply, trusted, run_id: placed.append(reply)))
+    run = SimpleNamespace(id="run", chunks=[], user_id=sam.user_id, session_id="s", reply_index=0)
     routes._save_finished_reply("made-up")(run, True)
     assert placed == saved
 

@@ -13,6 +13,7 @@ const TOOL_TOGGLES = [
   ['toggleGenerateAudio', 'speech generation'],
   ['toggleGenerateVideo', 'video generation'],
   ['toggleGenerateDocument', 'document generation'],
+  ['toggleAskUser', 'questions from the model'],
   ['toggleGithubCli', 'github cli'],
   ['toggleEditFile', 'edit files (writes to disk)'],
   ['toggleRunShell', 'run shell (no sandbox)'],

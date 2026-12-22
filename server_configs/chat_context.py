@@ -1,5 +1,6 @@
 import json
 
+from ask_user import with_answers_told
 from context_budget import RESPONSE_RESERVE_TOKENS, estimate_tokens, trim_to_budget
 
 DEFAULT_WINDOW_TOKENS = 8192
@@ -36,10 +37,11 @@ def share_of(window: int | None, tokens: int) -> float | None:
 def context_breakdown(messages: list[dict], instructions: str | None, tool_schemas: list[dict],
                       window: int | None, window_source: str, trimming_window: int,
                       compactions_kept: int = 0) -> dict:
+    told = with_answers_told(messages)
     parts = {"instructions": text_tokens(instructions), "tools": tools_tokens(tool_schemas),
-             "messages": messages_tokens(messages)}
+             "messages": messages_tokens(told)}
     total = sum(parts.values())
-    kept = trim_to_budget(messages, trimming_window)
+    kept = trim_to_budget(told, trimming_window)
     older = older_messages(messages)
     return {
         "tokens": {**parts, "total": total},
@@ -51,7 +53,7 @@ def context_breakdown(messages: list[dict], instructions: str | None, tool_schem
         "summarise_from_tokens": round(trimming_window * SUMMARISE_FROM_SHARE),
         "summarise_suggested": total >= trimming_window * SUMMARISE_FROM_SHARE,
         "trims_at_tokens": max(trimming_window - RESPONSE_RESERVE_TOKENS, 0),
-        "messages_left_out": len(messages) - len(kept),
+        "messages_left_out": len(told) - len(kept),
         "message_count": len(messages),
         "compactable_messages": len(older),
         "keeps_recent_messages": KEEP_RECENT_MESSAGES,
@@ -67,7 +69,7 @@ def clipped(text: str) -> str:
 
 def transcript_of(messages: list[dict]) -> str:
     lines = []
-    for message in messages:
+    for message in with_answers_told(messages):
         content = message.get("content")
         speaker = SPEAKERS.get(message.get("role"))
         if speaker and isinstance(content, str) and content.strip():

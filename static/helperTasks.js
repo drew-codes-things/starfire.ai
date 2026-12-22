@@ -16,7 +16,7 @@ async function askHelper(model, prompt) {
 }
 
 function conversationExcerpt(count) {
-  return messages.slice(-count).map(m => `${m.role}: ${m.content}`).join('\n').slice(0, 2000);
+  return withAnswersTold(messages.slice(-count)).map(m => `${m.role}: ${m.content}`).join('\n').slice(0, 2000);
 }
 
 async function describeNewSession(sessionId, model) {

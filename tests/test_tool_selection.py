@@ -413,7 +413,7 @@ def test_the_log_says_how_much_was_sent_and_saved(monkeypatch, caplog):
     [line] = [record.getMessage() for record in caplog.records if record.getMessage().startswith("tools:")]
     full = chat_context.tools_tokens(FULL)
     sent = chat_context.tools_tokens(select("hi").tools())
-    assert f"sent 3 for {len(FULL)}" in line and f"about {sent} tokens, about {full - sent} saved" in line
+    assert f"sent 4 for {len(FULL)}" in line and f"about {sent} tokens, about {full - sent} saved" in line
 
 
 def fast_hash(password: str) -> str:

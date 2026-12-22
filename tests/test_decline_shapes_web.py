@@ -147,7 +147,7 @@ def test_an_assistant_message_starfire_did_not_store_is_checked_and_left_out(app
 def test_only_a_reply_written_under_arty_s_rules_is_trusted_later(app, connections, ruled, trusted):
     admin = login(app, "admin@example.com")
     session = admin.post("/api/chat/sessions", json={"messages": [{"role": "user", "content": "hello"}]}).json()
-    run = SimpleNamespace(chunks=[chat_stream._sse_line({"delta": "a reply"})], user_id=admin_id(),
+    run = SimpleNamespace(id="run-1", chunks=[chat_stream._sse_line({"delta": "a reply"})], user_id=admin_id(),
                           session_id=session["id"], reply_index=1)
     routes._save_finished_reply(REMOTE_A_MODEL, written_under_arty_s_rules=ruled)(run, True)
     with user_data.run_as(admin_id()):

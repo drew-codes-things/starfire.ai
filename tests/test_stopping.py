@@ -4,9 +4,11 @@ import os
 import pytest
 
 import agent_loop
+import auth_routes
 import chat_stream
 import file_edit_tool
 import host_sandbox
+import reply_keeping
 import routes
 import work_scope
 
@@ -132,7 +134,7 @@ def test_a_temporary_chat_ends_its_tool_when_its_page_stops_reading(monkeypatch)
 
     async def go():
         response = await routes._answer_after_the_checks(body, None, endpoint, body.model, body.messages, None, None, "",
-                                                         False)
+                                                         False, reply_keeping.SignIn(auth_routes.sessions, None, None))
 
         async def read():
             async for _ in response.body_iterator:

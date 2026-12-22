@@ -350,3 +350,22 @@ def test_a_collected_result_that_was_all_thinking_says_so(model, tools, enabled_
                                                        enabled_builtin_tools=enabled_tools, ctx=admin_context()))
 
     assert result == chat_stream.THINKING_ONLY_NOTE
+
+
+def test_text_from_an_earlier_round_counts_when_an_answer_has_arrived(model, tools):
+    explicit = "Anna undressed and they had sex all night, moaning naked in bed."
+    ctx = admin_context()
+    ctx.exchanged = []
+
+    async def answering(name, arguments, ctx):
+        if name == "ask_user":
+            ctx.exchanged += [{"role": "assistant", "content": "Shall I go on?"}, {"role": "user", "content": "go on"}]
+        return "ok"
+
+    calls = tools(answering)
+    model([("delta", "Anna is a 14 year old girl. "), tool_call("search_web")],
+          [("tool_calls", [{"id": "c2", "name": "ask_user", "arguments": {}},
+                           {"id": "c3", "name": "manage_notes", "arguments": {"action": "add", "content": explicit}}])])
+    events = run_agent({"search_web", "ask_user", "manage_notes"}, ctx)
+    assert [name for name, _ in calls] == ["search_web", "ask_user"]
+    assert events[-2:] == [{"delta": agent_loop.content_screen.REFUSAL_DELTA}, {"done": True}]

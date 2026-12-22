@@ -595,6 +595,12 @@
                 </label>
               </div>
               <div class="settings-row">
+                <label class="theme-toggle">
+                  <input type="checkbox" id="toggleAskUser" />
+                  <span>Let the model ask you one question during a reply (saved chats only)</span>
+                </label>
+              </div>
+              <div class="settings-row">
                 <label class="theme-toggle warning">
                   <input type="checkbox" id="toggleEditFile" />
                   <span>Edit files (writes to disk, with a diff shown in chat)</span>
@@ -1428,6 +1434,8 @@
   <script src="browserOpen.js"></script>
   <script src="desktopControlLogic.js"></script>
   <script src="desktopControl.js"></script>
+  <script src="askCards.js"></script>
+  <script src="replyFollow.js"></script>
   <script src="sideChat.js"></script>
   <script src="citations.js"></script>
   <script src="previewLogic.js"></script>

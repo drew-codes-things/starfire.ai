@@ -59,6 +59,7 @@ function renderDiffCard(resultJson) {
     printLine(outcome.text, outcome.cls);
     return;
   }
+  if (data.pending_id && openApprovals.has(data.pending_id)) return;
   const w = $('welcome');
   if (w) w.remove();
 
@@ -108,6 +109,7 @@ function renderDiffCard(resultJson) {
 }
 
 function renderShellApprovalCard(data) {
+  if (openApprovals.has(data.pending_id)) return;
   const w = $('welcome');
   if (w) w.remove();
   const card = document.createElement('div');

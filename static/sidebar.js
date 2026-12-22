@@ -296,7 +296,7 @@ async function downloadChat(session, format) {
     if (format === 'json') {
       downloadText(base + '.json', JSON.stringify([full], null, 2), 'application/json');
     } else {
-      const text = full.messages.map(m => '### ' + m.role + '\n\n' + (m.display ?? m.content)).join('\n\n---\n\n');
+      const text = withAnswersTold(full.messages).map(m => '### ' + m.role + '\n\n' + (m.display ?? m.content)).join('\n\n---\n\n');
       downloadText(base + '.md', text, 'text/plain');
     }
   } catch (e) {

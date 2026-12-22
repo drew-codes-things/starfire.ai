@@ -5,6 +5,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Callable
 
+from ask_user import with_answers_told
 from chat_session_store import ADDED_ANSWER_FIELD
 from thread_store import FINISHED, QUESTION, RUNNING
 
@@ -97,6 +98,6 @@ def quoted_message(heading: str, title: str, record, mark: dict | None) -> dict:
 
 
 def transcript_for(messages: list[dict], question: str) -> list[dict]:
-    said = [{"role": m["role"], "content": m["content"]} for m in messages
+    said = [{"role": m["role"], "content": m["content"]} for m in with_answers_told(messages)
             if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str) and m["content"]]
     return [*said, {"role": "user", "content": question}]

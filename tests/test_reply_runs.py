@@ -316,3 +316,174 @@ def test_a_started_reply_gives_its_chat_hold_back_and_runs_inside_its_own_scope(
         return seen == [run.scope], ended, stopped.finished, runs.chat_is_busy("u1", "c1")
 
     assert asyncio.run(scenario()) == (True, [False], True, False)
+
+
+async def slow_to_close(closing: asyncio.Event, let_go: asyncio.Event):
+    try:
+        yield line({"delta": "whole reply"})
+        yield line({"done": True})
+    finally:
+        closing.set()
+        await let_go.wait()
+
+
+@pytest.mark.parametrize("ending", ["stop", "sign out", "shutdown"])
+def test_a_reply_that_was_all_written_is_saved_whatever_happens_while_its_stream_closes(ending):
+    async def scenario():
+        runs, finished = ReplyRuns(), []
+        closing, let_go = asyncio.Event(), asyncio.Event()
+        reasons = ["signed out"] if ending == "sign out" else []
+        run = runs.start("u1", "s1", 1, slow_to_close(closing, let_go), lambda r, completed: finished.append(completed),
+                         reason_to_close=lambda: reasons[0] if reasons and closing.is_set() else "", recheck_seconds=0)
+        await asyncio.wait_for(closing.wait(), WAIT_SECONDS)
+        if ending == "stop":
+            assert runs.stop("u1", run.id) is False
+        elif ending == "shutdown":
+            run.task.cancel()
+        await asyncio.sleep(0.12)
+        let_go.set()
+        await asyncio.wait({run.task}, timeout=WAIT_SECONDS)
+        await asyncio.sleep(0.02)
+        return finished, finished_reply(run.chunks, MODEL), run.interrupted
+
+    finished, saved, interrupted = asyncio.run(scenario())
+    assert finished == [True] and interrupted is False
+    assert saved["content"] == "whole reply"
+
+
+def test_stop_does_not_replace_the_reason_a_reply_was_closed_for():
+    async def scenario():
+        runs = ReplyRuns()
+        run = runs.start("u1", "s1", 1, held_stream(asyncio.Event(), ["Hel"]), lambda r, c: None)
+        await asyncio.sleep(0)
+        run.closed_because = "signed out"
+        stopped = runs.stop("u1", run.id)
+        run.task.cancel()
+        await asyncio.wait({run.task}, timeout=WAIT_SECONDS)
+        return stopped, run.stopped, [json.loads(chunk.decode()[len("data:"):]) for chunk in run.chunks]
+
+    stopped, marked, events = asyncio.run(scenario())
+    assert (stopped, marked) == (False, False)
+    assert events[-1] == {"error": "signed out"}
+
+
+def test_an_error_in_the_sign_in_check_does_not_end_the_watch():
+    async def scenario():
+        runs, answers = ReplyRuns(), [OSError("locked"), "signed out"]
+
+        def reason():
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        run = runs.start("u1", "s1", 1, held_stream(asyncio.Event(), ["Hel"]), lambda r, c: None,
+                         reason_to_close=reason, recheck_seconds=0)
+        await asyncio.wait({run.task}, timeout=WAIT_SECONDS)
+        return run.finished, run.closed_because
+
+    assert asyncio.run(scenario()) == (True, "signed out")
+
+
+def test_the_watch_ends_with_its_reply():
+    async def scenario():
+        runs = ReplyRuns()
+        run = runs.start("u1", "s1", 1, one_part("done"), lambda r, c: None, reason_to_close=lambda: "",
+                         recheck_seconds=WAIT_SECONDS)
+        await asyncio.wait_for(run.task, WAIT_SECONDS)
+        await asyncio.sleep(0.02)
+        return run.watcher.cancelled()
+
+    assert asyncio.run(scenario()) is True
+
+
+def test_a_forgotten_chat_drops_its_finished_and_its_running_replies_only():
+    async def scenario():
+        runs, release = ReplyRuns(), asyncio.Event()
+        done = runs.start("u1", "s1", 1, one_part("done"), lambda r, c: None)
+        await asyncio.wait_for(done.task, WAIT_SECONDS)
+        running = runs.start("u1", "s1", 1, held_stream(release, ["x"]), lambda r, c: None)
+        other = runs.start("u1", "s2", 1, held_stream(release, ["x"]), lambda r, c: None)
+        others = runs.start("u2", "s1", 1, held_stream(release, ["x"]), lambda r, c: None)
+        await asyncio.sleep(0)
+        runs.forget_session("u1", "s1")
+        await asyncio.wait({running.task}, timeout=WAIT_SECONDS)
+        kept = [runs._runs.get(run.id) is not None for run in (done, running, other, others)]
+        release.set()
+        await asyncio.wait({other.task, others.task}, timeout=WAIT_SECONDS)
+        return kept, running.finished
+
+    assert asyncio.run(scenario()) == ([False, False, True, True], True)
+
+
+def test_a_finished_reply_takes_the_place_of_its_own_cut_short_note_only(tmp_path):
+    store = ChatSessionStore(str(tmp_path))
+    question, note = {"role": "user", "content": "q"}, {"role": "assistant", "content": "cut", "cutShort": True, "runId": "run-1"}
+    reply, later = {"role": "assistant", "content": "whole"}, {"role": "user", "content": "go on"}
+    cut = store.add(messages=[question, note, later])
+    assert store.place_reply(cut.id, 1, reply, run_id="run-2") is False
+    assert store.place_reply(cut.id, 1, reply) is False
+    assert store.place_reply(cut.id, 1, reply, run_id="run-1") is True
+    assert store.get(cut.id).messages == [question, reply, later]
+
+
+async def never_closing(closes_in_the_end: bool):
+    try:
+        yield line({"delta": "whole reply"})
+        yield line({"done": True})
+        if not closes_in_the_end:
+            await asyncio.Event().wait()
+    finally:
+        if closes_in_the_end:
+            await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("hangs_while_closing", [True, False])
+@pytest.mark.parametrize("ending", ["stop", "sign out"])
+def test_a_written_reply_whose_stream_never_closes_can_be_ended_and_is_kept(ending, hangs_while_closing):
+    async def scenario():
+        runs, finished, reasons = ReplyRuns(), [], []
+        run = runs.start("u1", "s1", 1, never_closing(hangs_while_closing), lambda r, completed: finished.append(completed),
+                         reason_to_close=lambda: "".join(reasons), recheck_seconds=0)
+        while not run.completed:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.02)
+        assert not run.finished
+        if ending == "stop":
+            runs.stop("u1", run.id)
+        else:
+            reasons.append("signed out")
+        await asyncio.wait({run.task}, timeout=1)
+        await asyncio.sleep(0.02)
+        ended = run.finished
+        run.task.cancel()
+        return ended, finished, [json.loads(chunk.decode()[len("data:"):]) for chunk in run.chunks]
+
+    ended, finished, streamed = asyncio.run(scenario())
+    assert ended is True and finished == [True]
+    assert streamed == [{"delta": "whole reply"}, {"done": True}]
+
+
+def test_a_forgotten_reply_cannot_be_replayed_while_it_is_still_closing():
+    async def scenario():
+        runs, closing, let_go = ReplyRuns(), asyncio.Event(), asyncio.Event()
+
+        async def held_open():
+            try:
+                yield line({"delta": "private"})
+                await asyncio.Event().wait()
+            finally:
+                closing.set()
+                await let_go.wait()
+
+        run = runs.start("u1", "s1", 1, held_open(), lambda r, c: None)
+        await asyncio.sleep(0.02)
+        before = runs.get("u1", run.id)
+        runs.forget_session("u1", "s1")
+        await asyncio.wait_for(closing.wait(), WAIT_SECONDS)
+        during, still_closing = runs.get("u1", run.id), not run.finished
+        let_go.set()
+        await asyncio.wait({run.task}, timeout=WAIT_SECONDS)
+        return before is run, during, still_closing
+
+    assert asyncio.run(scenario()) == (True, None, True)

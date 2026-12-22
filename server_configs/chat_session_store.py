@@ -23,6 +23,9 @@ def reply_digest(text: str) -> str:
 def digests_in(value) -> list[str]:
     return [digest for digest in value if isinstance(digest, str)] if isinstance(value, list) else []
 
+def is_cut_short_note_of(run_id: str, message) -> bool:
+    return bool(run_id) and isinstance(message, dict) and message.get("cutShort") is True and message.get("runId") == run_id
+
 def normalize_tag(tag: str) -> str:
     return " ".join(str(tag).strip().lower().split())[:MAX_TAG_LENGTH]
 
@@ -194,15 +197,19 @@ class ChatSessionStore:
         return True
 
     @holds_file_lock()
-    def place_reply(self, session_id: str, reply_index: int, reply: dict, trusted: bool = False) -> bool:
+    def place_reply(self, session_id: str, reply_index: int, reply: dict, trusted: bool = False,
+                    run_id: str = "") -> bool:
         sessions = self._load()
         session = next((s for s in sessions if s.id == session_id), None)
-        if not session or reply_index < 1 or len(session.messages) != reply_index:
+        if not session or reply_index < 1 or len(session.messages) < reply_index:
+            return False
+        placed = session.messages[reply_index:reply_index + 1]
+        if placed and not is_cut_short_note_of(run_id, placed[0]):
             return False
         asked = session.messages[reply_index - 1]
         if not isinstance(asked, dict) or asked.get("role") != "user":
             return False
-        session.messages.append(reply)
+        session.messages[reply_index:reply_index + 1] = [reply]
         if trusted:
             session.starfire_replies = [*session.starfire_replies, reply_digest(str(reply.get("content") or ""))][
                 -MAX_KEPT_REPLY_DIGESTS:]

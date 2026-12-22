@@ -2281,15 +2281,20 @@ class StreamAndWholeGuard:
         return self.streamed.finish() or reply_crosses_the_line("".join(self.pieces), self.context, self.request)
 
 
-async def guarded_stream(generator, context: str, payload_of, line_for, request: str | None = None):
-    guard = StreamAndWholeGuard(context, request)
+async def guarded_stream(generator, context: str, payload_of, line_for, request: str | None = None,
+                         context_after_an_answer=None):
+    guards = [StreamAndWholeGuard(context, request)]
     try:
         async for chunk in generator:
             payload = payload_of(chunk)
             delta = payload.get("delta") if payload is not None else None
-            crossed = guard.add(delta) if isinstance(delta, str) else False
+            crossed = isinstance(delta, str) and any([guard.add(delta) for guard in guards])
             if not crossed and payload is not None and payload.get("done"):
-                crossed = guard.finish()
+                crossed = any([guard.finish() for guard in guards])
+            answered = context_after_an_answer(payload, guards[0].pieces) \
+                if context_after_an_answer and payload is not None else None
+            if answered:
+                guards.append(StreamAndWholeGuard(*answered))
             if crossed:
                 yield line_for({"delta": REFUSAL_DELTA})
                 yield line_for({"done": True})

@@ -33,6 +33,10 @@ async function persistSession() {
         ...(folderId ? { folder_id: folderId } : {}),
       }),
     });
+    if (r.status === 409) {
+      setTimeout(showRefusedSave, 0);
+      return;
+    }
     try { localStorage.removeItem('sf_draft_messages'); } catch (_) {}
     refreshSidebar();
     if (!r.ok) return;
@@ -55,7 +59,7 @@ async function restoreSession() {
         showModelChoice(session);
         rerenderAll();
         onChatChanged();
-        followRunningReply(session.running_reply);
+        followSession(session);
         return;
       }
     } catch (_) {}
@@ -169,7 +173,7 @@ function assistantMessage(text, model, readUntrusted, record) {
 }
 
 function apiMessages(list) {
-  return list.map(m => {
+  return withAnswersTold(list).map(m => {
     const message = { role: m.role, content: m.role === 'assistant' ? withoutCutOffNote(m.content) : m.content };
     if (m.attachments && m.attachments.length) message.attachments = m.attachments.map(a => a.id);
     const sent = sentSeconds(m.created);
@@ -318,6 +322,7 @@ async function readReplyFrames(reader, onEvent) {
 
 function showToolResult(toolResult) {
   const toolName = toolResult.name;
+  if (toolName === 'ask_user') return;
   if (toolName === 'edit_file') {
     renderDiffCard(toolResult.result);
   } else if (toolName === 'generate_image' || toolName === 'generate_audio' || toolName === 'generate_document' || toolName === 'find_image') {
@@ -358,6 +363,11 @@ function endTurnStoppedBeforeReply(model) {
   hideArtyWait();
 }
 
+function showReplyWithoutText(index, message) {
+  messages[index] = message;
+  rerenderAll();
+}
+
 async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }) {
   const typing = showTypingIndicator(modelDisplayName(model));
 
@@ -388,11 +398,26 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
   let readUntrusted = false;
   let streamError = null;
   const sources = [];
+  let sawDone = false;
   let stoppedElsewhere = false;
+  const asked = {};
 
   const onEvent = obj => {
     if (turn.stopped) return;
-    if (obj.reply) {
+    if (obj.done) {
+      sawDone = true;
+    } else if (obj.stopped) {
+      stoppedElsewhere = true;
+    } else if (obj.question) {
+      replyStarted = true;
+      hideArtyWait();
+      typing.remove();
+      noteQuestionOnRecord(asked, obj);
+      showQuestion(obj.question, closed => noteQuestionOnRecord(asked, closed));
+    } else if (obj.question_closed) {
+      noteQuestionOnRecord(asked, obj);
+      closeQuestion(obj.question_closed);
+    } else if (obj.reply) {
       turn.setReplyId(obj.reply.id);
       replyStarted = true;
     } else if (obj.model_choice) {
@@ -441,15 +466,14 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
       sources.push(...obj.sources);
     } else if (obj.untrusted_read) {
       readUntrusted = true;
-    } else if (obj.stopped) {
-      stoppedElsewhere = true;
     } else if (obj.error) {
       streamError = obj.error;
     }
   };
   const replyRecordNow = () => {
-    const cited = citedSources(renderer.text(), sources);
-    return { ...replyRecord(replyMeter), ...(autoRole ? { auto: autoRole } : {}), ...(cited.length ? { sources: cited } : {}) };
+    const cited = citedSources(renderer ? renderer.text() : '', sources);
+    return { ...replyRecord(replyMeter), ...(autoRole ? { auto: autoRole } : {}),
+      ...(cited.length ? { sources: cited } : {}), ...asked };
   };
 
   try {
@@ -463,6 +487,10 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
 
     if (streamError) throw Object.assign(new Error(streamError), { fromServer: true });
     if (stoppedElsewhere) throw Object.assign(new Error('stopped'), { name: 'AbortError' });
+    if (turn.replyId && !turn.stopped && !sawDone) {
+      await recoverBrokenReply(aiIdx, renderer ? renderer.text() : '');
+      return;
+    }
 
     if (aiLine) {
       renderer.finish();
@@ -480,6 +508,8 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
       else if (callModeActive()) speakThenListen(withoutCutOffNote(fullText));
       else if (prefs.autoSpeak) speakText(withoutCutOffNote(fullText));
       if (prefs.followUps && aiRow && !callModeActive()) showFollowUps(aiRow, replyModel);
+    } else if (wasAnswered(asked.question)) {
+      showReplyWithoutText(aiIdx, assistantMessage(ANSWER_KEPT_NOTE, replyModel, readUntrusted, replyRecordNow()));
     }
     await persistSession();
     if (fullText) tellDesktopTheReplyIsReady(window);
@@ -490,9 +520,8 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
     const aborted = e.name === 'AbortError';
     if (speaker && aborted) speaker.stop();
     if (!aborted && !e.fromServer && replyStarted && turn.replyId) {
-      rerenderAll();
       setStatus('error', 'connection lost');
-      printLine('the connection dropped, but the reply is still being written: open this chat again to see it', 'info');
+      await recoverBrokenReply(aiIdx, renderer ? renderer.text() : '');
       return;
     }
     if (gotToken && aiLine) {
@@ -507,6 +536,8 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
           { ...replyRecordNow(), ...(aborted ? { stopped: true } : {}) });
         if (aiActions) addActionButtons('ai', aiRow, aiActions, aiIdx);
       }
+    } else if (wasAnswered(asked.question)) {
+      showReplyWithoutText(aiIdx, assistantMessage(ANSWER_KEPT_NOTE, replyModel, readUntrusted, replyRecordNow()));
     } else if (!aborted) {
       giveBack();
     }
@@ -521,6 +552,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
     if (callModeActive()) setTimeout(() => speakThenListen("Sorry, that didn't work. Try again."), 0);
   } finally {
     typing.remove();
+    forgetOpenQuestions();
     liveChatStats.stop();
     releaseComposer();
     hideArtyWait();
@@ -631,7 +663,7 @@ function exportChat(format = 'md') {
   }
   const separator = format === 'md' ? '\n\n---\n\n' : '\n\n';
   const heading = m => format === 'md' ? '### ' + m.role : m.role.toUpperCase() + ':';
-  const text = messages.map(m => heading(m) + '\n\n' + (m.display ?? m.content)).join(separator);
+  const text = withAnswersTold(messages).map(m => heading(m) + '\n\n' + (m.display ?? m.content)).join(separator);
   downloadText(base + '.' + format, text, 'text/plain');
 }
 
@@ -821,7 +853,7 @@ async function openSession(id) {
     closePreview();
     closeSettings();
     onChatChanged();
-    followRunningReply(session.running_reply);
+    followSession(session);
   } catch (e) {
     printLine('error: could not open chat - ' + e.message, 'err');
   }

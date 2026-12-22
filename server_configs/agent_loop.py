@@ -4,6 +4,7 @@ import itertools
 import json
 import logging
 
+import ask_user
 import builtin_tools
 import chat_context
 import content_screen
@@ -23,7 +24,7 @@ EDIT_TOOL = "edit_file"
 UNTRUSTED_READ_EVENT = {"untrusted_read": True}
 TOOL_RESULT_DISPLAY_CHARS = 2000
 FAILED_AFTER_TOOLS = "failed_after_tools"
-TOOLS_STOPPED_WITH_THE_REPLY = frozenset({builtin_tools.CONTROL_TOOL})
+TOOLS_STOPPED_WITH_THE_REPLY = frozenset({builtin_tools.CONTROL_TOOL, "deep_research"})
 STOP_CONFIRM_SECONDS = 3
 FAILED_AFTER_TOOLS_NOTE = "\n\n(The model stopped with an error after the tools ran, so this reply ends here.)"
 UNNAMED_MODEL_ERROR = "the model stopped with an error that gave no detail"
@@ -31,6 +32,13 @@ UNNAMED_MODEL_ERROR = "the model stopped with an error that gave no detail"
 logger = logging.getLogger(__name__)
 COLLECTED_CUT_OFF_NOTE = "\n\n(This result was cut off at the length limit.)"
 LIVE_CUT_OFF_NOTES = (CUT_OFF_NOTE, THINKING_ONLY_NOTE)
+
+def _calls_cross_the_line(text: str, tool_calls: list[dict], messages: list[dict], written: list[str],
+                          exchanged: list[dict]) -> bool:
+    before_the_answer = [{"role": "assistant", "content": "".join(written)}] if exchanged else []
+    conversation = [*messages, *before_the_answer, *exchanged]
+    return content_screen.calls_cross_the_line(text, tool_calls, screen_checks.reply_context(conversation),
+                                               screen_checks.request_of(conversation))
 
 async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, messages: list[dict],
                                system: str | None, options: dict | None, enabled_server_ids: set[str],
@@ -52,6 +60,7 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
     working_messages = list(messages)
     free_loading_rounds = 0
     tools_have_run = False
+    written: list[str] = []
     if builtin_tools.has_read_untrusted_content(ctx):
         yield _sse_line(UNTRUSTED_READ_EVENT)
 
@@ -86,8 +95,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
             yield _sse_line({"done": True})
             return
 
-        if content_screen.calls_cross_the_line(text, tool_calls, screen_checks.reply_context(messages),
-                                            screen_checks.request_of(messages)):
+        judged_with = list(getattr(ctx, "exchanged", ()))
+        if _calls_cross_the_line(text, tool_calls, messages, written, judged_with):
             yield _sse_line({"delta": content_screen.REFUSAL_DELTA})
             yield _sse_line({"done": True})
             return
@@ -111,6 +120,13 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
         })
 
         for call in tool_calls:
+            exchanged = list(getattr(ctx, "exchanged", ()))
+            if exchanged != judged_with:
+                judged_with = exchanged
+                if _calls_cross_the_line(text, tool_calls, messages, written, exchanged):
+                    yield _sse_line({"delta": content_screen.REFUSAL_DELTA})
+                    yield _sse_line({"done": True})
+                    return
             if selection and call["name"] == tool_selection.LOADER_NAME:
                 working_messages.append({
                     "role": "tool", "tool_call_id": call["id"], "content": selection.load(call["arguments"]),
@@ -142,9 +158,14 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
             if (builtin_tools.reads_untrusted_content(call["name"], call["arguments"])
                     and builtin_tools.mark_untrusted_content_read(ctx)):
                 yield _sse_line(UNTRUSTED_READ_EVENT)
+            if getattr(ctx, "ends_reply_with", ""):
+                yield _sse_line({"delta": "\n\n" + ctx.ends_reply_with})
+                yield _sse_line({"done": True})
+                return
             working_messages.append({
                 "role": "tool", "tool_call_id": call["id"], "content": result,
             })
+        written.append(text)
         for image in builtin_tools.take_screen_images(ctx):
             working_messages.append(await _screen_message(base_url, image, ctx))
         if free_loading_rounds == tool_selection.MAX_FREE_LOADING_ROUNDS:
@@ -203,6 +224,7 @@ def _mcp_server_id(tool_name: str) -> str:
     return tool_name.split("__", 2)[1] if tool_name.count("__") >= 2 else ""
 
 def _refuse_mcp_call(tool_name: str, ctx: "builtin_tools.ToolContext", usable_server_ids: frozenset[str]) -> str | None:
+    builtin_tools.read_rights_again(ctx)
     if not ctx.may_use_host_tools or not builtin_tools.role_allows_tool(ctx, tool_name, changes_something=True):
         return "error: only an admin account can use MCP server tools, because they act on the server"
     server_id = _mcp_server_id(tool_name)
@@ -244,9 +266,12 @@ async def _execute_tool(call: dict, ctx: "builtin_tools.ToolContext", usable_ser
             yield "result", task.result()
             return
     finally:
-        stopping = scope is not None and (scope.stop_requested or scope.ends_with_its_reader)
-        if not task.done() and (stopping or call.get("name") in TOOLS_STOPPED_WITH_THE_REPLY):
-            task.cancel()
+        if not task.done():
+            ctx.reply_stopped = True
+            stopping = scope is not None and (scope.stop_requested or scope.ends_with_its_reader)
+            waits_for_the_person = getattr(ctx, "waiting_on_the_person", 0)
+            if stopping or waits_for_the_person or call.get("name") in TOOLS_STOPPED_WITH_THE_REPLY:
+                task.cancel()
             if stopping:
                 await _confirm_stopped(task, call.get("name"), scope)
 
@@ -265,7 +290,7 @@ async def run_chat_collected(base_url: str, api_key: str | None, model: str, mes
                               think: bool | None = None, max_tools: int | None = None,
                               notes_cut_off: bool = True) -> str:
     enabled_server_ids = enabled_server_ids or set()
-    enabled_builtin_tools = set(enabled_builtin_tools or ()) - builtin_tools.DESKTOP_TOOLS
+    enabled_builtin_tools = set(enabled_builtin_tools or ()) - builtin_tools.DESKTOP_TOOLS - {ask_user.TOOL}
 
     text_parts: list[str] = []
     error: str | None = None

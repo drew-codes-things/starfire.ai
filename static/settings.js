@@ -737,6 +737,13 @@ settingsEls.toggleGenerateDocument.addEventListener('change', () => {
   saveEnabledBuiltinTools();
 });
 
+settingsEls.toggleAskUser.checked = enabledBuiltinTools.has('ask_user');
+settingsEls.toggleAskUser.addEventListener('change', () => {
+  if (settingsEls.toggleAskUser.checked) enabledBuiltinTools.add('ask_user');
+  else enabledBuiltinTools.delete('ask_user');
+  saveEnabledBuiltinTools();
+});
+
 settingsEls.toggleEditFile.checked = enabledBuiltinTools.has('edit_file');
 settingsEls.editApprovalRow.hidden = !settingsEls.toggleEditFile.checked;
 settingsEls.toggleEditFile.addEventListener('change', () => {

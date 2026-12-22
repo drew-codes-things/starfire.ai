@@ -10,6 +10,7 @@ from auth import (ACCOUNT_LOCKOUT_SECONDS, ACCOUNT_MAX_FAILED_LOGINS, LOGIN_ATTE
                   current_user, forget_legacy_cookie, normalise_email, parse_networks, request_host,
                   all_session_tokens, set_session_cookie)
 import access
+import account_work
 import account_creation
 import permissions
 from app_keys import AppKeyStore
@@ -251,6 +252,11 @@ def create_user(body: NewUserRequest, request: Request):
     return user.public()
 
 
+def _end_every_way_in(user_id: str) -> None:
+    sessions.revoke_all_for(user_id)
+    app_keys.revoke_all_for(user_id)
+
+
 @router.patch("/users/{user_id}")
 def update_user(user_id: str, body: UpdateUserRequest, request: Request):
     with managing(request) as actor:
@@ -264,10 +270,11 @@ def update_user(user_id: str, body: UpdateUserRequest, request: Request):
         except AccountError as error:
             raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
         if user.disabled:
-            sessions.revoke_all_for(user.id)
-            app_keys.revoke_all_for(user.id)
+            _end_every_way_in(user.id)
         if user.role != before.role:
             actor.record("changed account %s from role %s to %s", user.id, before.role, user.role)
+    if user.disabled:
+        account_work.end_everything_of(user.id, account_work.ACCOUNT_CLOSED)
     return user.public()
 
 
@@ -287,6 +294,7 @@ def reset_user_password(user_id: str, body: ResetPasswordRequest, request: Reque
             app_keys.revoke_all_for(user_id)
         if removed:
             logger.info("password reset by %s removed %d passkey(s) of account %s", actor.user.email, removed, user_id)
+    account_work.end_everything_of(user_id, account_work.PASSWORD_CHANGED)
     return {"ok": True}
 
 
@@ -296,16 +304,26 @@ def delete_user(user_id: str, request: Request):
         if user_id == actor.user.id:
             raise HTTPException(status_code=400, detail="you can't delete your own account")
         reachable(actor, user_id)
+        _deletable_or_refused(user_id)
+        _end_every_way_in(user_id)
+    account_work.end_everything_of(user_id, account_work.ACCOUNT_CLOSED)
+    with managing(request) as actor:
+        reachable(actor, user_id)
         return _delete_account(user_id)
 
 
-def _delete_account(user_id: str) -> dict:
+def _deletable_or_refused(user_id: str) -> User:
     try:
         target = users.deletable(user_id)
     except AccountError as error:
         raise HTTPException(status_code=400, detail=str(error))
     if target is None:
         raise HTTPException(status_code=404, detail="no such account")
+    return target
+
+
+def _delete_account(user_id: str) -> dict:
+    target = _deletable_or_refused(user_id)
     try:
         _remove_everything_but_the_login(target)
         users.delete(user_id)
@@ -319,8 +337,7 @@ def _delete_account(user_id: str) -> dict:
 
 
 def _remove_everything_but_the_login(target: User) -> None:
-    sessions.revoke_all_for(target.id)
-    app_keys.revoke_all_for(target.id)
+    _end_every_way_in(target.id)
     registry = _registry()
     user_dir = registry.dir_for(target.id) if registry is not None else None
     account_creation.remove_account_leftovers(config.data_dir, target.id, target.email, user_dir)
@@ -353,6 +370,7 @@ def change_password(body: PasswordRequest, request: Request, response: Response)
         if str(error) != WRONG_CURRENT_PASSWORD:
             password_change_limiter.reset(user.id)
         raise HTTPException(status_code=400, detail=str(error))
+    account_work.end_everything_of(user.id, account_work.PASSWORD_CHANGED)
     password_change_limiter.reset(user.id)
     try:
         new_token = _start_session(request, response, user.id, lambda: users.is_unchanged(changed))

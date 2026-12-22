@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import browser_open
 import comfyui_client
 import date_parsing
+import ask_user
 import citations
 import deep_research
 import desktop_control
@@ -409,6 +410,7 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    ask_user.SCHEMA,
 ]
 
 _TOOL_NAMES = {t["function"]["name"] for t in TOOL_SCHEMAS}
@@ -468,6 +470,7 @@ class ToolContext:
     require_shell_approval: bool = True
     may_use_host_tools: bool = False
     tool_permission: Callable[[str], bool] | None = None
+    host_tools_permission: Callable[[], bool] | None = None
     picture_permission: Callable[[], bool] | None = None
     image_service: image_service.ImageService | None = None
     untrusted_read: bool = False
@@ -484,6 +487,14 @@ class ToolContext:
     run_task_now: Callable[[ScheduledTask], Awaitable[str | None]] | None = None
     sources: citations.Ledger = field(default_factory=citations.Ledger)
     account_memory: MemoryStore | None = None
+    chat_session_id: str = ""
+    questions_asked: int = 0
+    waiting_on_the_person: int = 0
+    reply_stopped: bool = False
+    exchanged: list[dict] = field(default_factory=list)
+    check_answer: Callable[[list[dict]], Awaitable[str | None]] | None = None
+    keep_answer: Callable[[dict], None] | None = None
+    ends_reply_with: str = ""
 
     async def emit(self, event: dict) -> None:
         if self.events is not None:
@@ -540,21 +551,45 @@ def _too_long_for_a_card(name: str) -> str:
     return (f"error: this {name} call is too long to show in full on an approval card "
             f"(over {MAX_APPROVAL_SUMMARY_CHARS} characters), so it was not run")
 
+def read_rights_again(ctx: ToolContext) -> None:
+    permission = getattr(ctx, "host_tools_permission", None)
+    if permission and not permission():
+        ctx.may_use_host_tools = False
+
+def _is_for_admins(name: str) -> bool:
+    return name in HOST_TOOLS or name in DESKTOP_TOOLS or is_mcp_tool(name)
+
+def _reply_stopped(ctx: ToolContext) -> bool:
+    return bool(getattr(ctx, "reply_stopped", False))
+
 async def wait_for_approval(ctx: ToolContext, tool: str, shown: str, what: str, cwd: str | None = None,
                             unsandboxed: bool = False) -> str | None:
     if not can_ask_the_user(ctx):
         return NO_ONE_TO_ASK
+    stopped = f"error: the reply was stopped, so {what} was not run"
+    if _reply_stopped(ctx):
+        return stopped
     untrusted = has_read_untrusted_content(ctx)
     pending_id = shell_tool.stage(shown, cwd, owner=user_data.current_user_id.get(), tool=tool, untrusted=untrusted,
                                   unsandboxed=unsandboxed)
-    await ctx.emit({"shell_pending": {"pending_id": pending_id, "command": shown, "cwd": cwd or "",
-                                      "tool": tool, "untrusted": untrusted, "unsandboxed": unsandboxed}})
-    decision = await shell_tool.wait_for_decision(pending_id)
+    ctx.waiting_on_the_person = getattr(ctx, "waiting_on_the_person", 0) + 1
+    try:
+        await ctx.emit({"shell_pending": {"pending_id": pending_id, "command": shown, "cwd": cwd or "",
+                                          "tool": tool, "untrusted": untrusted, "unsandboxed": unsandboxed}})
+        decision = await shell_tool.wait_for_decision(pending_id)
+    finally:
+        ctx.waiting_on_the_person -= 1
+        shell_tool.withdraw(pending_id)
+    if _reply_stopped(ctx):
+        return stopped
     if decision is None:
         return (f"error: the user did not approve {what} within "
                 f"{shell_tool.APPROVAL_TIMEOUT_SECONDS // 60} minutes, so it was not run")
     if not decision:
         return f"error: the user rejected {what}, so it was not run"
+    read_rights_again(ctx)
+    if _is_for_admins(tool) and not ctx.may_use_host_tools:
+        return f"error: this account is no longer an admin account, so {what} was not run"
     return refusal_by_rights(tool, True, ctx)
 
 async def approve_after_untrusted_content(name: str, arguments: dict, ctx: ToolContext) -> str | None:
@@ -629,6 +664,7 @@ async def call_builtin_tool(name: str, arguments: dict, ctx: ToolContext) -> str
     malformed = _malformed_arguments(arguments)
     if malformed:
         return malformed
+    read_rights_again(ctx)
     refusal = refusal_by_rights(name, changes_state(name, arguments), ctx)
     if refusal is None and name not in TOOLS_THAT_ASK_FOR_THEMSELVES:
         approve = _approve_account_memory if _writes_account_memory_from_a_project(name, arguments, ctx) \
@@ -636,6 +672,8 @@ async def call_builtin_tool(name: str, arguments: dict, ctx: ToolContext) -> str
         refusal = await approve(name, arguments, ctx)
     if refusal:
         return refusal
+    if name == ask_user.TOOL:
+        return await ask_user.ask(arguments, ctx)
     if name == "manage_memory":
         if ctx.account_memory is not None:
             return await _manage_project_memory(arguments, ctx)

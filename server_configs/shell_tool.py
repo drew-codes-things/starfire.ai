@@ -52,6 +52,10 @@ async def wait_for_decision(pending_id: str) -> bool | None:
         _pending.pop(pending_id, None)
 
 
+def withdraw(pending_id: str) -> None:
+    _pending.pop(pending_id, None)
+
+
 def resolve(pending_id: str, approved: bool, owner: str | None) -> bool:
     entry = _pending.get(pending_id)
     if not entry or entry["owner"] != owner or entry["future"].done():

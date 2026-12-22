@@ -102,6 +102,7 @@ ROUTES_BY_NEED = {
         "POST /api/pending-edits/{edit_id}/reject", "GET /api/comfyui/status", "GET /api/custom-workflows",
         "POST /api/citations/check-page", "POST /api/threads/{thread_id}/stop", "GET /api/desktop-files/model",
         "POST /api/desktop-files/chat/completions", "GET /api/tool-selection", "PUT /api/tool-selection",
+        "POST /api/chat/questions/{question_id}/answer",
     ),
     ("chats.read",): (
         "GET /api/chat/sessions", "GET /api/chat/sessions/export", "GET /api/chat/tags",
@@ -234,6 +235,7 @@ TOOL_NEEDS = {
     "manage_email": ("email.read", "email.write"),
     "manage_notes": ("notes.read", "notes.write"),
     "search_web": (CHAT, CHAT),
+    "ask_user": (CHAT, CHAT),
     "deep_research": (CHAT, CHAT),
     "find_image": (MAKE_MEDIA, MAKE_MEDIA),
     "generate_image": ("media.write", "media.write"),

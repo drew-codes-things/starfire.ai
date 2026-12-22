@@ -5,6 +5,7 @@ import secrets
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
+import account_work
 import auth_routes
 from auth import (MAX_FIELD_CHARS, LoginLimiter, User, accepted_session_token, client_address,
                   new_session_token, request_host)
@@ -248,7 +249,10 @@ def rename_passkey(passkey_id: str, body: NameRequest, request: Request):
 @router.delete("/passkeys")
 def remove_other_passkeys(request: Request):
     user, token = _confirmed_user(request), _session_token(request)
-    removed = end_every_sign_in(auth_routes.sessions, _store(), user.id, except_token=token)
+    try:
+        removed = end_every_sign_in(auth_routes.sessions, _store(), user.id, except_token=token)
+    finally:
+        account_work.end_everything_of(user.id, account_work.SIGNED_OUT_EVERYWHERE)
     logger.info("%s removed %d other passkey(s) and ended every other session from %s", user.email, removed,
                 _address(request))
     return {"removed": removed}

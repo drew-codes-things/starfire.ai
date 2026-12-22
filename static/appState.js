@@ -257,6 +257,7 @@ const settingsEls = {
   toggleGenerateImage: $('toggleGenerateImage'),
   toggleGenerateAudio: $('toggleGenerateAudio'),
   toggleGenerateDocument: $('toggleGenerateDocument'),
+  toggleAskUser: $('toggleAskUser'),
   toggleEditFile: $('toggleEditFile'),
   editApprovalRow: $('editApprovalRow'),
   toggleEditApproval: $('toggleEditApproval'),

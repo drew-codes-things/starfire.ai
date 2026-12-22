@@ -225,13 +225,13 @@ def user_words(messages: list[dict]) -> list[str]:
             if message.get("role") == "user" and isinstance(message.get("content"), str)]
 
 
-def turn_keys(messages: list[dict]) -> list[str]:
+def turn_keys(messages: list[dict], answered: frozenset[tuple[str, str]] = frozenset()) -> list[str]:
     keys, reply_before = [], ""
     for message in messages:
         content = message.get("content")
         if message.get("role") == "assistant":
             reply_before = content
-        elif message.get("role") == "user" and isinstance(content, str):
+        elif message.get("role") == "user" and isinstance(content, str) and (reply_before, content) not in answered:
             keys.append(hashlib.sha256(json.dumps([reply_before, content]).encode()).hexdigest())
     return keys
 

@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt, model_validator
 
 import access
+import account_work
 import arty_account
 import auth_routes
 import caller_watch
@@ -69,6 +70,7 @@ OPENAI_MESSAGE_FIELDS = frozenset({"role", "content", "name", "tool_calls", "too
 NOT_VALID = "this app key is not valid: it is wrong, revoked or expired, or its account is closed"
 NO_MODELS_AREA = "this app key may not use models: that area was not chosen for it, or its account does not hold it"
 NO_KEY = "send an app key as 'Authorization: Bearer sf_...'"
+ACCOUNT_CHANGED = "account_changed"
 STOPPED = "the app key was revoked or its account was closed, so the reply was stopped"
 UPSTREAM_FAILED = "the model server could not answer this request"
 STARFIRE_FAILED = "starfire could not answer this request"
@@ -492,6 +494,20 @@ async def while_the_key_works(chunks, key: AppKey):
         await stop_task(feeder)
 
 
+def while_the_account_allows(chunks, key: AppKey):
+    return account_work.ended_with_the_account(
+        while_the_key_works(chunks, key), key.user_id,
+        lambda change: sse(error_body(account_work.stopped("reply", change), ACCOUNT_CHANGED)))
+
+
+async def unless_the_account_ends(answering, key: AppKey) -> Response:
+    try:
+        with account_work.ending_this_task(key.user_id):
+            return await answering
+    except account_work.Ended as ended:
+        raise ApiRefusal(409, account_work.stopped("reply", ended.change), ACCOUNT_CHANGED) from ended
+
+
 async def stop_task(task: asyncio.Future) -> None:
     if not task.done():
         task.cancel()
@@ -643,7 +659,7 @@ async def forward_stream(endpoint, api_key: str | None, body: dict, key: AppKey,
     guarded = screen_checks.guarded_openai_stream(relayed_bytes(upstream, close, key, body["model"]),
                                                  screen_checks.reply_context(body["messages"]),
                                                  screen_checks.request_of(body["messages"]), body["model"])
-    return StreamingResponse(while_the_key_works(guarded, key),
+    return StreamingResponse(while_the_account_allows(guarded, key),
                              media_type=upstream.headers.get("content-type", "text/event-stream"),
                              headers={"Cache-Control": "no-cache"})
 
@@ -875,7 +891,7 @@ async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey,
             screen_checks.reply_context(said), screen_checks.request_of(said))
     if body.get("stream"):
         give_back = functools.partial(ledger_of(key).give_back_reply, key.id)
-        return StreamingResponse(while_the_key_works(translated_stream(events, reply, key, give_back), key),
+        return StreamingResponse(while_the_account_allows(translated_stream(events, reply, key, give_back), key),
                                  media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
     return json_response(await unless_stopped(translated_whole(events, reply, key), request, key))
 
@@ -926,7 +942,8 @@ async def finish_reply(slot: ReplySlot, cleanups: list) -> None:
 async def answer_in_slot(endpoint, model: str, own_tools: bool, body: dict, key: AppKey, request: Request) -> Response:
     slot = running_replies.take(key.id)
     cleanups = []
-    answering = asyncio.ensure_future(answer_counted(endpoint, model, own_tools, body, key, request, cleanups))
+    answering = asyncio.ensure_future(unless_the_account_ends(
+        answer_counted(endpoint, model, own_tools, body, key, request, cleanups), key))
     try:
         if body.get("stream"):
             done, _ = await asyncio.wait({answering}, timeout=routes.CHECKS_GRACE_SECONDS)

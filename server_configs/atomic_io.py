@@ -28,6 +28,8 @@ _unopenable_stores_guard = threading.Lock()
 SET_ASIDE_PATTERNS = ("*.unreadable-*", os.path.join("users", "*", "*.unreadable-*"),
                       os.path.join("users", "*", "projects", "*", "*.unreadable-*"))
 SET_ASIDE_MARK = ".unreadable-"
+REPLACE_ATTEMPTS = 10
+REPLACE_PAUSE_SECONDS = 0.05
 LOCK_FILE_SUFFIX = ".lock"
 LOCK_FILE_MODE = 0o600
 PROCESS_LOCK_WAIT_SECONDS = 30
@@ -101,6 +103,16 @@ def discard_temp_file(path: str) -> None:
     except OSError as error:
         logger.warning("could not remove temp file %s: %s", path, error)
 
+def _replace_once_nobody_holds_it(tmp_file: str, path: str) -> None:
+    for _ in range(REPLACE_ATTEMPTS - 1):
+        try:
+            os.replace(tmp_file, path)
+            return
+        except PermissionError as error:
+            logger.debug("%s is held by another program, trying again: %s", path, error)
+            time.sleep(REPLACE_PAUSE_SECONDS)
+    os.replace(tmp_file, path)
+
 def atomic_write_json(path: str, data) -> None:
     directory, name = os.path.split(os.path.abspath(path))
     descriptor, tmp_file = tempfile.mkstemp(dir=directory, prefix=f".{name}.", suffix=".tmp")
@@ -109,7 +121,7 @@ def atomic_write_json(path: str, data) -> None:
             json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_file, path)
+        _replace_once_nobody_holds_it(tmp_file, path)
     except BaseException:
         discard_temp_file(tmp_file)
         raise

@@ -183,14 +183,16 @@ function addRegenerateButton(actions, idx) {
     let userIdx = idx - 1;
     while (userIdx >= 0 && messages[userIdx].role !== 'user') userIdx--;
     if (userIdx < 0 || busy) return;
-    const text = messages[userIdx].content;
-    const extra = { untrusted: messages[userIdx].untrustedRead === true };
+    const asked = messages[userIdx];
+    const again = requestToRepeat(asked, messages[idx]);
+    const extra = { untrusted: asked.untrustedRead === true };
     const overrideModel = regenerateChoice(select.selectedOptions[0]);
     const target = overrideModel ? pickedModel({ endpoint_id: overrideModel.endpoint_id, model: overrideModel.id }) : currentModel();
     if (await refuseOfflineModel(target)) return;
-    await forkSession(userIdx, messages[userIdx].display ?? text);
+    await forkSession(userIdx, asked.display ?? asked.content);
+    messages.push(...again.before);
     rerenderAll();
-    send(text, overrideModel, extra);
+    send(again.text, overrideModel, extra);
   };
   btn.onclick = regenerate;
   select.onchange = () => { if (regeneratePicksAndRuns()) regenerate(); };
@@ -514,6 +516,7 @@ function renderStaticMessage(role, msg, idx) {
   const { row, content, actions } = appendMessageRow(role, idx, msg.model ? replyModelLabel({ ...msg, model: nameForModelId(msg.model, models) }) : msg.model, msg.files, msg.attachments, msg.created);
   if (role === 'ai') renderAiContent(content, text, msg.code_checks, msg.sources);
   else content.textContent = text;
+  if (role === 'ai' && msg.question) row.insertBefore(answeredQuestionElement(document, msg.question), content);
   addActionButtons(role, row, actions, idx);
 }
 
@@ -651,6 +654,7 @@ function rerenderAll() {
   });
   if (!messages.length) renderWelcome();
   showOpenApprovals();
+  showOpenQuestions();
   liveChatStats.redraw();
   scheduleContextRefresh();
 }

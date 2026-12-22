@@ -890,7 +890,7 @@ function loadChatSend() {
   const anything = () => new Proxy(function () {}, { get: (_, key) => (key === Symbol.toPrimitive ? () => '' : anything()), apply: () => anything() });
   const context = vm.createContext({ console, Date, JSON, Math, Number, module: undefined, window: {}, document: anything(),
     els: anything(), localStorage: anything(), $: anything });
-  for (const file of ['uiLogic.js', 'chatSend.js']) {
+  for (const file of ['uiLogic.js', 'askCards.js', 'chatSend.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'static', file), 'utf8'), context, { filename: file });
   }
   return context;

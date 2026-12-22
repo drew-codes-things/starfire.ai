@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
 
+import account_work
 import change_watch
 import user_data
 import work_scope
@@ -67,6 +68,11 @@ class LiveRun:
         self.job.cancel()
 
 live_runs: dict[str, LiveRun] = {}
+
+def _stop_runs_of(owner: str | None) -> None:
+    for live in list(live_runs.values()):
+        if live.owner == owner:
+            live.stop()
 
 def settle_lost_runs(task_runs: TaskRunStore) -> None:
     for run in task_runs.recent():
@@ -207,6 +213,14 @@ class TaskScheduler:
             await self.run_now(task)
 
     async def run_now(self, task: ScheduledTask) -> str:
+        owner = user_data.current_user_id.get()
+        work = account_work.begin(owner, lambda _: _stop_runs_of(owner), goes_on_while_open=True)
+        try:
+            return await self._run_now(task)
+        finally:
+            account_work.finish(work)
+
+    async def _run_now(self, task: ScheduledTask) -> str:
         if not task.watch:
             record = functools.partial(self._record_run, task, woke=True)
             if not await _run_task(task, self.task_runs, self.chat_fn, settle=record):

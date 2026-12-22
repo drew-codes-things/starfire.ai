@@ -782,6 +782,9 @@ def test_an_answer_folded_into_a_summary_is_not_added_twice(clients, endpoint, a
     assert sam.post(f"/api/threads/{found['id']}/deliver", json={}).json()["added"] is False
 
 
+SLOW_ANSWER_SECONDS = 1
+
+
 @pytest.fixture
 def slow_answer(monkeypatch):
     happened = []
@@ -789,7 +792,7 @@ def slow_answer(monkeypatch):
     async def slow(*args, **kwargs):
         happened.append("started")
         try:
-            await asyncio.sleep(1)
+            await asyncio.sleep(SLOW_ANSWER_SECONDS)
         except asyncio.CancelledError:
             happened.append("cancelled")
             raise
@@ -817,6 +820,23 @@ def test_turning_an_account_off_stops_its_question(clients, endpoint, slow_answe
     assert (record.status, record.answer, record.note) == ("stopped", "", routes.CLOSED_ACCOUNT_STOPPED_REPLY)
 
 
+@pytest.mark.parametrize("ending", ["password", "sign out"])
+def test_a_question_to_another_chat_ends_with_the_sign_in_that_asked_it(clients, endpoint, slow_answer, monkeypatch, ending):
+    _, kim = clients
+    monkeypatch.setattr(sys.modules[__name__], "SLOW_ANSWER_SECONDS", 600)
+    monkeypatch.setattr(routes, "ACCOUNT_RECHECK_SECONDS", POLL_SECONDS if ending == "sign out" else 600)
+    ask(kim, endpoint, chat(kim, "a", "x"), chat(kim, "b", "y"))
+    wait_for(lambda: slow_answer)
+    if ending == "password":
+        new = "a different long password"
+        kim.post("/api/auth/password", json={"current": PASSWORD, "password": new, "confirm": new})
+        assert slow_answer[1:] == ["cancelled"]
+    else:
+        kim.post("/api/auth/logout")
+        wait_for(lambda: slow_answer[1:])
+    assert slow_answer == ["started", "cancelled"]
+
+
 def test_an_answer_that_arrives_just_after_the_account_was_turned_off_is_not_saved(
         clients, endpoint, slow_answer, monkeypatch):
     _, kim = clients
@@ -839,7 +859,7 @@ def test_deleting_an_account_leaves_nothing_of_its_running_question_behind(
     wait_for(lambda: slow_answer)
     kim_id = account(KIM)
     assert sam.delete(f"/api/auth/users/{kim_id}").status_code == 200
-    wait_for(lambda: "finished" in slow_answer)
+    assert slow_answer == ["started", "cancelled"]
     time.sleep(0.2)
     assert not (tmp_path / "users" / kim_id).exists()
 

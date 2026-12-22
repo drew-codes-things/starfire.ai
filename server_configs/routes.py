@@ -8,6 +8,7 @@ import re
 import tempfile
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Annotated
 from urllib.parse import urlencode, urlsplit
@@ -18,6 +19,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 import access
+import account_work
 import arty_account
 import arty_devices
 import arty_live
@@ -62,8 +64,11 @@ from api_key_manager import APIKeyManager
 from approval_policy import ApprovalPolicy
 from connection_health import BAD_ANSWER, FAILURE_WORDS, OLLAMA_PROVIDER, ConnectionHealth, models_or_failure
 from model_choice import ModelChoice
+import ask_user
+import reply_keeping
 from project_store import Project, ProjectDocuments, with_instructions
-from reply_runs import ChatHold, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, finished_reply
+from reply_runs import (ChatHold, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, answered_reply,
+                        finished_reply)
 from generation_quota import GenerationQuota
 from chat_stream import _sse_line, fixed_context_for, stream_chat
 import main_model as main_model_setting
@@ -286,6 +291,16 @@ def _host_limits() -> HostLimits:
     return HostLimits(workspace=workspace, hidden_dirs=_server_private_dirs(),
                       edit_roots=tuple(config.edit_roots()), protected=(data_dir, APP_DIR))
 
+def _tool_permission(user_id: str | None) -> Callable[[str], bool]:
+    held_at_the_start = access.held_by(auth_routes.users.find_by_id(user_id) if user_id else None)
+    lost = set()
+    def may(permission: str) -> bool:
+        allowed = _account_may(user_id, permission)
+        if permission in held_at_the_start and not allowed:
+            lost.add(permission)
+        return allowed and permission not in lost
+    return may
+
 def _tool_context(base_url: str = "", api_key: str | None = None, model: str = "", endpoint_id: str = "",
                    policy: ApprovalPolicy = ApprovalPolicy(), interactive: bool = False) -> builtin_tools.ToolContext:
     user_id = user_data.current_user_id.get()
@@ -299,7 +314,8 @@ def _tool_context(base_url: str = "", api_key: str | None = None, model: str = "
         require_edit_approval=policy.require_edit_approval,
         require_shell_approval=policy.require_shell_approval,
         may_use_host_tools=is_admin,
-        tool_permission=functools.partial(_account_may, user_id),
+        tool_permission=_tool_permission(user_id),
+        host_tools_permission=functools.partial(_is_active_admin, user_id),
         picture_permission=functools.partial(_may_make_pictures, user_id),
         image_service=image_service.from_settings(config.image_service_url, config.image_service_key_file),
         host_limits=_host_limits(),
@@ -2078,7 +2094,7 @@ def _tool_request(model: str, session_id: str, messages: list[dict],
         return None
     session = chat_sessions.get(session_id) if session_id else None
     asked = [message for message in messages if message.get("role") == "user"]
-    turns = tool_selection.turn_keys(messages)
+    turns = tool_selection.turn_keys(messages, ask_user.answered_questions(session.messages if session else []))
     turns_before = turns[-1 - tool_selection.TURNS_A_LOADED_GROUP_STAYS:-1]
     loaded_groups = session.loaded_groups if session else {}
     return tool_selection.Request(
@@ -2352,7 +2368,7 @@ def _hold_open_chat(body: ChatBody) -> ChatHold:
         raise HTTPException(409, CHAT_IS_BUSY) from error
 
 ACCOUNT_RECHECK_SECONDS = 1.0
-CLOSED_ACCOUNT_STOPPED_REPLY = "this account was disabled or removed, so the reply was stopped"
+CLOSED_ACCOUNT_STOPPED_REPLY = account_work.stopped("reply", account_work.ACCOUNT_CLOSED)
 
 async def _while_the_account_is_open(generator, user_id: str):
     checked_at = time.monotonic()
@@ -2368,30 +2384,87 @@ async def _while_the_account_is_open(generator, user_id: str):
     finally:
         await generator.aclose()
 
+def _reply_marks(user_id: str) -> reply_keeping.ReplyMarks:
+    return reply_keeping.ReplyMarks(registry.dir_for(user_id))
+
 def _save_finished_reply(model: str, written_under_arty_s_rules: bool = False, endpoint_id: str = ""):
     def save(run, completed: bool) -> None:
-        stopped = not completed and run.scope.stop_requested
-        reply = finished_reply(run.chunks, model, endpoint_id) if completed or stopped else None
-        if not reply or not _account_may(run.user_id, "chats.write"):
+        if not _account_may(run.user_id, "chats.write"):
+            return
+        reply = finished_reply(run.chunks, model, endpoint_id) if completed or run.stopped else None
+        stopped = reply is not None and not completed
+        if not reply and not run.interrupted:
+            reply = answered_reply(run.chunks, model, endpoint_id)
+        if not reply:
             return
         if stopped:
             reply["stopped"] = True
         with user_data.run_as(run.user_id):
-            chat_sessions.place_reply(run.session_id, run.reply_index, reply, trusted=written_under_arty_s_rules)
+            chat_sessions.place_reply(run.session_id, run.reply_index, reply, trusted=written_under_arty_s_rules,
+                                      run_id=run.id)
     return save
 
-async def _stop_when_the_account_closes(run, needs: frozenset[str]) -> None:
-    while not run.finished:
-        if not _account_holds(run.user_id, needs):
-            run.scope.report(CLOSED_ACCOUNT_STOPPED_REPLY)
-            reply_runs.stop(run.user_id, run.id)
-            return
-        await asyncio.sleep(ACCOUNT_RECHECK_SECONDS)
+def _closing_the_mark(save):
+    def finish(run, completed: bool) -> None:
+        save(run, completed)
+        if not run.interrupted and _is_account_id(run.user_id):
+            _reply_marks(run.user_id).close(run.session_id, run.id)
+    return finish
+
+def _reason_to_close(user_id: str, still_signed_in, needs: frozenset[str] = frozenset({permissions.CHAT})):
+    def reason() -> str:
+        if not _account_holds(user_id, needs):
+            return CLOSED_ACCOUNT_STOPPED_REPLY
+        return "" if still_signed_in() else reply_keeping.SIGNED_OUT_STOPPED_REPLY
+    return reason
+
+def _settle_cut_short_reply(session_id: str) -> None:
+    user_id = user_data.current_user_id.get()
+    if not _is_account_id(user_id) or not _account_may(user_id, "chats.write"):
+        return
+    reply_keeping.settle_cut_short(_reply_marks(user_id), chat_sessions, session_id,
+                                   lambda mark: (reply_runs.get(user_id, mark.get("run_id", "")) is not None
+                                                 or _is_written_by_another_process(mark)))
+
+def _is_written_by_another_process(mark: dict | None) -> bool:
+    return bool(mark) and reply_keeping.other_process_is_running(registry.data_dir, mark.get("process", ""))
+
+def _reply_expected(session_id: str) -> bool:
+    user_id = user_data.current_user_id.get()
+    if reply_runs.is_held(user_id, session_id):
+        return True
+    return _is_account_id(user_id) and _is_written_by_another_process(_reply_marks(user_id).get(session_id))
 
 async def _reply_stream(run):
     yield _sse_line({"reply": run.summary()})
     async for chunk in reply_runs.follow(run):
         yield chunk
+
+async def _while_signed_in(chunks, sign_in: reply_keeping.SignIn, run=None):
+    checked_at = float("-inf")
+    try:
+        async for chunk in chunks:
+            now = time.monotonic()
+            if now - checked_at >= ACCOUNT_RECHECK_SECONDS:
+                checked_at = now
+                if not sign_in.is_current():
+                    reason = run.closed_because if run else ""
+                    yield _sse_line({"error": reason or reply_keeping.SIGNED_OUT_STOPPED_REPLY})
+                    return
+            yield chunk
+    finally:
+        await chunks.aclose()
+
+def _reply_stopped_line(change: str) -> bytes:
+    return _sse_line({"error": account_work.stopped("reply", change)})
+
+def _download_stream(chunks) -> StreamingResponse:
+    return _event_stream(account_work.ended_with_the_account(
+        chunks, user_data.current_user_id.get(),
+        lambda change: _sse_line({"error": account_work.stopped("download", change)})))
+
+def _followed_while_signed_in(chunks, run, sign_in: reply_keeping.SignIn):
+    return account_work.awaited_by_the_account(_while_signed_in(chunks, sign_in, run), run.user_id)
 
 async def _ending_its_tools_with_the_reader(generator, user_id: str, turn_id: str):
     with reply_runs.ending_with_its_page(user_id, turn_id) as scope:
@@ -2437,13 +2510,54 @@ async def _what_may_leave(endpoint, model: str, system: str | None, messages: li
         else _system_with_private_note(system, model)
     return CheckedRequest(kept, checked_system, ruled, caller)
 
+RULES_CHANGED_BY_THE_ANSWER = ("Your answer changes the rules this reply is written under, so it ends here. "
+                               "Send a message to carry on.")
+
+def _check_for_answers(body: ChatBody, endpoint, model: str, messages: list[dict], ruled_connection: bool,
+                       ruled: remote_rules.ArtyRules | None, ctx: builtin_tools.ToolContext):
+    async def reason_to_end_the_reply(exchanged: list[dict]) -> str | None:
+        try:
+            _require_model(model, endpoint)
+        except HTTPException as refused:
+            return refused.detail
+        if any(_carries_untrusted_content(message) for message in exchanged):
+            builtin_tools.mark_untrusted_content_read(ctx)
+        checked = await _what_may_leave(endpoint, model, body.system, [*messages, *exchanged], body.session_id,
+                                        ruled_connection)
+        if checked.declined or not ruled:
+            return checked.declined
+        same_rules = (checked.ruled.system, checked.ruled.left_out) == (ruled.system, ruled.left_out)
+        return None if same_rules else RULES_CHANGED_BY_THE_ANSWER
+    return reason_to_end_the_reply
+
+def _keep_answers_in_the_mark(session_id: str):
+    def keep(question: dict) -> None:
+        user_id = user_data.current_user_id.get()
+        run = reply_runs.running_for_session(user_id, session_id)
+        if run and _is_account_id(user_id):
+            _reply_marks(user_id).keep_answer(session_id, run.id, question)
+    return keep
+
+def _context_after_an_answer(body: ChatBody, exchanged: list[dict]):
+    def context_and_request(payload: dict, written: list[str]) -> tuple[str, str] | None:
+        if "question_closed" not in payload or not exchanged:
+            return None
+        conversation = _with_system(body.system, [*body.messages, {"role": "assistant", "content": "".join(written)},
+                                                  *exchanged])
+        return screen_checks.reply_context(conversation), screen_checks.request_of(conversation)
+    return context_and_request
+
 async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, messages: list[dict], api_key,
                                    options: dict | None, input_text: str, ruled_connection: bool,
+                                   sign_in: reply_keeping.SignIn,
                                    project: Project | None = None,
                                    hold: ChatHold | None = None) -> StreamingResponse:
     leaving = await _what_may_leave(endpoint, model, body.system, messages, body.session_id, ruled_connection)
     if leaving.declined:
         return StreamingResponse(_synthetic_reply(leaving.declined), media_type="text/event-stream")
+    if body.session_id and not chat_sessions.get(body.session_id):
+        raise HTTPException(404, "session not found")
+    asked_messages, exchanged = messages, []
     messages, system, ruled, caller = leaving.messages, leaving.system, leaving.ruled, leaving.caller
     if body.session_id and any(_carries_untrusted_content(m) for m in body.messages):
         _remember_untrusted_content(user_data.current_user_id.get(), body.session_id)
@@ -2457,6 +2571,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         {builtin_tools.SCREEN_TOOL} if screen_offered else set()) | (
         {builtin_tools.BROWSER_TOOL} if browser_offered else set()) | (
         {builtin_tools.CONTROL_TOOL} if control_offered else set())
+    if not body.session_id:
+        requested_builtin_tools.discard(ask_user.TOOL)
     enabled_mcp_servers = [] if ruled else _project_mcp_servers(project, body.enabled_mcp_servers)
     if ruled:
         requested_builtin_tools = remote_rules.allowed_tools(requested_builtin_tools)
@@ -2487,6 +2603,10 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         if project:
             _scope_to_project(ctx, project)
         ctx.untrusted_read = _turn_starts_with_untrusted_content(body)
+        ctx.chat_session_id = body.session_id
+        ctx.exchanged = exchanged
+        ctx.check_answer = _check_for_answers(body, endpoint, model, asked_messages, ruled_connection, ruled, ctx)
+        ctx.keep_answer = _keep_answers_in_the_mark(body.session_id)
         ctx.desktop_screen = screen_offered
         ctx.plan_screen_viewing = functools.partial(_plan_screen_viewing, endpoint, api_key, model) \
             if screen_offered else None
@@ -2515,35 +2635,59 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         generator = remote_rules.without_em_dashes_in_stream(generator)
     generator = content_screen.guarded_stream(generator, screen_checks.reply_context(_with_system(body.system, body.messages)),
                                            remote_rules.sse_payload,
-                                           remote_rules.sse_line, screen_checks.request_of(body.messages))
+                                           remote_rules.sse_line, screen_checks.request_of(body.messages),
+                                           _context_after_an_answer(body, exchanged))
     generator = _track_usage(generator, endpoint.provider, model, input_text)
     if pick:
         generator = _with_first_events([{"model_choice": pick.event()}], generator)
     owner = user_data.current_user_id.get()
+    if not sign_in.is_current():
+        await generator.aclose()
+        raise HTTPException(401, reply_keeping.SIGNED_OUT_STOPPED_REPLY)
     if not body.session_id:
         generator = _ending_its_tools_with_the_reader(generator, owner, body.turn_id)
-        return _event_stream(_while_the_account_is_open(generator, owner))
+        return _event_stream(account_work.ended_with_the_account(
+            _while_signed_in(_while_the_account_is_open(generator, owner), sign_in), owner,
+            _reply_stopped_line))
     try:
         run = reply_runs.start(owner, body.session_id, body.reply_index, _while_the_account_is_open(generator, owner),
-                               thread_tracking.tracking(_save_finished_reply(
-                                   model, written_under_arty_s_rules=ruled is not None, endpoint_id=endpoint.id)),
-                               turn_id=body.turn_id, hold=hold)
+                               _closing_the_mark(thread_tracking.tracking(_save_finished_reply(
+                                   model, written_under_arty_s_rules=ruled is not None, endpoint_id=endpoint.id))),
+                               turn_id=body.turn_id, hold=hold, reason_to_close=_reason_to_close(owner, sign_in.is_current),
+                               recheck_seconds=ACCOUNT_RECHECK_SECONDS)
     except TurnStopped:
         await generator.aclose()
         return _event_stream(_stopped_turn_stream())
     except TooManyReplies as error:
         await generator.aclose()
         raise HTTPException(429, str(error))
+    except ChatIsBusy as error:
+        await generator.aclose()
+        raise HTTPException(409, CHAT_IS_BUSY) from error
+    if _is_account_id(owner):
+        _reply_marks(owner).open(body.session_id, run.id, body.reply_index,
+                                 reply_keeping.this_process(registry.data_dir))
     thread_tracking.reply_started(run)
-    return _event_stream(_reply_stream(run))
+    return _event_stream(_followed_while_signed_in(_reply_stream(run), run, sign_in))
 
-async def _response_or_heartbeats(answering: asyncio.Future) -> StreamingResponse:
+_answering_without_a_listener: set[asyncio.Future] = set()
+
+def _forget_answering(answering: asyncio.Future) -> None:
+    _answering_without_a_listener.discard(answering)
+    if not answering.cancelled() and answering.exception():
+        logger.warning("a chat reply whose page had gone did not start: %s", answering.exception())
+
+def _let_it_finish(answering: asyncio.Future) -> None:
+    _answering_without_a_listener.add(answering)
+    answering.add_done_callback(_forget_answering)
+
+async def _response_or_heartbeats(answering: asyncio.Future, keeps_going: bool) -> StreamingResponse:
     done, _ = await asyncio.wait({answering}, timeout=CHECKS_GRACE_SECONDS)
     if done:
         return answering.result()
-    return _event_stream(_heartbeats_until(answering))
+    return _event_stream(_heartbeats_until(answering, keeps_going))
 
-async def _heartbeats_until(answering: asyncio.Future):
+async def _heartbeats_until(answering: asyncio.Future, keeps_going: bool):
     try:
         while not answering.done():
             yield HEARTBEAT_LINE
@@ -2561,10 +2705,26 @@ async def _heartbeats_until(answering: asyncio.Future):
             yield chunk
     finally:
         if not answering.done():
-            answering.cancel()
+            if keeps_going:
+                _let_it_finish(answering)
+            else:
+                answering.cancel()
+
+def _sign_in_of(request: Request) -> reply_keeping.SignIn:
+    return reply_keeping.sign_in_of(request, auth_routes.sessions, user_data.current_user_id.get())
 
 @router.post("/chat_stream")
-async def chat_stream_endpoint(body: ChatBody):
+async def chat_stream_endpoint(body: ChatBody, request: Request):
+    return await _unless_the_account_ends(_answer_or_remember(body, _sign_in_of(request)))
+
+async def _unless_the_account_ends(answering):
+    try:
+        with account_work.ending_this_task(user_data.current_user_id.get()):
+            return await answering
+    except account_work.Ended as ended:
+        raise HTTPException(409, account_work.stopped("reply", ended.change)) from ended
+
+async def _answer_or_remember(body: ChatBody, sign_in: reply_keeping.SignIn) -> StreamingResponse:
     may_remember = _asks_to_remember(body) and _account_may(user_data.current_user_id.get(), "memory.write")
     saved = _saved_from_command(body, _project_of_turn(body)) if may_remember else None
     if saved:
@@ -2573,15 +2733,15 @@ async def chat_stream_endpoint(body: ChatBody):
     if reply_runs.turn_was_stopped(user_data.current_user_id.get(), body.turn_id):
         return _event_stream(_stopped_turn_stream())
     if not body.session_id:
-        return await _answer_turn(body, None)
+        return await _answer_turn(body, None, sign_in)
     hold = _hold_open_chat(body)
     try:
-        return await _answer_turn(body, hold)
+        return await _answer_turn(body, hold, sign_in)
     finally:
         if not hold.outlives_the_request:
             reply_runs.release_chat(hold)
 
-async def _answer_turn(body: ChatBody, hold: ChatHold | None) -> StreamingResponse:
+async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_keeping.SignIn) -> StreamingResponse:
     project = _project_of_turn(body)
     body.endpoint_id, body.model = _renamed_or_refused(body.endpoint_id, body.model)
     named = await _model_named_in(body)
@@ -2623,11 +2783,11 @@ async def _answer_turn(body: ChatBody, hold: ChatHold | None) -> StreamingRespon
     except AttachmentError as e:
         raise HTTPException(400, str(e))
 
-    answering = asyncio.ensure_future(_answer_after_the_checks(body, pick, endpoint, model, messages, api_key, options,
-                                                               input_text, ruled_connection, project, hold))
+    answering = asyncio.ensure_future(_unless_the_account_ends(_answer_after_the_checks(
+        body, pick, endpoint, model, messages, api_key, options, input_text, ruled_connection, sign_in, project, hold)))
     if hold:
         reply_runs.release_chat_after(hold, answering)
-    return await _response_or_heartbeats(answering)
+    return await _response_or_heartbeats(answering, keeps_going=bool(hold))
 
 def _own_run_or_404(run_id: str):
     run = reply_runs.get(user_data.current_user_id.get(), run_id)
@@ -2636,13 +2796,16 @@ def _own_run_or_404(run_id: str):
     return run
 
 @router.get("/chat/replies/{run_id}/events")
-async def follow_reply(run_id: str):
-    return _event_stream(reply_runs.follow(_own_run_or_404(run_id)))
+async def follow_reply(run_id: str, request: Request):
+    run = _own_run_or_404(run_id)
+    return _event_stream(_followed_while_signed_in(reply_runs.follow(run), run, _sign_in_of(request)))
 
 @router.post("/chat/replies/{run_id}/stop")
 async def stop_reply(run_id: str):
     _own_run_or_404(run_id)
     return {"stopped": reply_runs.stop(user_data.current_user_id.get(), run_id)}
+
+router.include_router(ask_user.router)
 
 @router.post("/chat/turns/{turn_id}/stop")
 async def stop_turn(turn_id: str):
@@ -2717,7 +2880,7 @@ def _exported_chat(session) -> dict:
 
 def _session_detail(s) -> dict:
     return {**_session_summary(s), "messages": _readable_messages(s.messages), "system_prompt": s.system_prompt, "params": s.params,
-            "running_reply": _running_reply(s.id)}
+            "running_reply": _running_reply(s.id), "reply_expected": _reply_expected(s.id)}
 
 def _imported_controls(item: dict) -> dict:
     controls = {}
@@ -2761,6 +2924,7 @@ def _imported_chat(item: dict) -> dict | None:
     raw_messages = inner.get("messages")
     if not isinstance(raw_messages, list):
         return None
+    raw_messages = ask_user.with_answers_told(raw_messages)
     messages = [
         {"role": m["role"], "content": m["content"], **({"model": m["model"]} if isinstance(m.get("model"), str) else {})}
         for m in raw_messages
@@ -2831,6 +2995,7 @@ async def unarchive_all_chat_sessions():
 async def delete_all_chat_sessions(confirm: str = ""):
     if confirm != "delete-all":
         raise HTTPException(400, "pass confirm=delete-all to delete every chat")
+    reply_runs.forget_all(user_data.current_user_id.get())
     deleted = chat_sessions.delete_all()
     _drop_threads_without_a_chat()
     return {"deleted": deleted}
@@ -2852,16 +3017,26 @@ async def clone_chat_session(session_id: str):
 
 @router.get("/chat/sessions/{session_id}")
 async def get_chat_session(session_id: str):
+    _settle_cut_short_reply(session_id)
     session = chat_sessions.get(session_id)
     if not session:
         raise HTTPException(404, "session not found")
     return _session_detail(session)
+
+def _refuse_rewriting_under_a_running_reply(session_id: str, messages: list[dict] | None) -> None:
+    run = reply_runs.running_for_session(user_data.current_user_id.get(), session_id)
+    if not run or run.stopped or run.closed_because or messages is None:
+        return
+    session = chat_sessions.get(session_id)
+    if session and reply_keeping.rewrites_what_is_being_answered(messages, session.messages, run.reply_index):
+        raise HTTPException(409, "a reply is being written in this chat, so this change was not saved")
 
 @router.put("/chat/sessions/{session_id}")
 async def update_chat_session(session_id: str, body: UpdateChatSessionBody):
     fields = body.model_dump(exclude_unset=True, exclude={"removed_answers"})
     if fields.get("folder_id") and not chat_folders.get(fields["folder_id"]):
         raise HTTPException(404, "folder not found")
+    _refuse_rewriting_under_a_running_reply(session_id, fields.get("messages"))
     if fields.get("messages"):
         fields["messages"] = _with_hidden_sources_kept(session_id, fields["messages"])
     kept_answers = chat_sessions.update_keeping_answers(session_id, body.removed_answers, **fields)
@@ -3021,6 +3196,7 @@ async def undo_chat_compaction(session_id: str):
 async def delete_chat_session(session_id: str):
     if not chat_sessions.delete(session_id):
         raise HTTPException(404, "session not found")
+    reply_runs.forget_session(user_data.current_user_id.get(), session_id)
     _drop_threads_without_a_chat()
     return {"ok": True}
 
@@ -3224,8 +3400,7 @@ async def pull_model(body: dict):
         except httpx.HTTPError as e:
             yield _sse_line({"error": str(e)})
 
-    return StreamingResponse(stream(), media_type="text/event-stream",
-                              headers={"Cache-Control": "no-cache", "Connection": "keep-alive"})
+    return _download_stream(stream())
 
 def _require_host_tool_access(action: str) -> None:
     if not _current_user_is_active_admin():
@@ -3621,8 +3796,7 @@ async def pull_comfyui_checkpoint(body: dict):
         except (httpx.HTTPError, RuntimeError, OSError) as e:
             yield _sse_line({"error": str(e)})
 
-    return StreamingResponse(stream(), media_type="text/event-stream",
-                              headers={"Cache-Control": "no-cache", "Connection": "keep-alive"})
+    return _download_stream(stream())
 
 class PiperConfigBody(BaseModel):
     voice_model_path: str | None = None
@@ -3659,8 +3833,7 @@ async def pull_piper_voice(body: dict):
         except (httpx.HTTPError, RuntimeError, OSError, ValueError) as e:
             yield _sse_line({"error": str(e)})
 
-    return StreamingResponse(stream(), media_type="text/event-stream",
-                              headers={"Cache-Control": "no-cache", "Connection": "keep-alive"})
+    return _download_stream(stream())
 
 class CustomWorkflowBody(BaseModel):
     name: str

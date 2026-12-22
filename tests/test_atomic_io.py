@@ -76,3 +76,42 @@ def test_the_encryption_key_file_is_created_private(tmp_path, monkeypatch, open_
     APIKeyManager(str(tmp_path)).get_or_create_key()
     assert created_modes == [PRIVATE]
     assert mode_of(tmp_path / ".key") == PRIVATE
+
+
+def test_a_store_held_by_another_program_is_tried_again_only_after_a_pause(tmp_path, monkeypatch):
+    target, happened, real_replace = tmp_path / "sessions.json", [], os.replace
+
+    def held_twice(source, destination):
+        happened.append("try")
+        if happened.count("try") < 3:
+            raise PermissionError(13, "Access is denied")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(atomic_io.os, "replace", held_twice)
+    monkeypatch.setattr(atomic_io.time, "sleep", happened.append)
+    atomic_io.atomic_write_json(str(target), ["new"])
+    assert happened == ["try", atomic_io.REPLACE_PAUSE_SECONDS, "try", atomic_io.REPLACE_PAUSE_SECONDS, "try"]
+    assert atomic_io.REPLACE_PAUSE_SECONDS >= 0.01
+
+
+@pytest.mark.parametrize("times_held, is_written", [(3, True), (1000, False)])
+def test_a_store_that_another_program_holds_for_a_moment_is_still_written(tmp_path, monkeypatch, times_held, is_written):
+    target, refusals = tmp_path / "sessions.json", []
+    atomic_io.atomic_write_json(str(target), ["old"])
+    real_replace = os.replace
+
+    def held_replace(source, destination):
+        if len(refusals) < times_held:
+            refusals.append(destination)
+            raise PermissionError(13, "Access is denied")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(atomic_io, "REPLACE_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(atomic_io.os, "replace", held_replace)
+    if is_written:
+        atomic_io.atomic_write_json(str(target), ["new"])
+    else:
+        with pytest.raises(PermissionError):
+            atomic_io.atomic_write_json(str(target), ["new"])
+    assert atomic_io.json_from_store(str(target)) == (["new"] if is_written else ["old"])
+    assert os.listdir(tmp_path) == ["sessions.json"]

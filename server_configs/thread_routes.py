@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 import auto_model
@@ -266,7 +267,8 @@ def _checked_chain(body: QuestionBody) -> tuple[list[str], int]:
 
 
 @router.post("/questions")
-async def ask_a_chat(body: QuestionBody):
+async def ask_a_chat(body: QuestionBody, request: Request):
+    sign_in = routes._sign_in_of(request)
     question = body.question.strip()
     refusal = _refused_question(body, question)
     if refusal:
@@ -288,9 +290,11 @@ async def ask_a_chat(body: QuestionBody):
         window = chat_context.trim_window(fixed_context_for(endpoint.base_url, model), asked.params)
         messages = trim_to_budget(chat_questions.transcript_for(asked.messages, question), window)
         run = routes.reply_runs.start(
-            _account(), f"question:{body.from_chat}:{body.to_chat}", -1,
+            _account(), f"question:{uuid.uuid4().hex}", -1,
             _answer_stream(endpoint, model, asked, project, messages),
-            thread_tracking.tracking(account_is_open=_may_still_ask))
+            thread_tracking.tracking(account_is_open=_may_still_ask),
+            reason_to_close=routes._reason_to_close(_account(), sign_in.is_current, QUESTION_NEEDS),
+            recheck_seconds=routes.ACCOUNT_RECHECK_SECONDS)
     except TooManyReplies as error:
         routes._give_back_generation()
         raise HTTPException(429, str(error)) from error
@@ -300,8 +304,6 @@ async def ask_a_chat(body: QuestionBody):
     thread_tracking.started(run, thread_store.ThreadRecord(
         id=run.id, kind=thread_store.QUESTION, chat_id=body.from_chat, asked_chat_id=body.to_chat,
         question=question, chain=chain, depth=depth, project_id=asked.project_id))
-    watch = asyncio.create_task(routes._stop_when_the_account_closes(run, QUESTION_NEEDS))
-    run.task.add_done_callback(lambda _: watch.cancel())
     return {"id": run.id}
 
 

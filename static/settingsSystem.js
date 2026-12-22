@@ -79,6 +79,7 @@ function applyPreset(p) {
   settingsEls.toggleGenerateAudio.checked = enabledBuiltinTools.has('generate_audio');
   settingsEls.toggleGenerateVideo.checked = enabledBuiltinTools.has('generate_video');
   settingsEls.toggleGenerateDocument.checked = enabledBuiltinTools.has('generate_document');
+  settingsEls.toggleAskUser.checked = enabledBuiltinTools.has('ask_user');
   settingsEls.toggleEditFile.checked = enabledBuiltinTools.has('edit_file');
   settingsEls.editApprovalRow.hidden = !settingsEls.toggleEditFile.checked;
   settingsEls.toggleRunShell.checked = enabledBuiltinTools.has('run_shell');

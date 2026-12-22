@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncIterator, Callable
 
+from ask_user import ANSWER_KEPT_NOTE, note_question, was_answered
+import account_work
 import work_scope
 from chat_stream import _sse_line
 from citations import cited_sources
@@ -25,6 +27,8 @@ TOO_LONG = "this reply grew too long to keep, so it was stopped"
 BROKE_OFF = "the reply broke off on the server"
 KEEP_STOPPED_TURNS_SECONDS = 600
 MAX_STOPPED_TURNS_PER_ACCOUNT = 50
+RECHECK_SECONDS = 1.0
+SHORTEST_RECHECK_SECONDS = 0.05
 
 
 class TooManyReplies(RuntimeError):
@@ -60,10 +64,22 @@ class ReplyRun:
     task: asyncio.Task | None = None
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)
     scope: work_scope.WorkScope | None = None
+    stopped: bool = False
+    closed_because: str = ""
+    failed: bool = False
+    forgotten: bool = False
+    completed: bool = False
+    watcher: asyncio.Task | None = None
+    on_finished: Callable[["ReplyRun", bool], None] | None = None
+    work: account_work.Work | None = None
 
     @property
     def finished(self) -> bool:
         return self.finished_at is not None
+
+    @property
+    def interrupted(self) -> bool:
+        return not (self.completed or self.stopped or self.closed_because or self.failed)
 
     def summary(self) -> dict:
         return {"id": self.id, "reply_index": self.reply_index}
@@ -82,13 +98,29 @@ def _events(chunks: list[bytes]):
             yield event
 
 
+def _ends_the_reply(chunk: bytes) -> bool:
+    return b'"done"' in chunk and any(event.get("done") for event in _events([chunk]))
+
+
 def finished_reply(chunks: list[bytes], model: str, endpoint_id: str = "") -> dict | None:
+    if any(event.get("error") for event in _events(chunks)):
+        return None
+    reply = _reply_so_far(chunks, model, endpoint_id)
+    return reply if reply["content"] else None
+
+
+def answered_reply(chunks: list[bytes], model: str, endpoint_id: str = "") -> dict | None:
+    reply = _reply_so_far(chunks, model, endpoint_id)
+    if not was_answered(reply.get("question")):
+        return None
+    return {**reply, "content": "\n\n".join(part for part in (reply["content"], ANSWER_KEPT_NOTE) if part)}
+
+
+def _reply_so_far(chunks: list[bytes], model: str, endpoint_id: str) -> dict:
     parts: list[str] = []
     sources: list = []
     reply = {"role": "assistant", "model": model, **({"endpointId": endpoint_id} if endpoint_id else {})}
     for event in _events(chunks):
-        if event.get("error"):
-            return None
         if isinstance(event.get("delta"), str):
             parts.append(event["delta"])
         choice = event.get("model_choice")
@@ -101,8 +133,7 @@ def finished_reply(chunks: list[bytes], model: str, endpoint_id: str = "") -> di
             sources.extend(event["sources"])
         if event.get("untrusted_read"):
             reply["untrustedRead"] = True
-    if not "".join(parts):
-        return None
+        note_question(reply, event)
     if cited := cited_sources("".join(parts), sources):
         reply["sources"] = cited
     return {**reply, "content": "".join(parts), "created": datetime.now(timezone.utc).isoformat()}
@@ -131,7 +162,10 @@ class ReplyRuns:
         self._holds: dict[tuple[str, str], ChatHold] = {}
 
     def chat_is_busy(self, user_id: str, session_id: str) -> bool:
-        return (user_id, session_id) in self._holds or self.running_for_session(user_id, session_id) is not None
+        return self.is_held(user_id, session_id) or self.running_for_session(user_id, session_id) is not None
+
+    def is_held(self, user_id: str, session_id: str) -> bool:
+        return (user_id, session_id) in self._holds
 
     def hold_chat(self, user_id: str, session_id: str, turn_id: str = "") -> ChatHold:
         if self.chat_is_busy(user_id, session_id):
@@ -205,10 +239,31 @@ class ReplyRuns:
         self._forget_beyond_the_stopped_turn_cap(user_id)
         self._release_chat_of_turn(user_id, turn_id)
         run = next((r for r in self._running(user_id) if r.turn_id == turn_id), None)
-        if not run or not run.task:
-            return self._stop_page_turn(user_id, turn_id)
-        _cancel(run)
+        return self._stop(run) if run else self._stop_page_turn(user_id, turn_id)
+
+    def _stop(self, run: ReplyRun) -> bool:
+        if run.finished or not run.task or run.stopped or run.closed_because:
+            return False
+        if run.completed:
+            run.task.cancel()
+            return False
+        run.stopped = True
+        run.scope.stop()
+        run.task.cancel()
         return True
+
+    def forget_session(self, user_id: str, session_id: str) -> None:
+        self._forget([run for run in self._runs.values() if run.user_id == user_id and run.session_id == session_id])
+
+    def forget_all(self, user_id: str) -> None:
+        self._forget([run for run in self._runs.values() if run.user_id == user_id])
+
+    def _forget(self, runs: list[ReplyRun]) -> None:
+        for run in runs:
+            run.forgotten = True
+            self._stop(run)
+            if run.finished:
+                del self._runs[run.id]
 
     def _forget_old(self) -> None:
         now = self.clock()
@@ -231,37 +286,68 @@ class ReplyRuns:
 
     def start(self, user_id: str, session_id: str, reply_index: int, chunks: AsyncIterator[bytes],
               on_finished: Callable[[ReplyRun, bool], None], turn_id: str = "",
-              hold: ChatHold | None = None) -> ReplyRun:
+              hold: ChatHold | None = None, reason_to_close: Callable[[], str] | None = None,
+              recheck_seconds: float = RECHECK_SECONDS) -> ReplyRun:
         self._forget_old()
         if self.turn_was_stopped(user_id, turn_id) or (hold and not self._is_held_by(hold)):
             raise TurnStopped(turn_id)
+        if any(run.session_id == session_id for run in self._running(user_id)):
+            raise ChatIsBusy(session_id)
         if len(self._running(user_id)) >= self.max_running:
             raise TooManyReplies(f"at most {self.max_running} replies can be written at once; "
                                  "wait for one to finish or stop it")
         run = ReplyRun(id=uuid.uuid4().hex, user_id=user_id, session_id=session_id, reply_index=reply_index,
-                       turn_id=turn_id)
+                       turn_id=turn_id, on_finished=on_finished)
         self._runs[run.id] = run
         if hold:
             self.release_chat(hold)
         run.scope = work_scope.WorkScope(run.id)
+        run.work = account_work.begin(user_id, lambda change: self._close_because(run, account_work.stopped("reply", change)))
         with work_scope.entered(run.scope):
             run.task = asyncio.create_task(self._drive(run, chunks, on_finished))
-        run.task.add_done_callback(lambda _: self._settle_if_never_started(run, chunks, on_finished))
+        run.task.add_done_callback(lambda _: self._settle_if_never_started(run, chunks))
+        if reason_to_close:
+            run.watcher = asyncio.create_task(self._watch(run, reason_to_close,
+                                                          max(recheck_seconds, SHORTEST_RECHECK_SECONDS)))
         return run
 
-    def _settle_if_never_started(self, run: ReplyRun, chunks: AsyncIterator[bytes],
-                                 on_finished: Callable[[ReplyRun, bool], None]) -> None:
+    def _settle_if_never_started(self, run: ReplyRun, chunks: AsyncIterator[bytes]) -> None:
         if run.finished:
             return
-        task = asyncio.get_running_loop().create_task(self._settle(run, chunks, on_finished))
+        task = asyncio.get_running_loop().create_task(self._settle(run, chunks))
         self._settling.add(task)
         task.add_done_callback(self._settling.discard)
 
-    async def _settle(self, run: ReplyRun, chunks: AsyncIterator[bytes],
-                      on_finished: Callable[[ReplyRun, bool], None]) -> None:
+    async def _settle(self, run: ReplyRun, chunks: AsyncIterator[bytes]) -> None:
         await _close(chunks)
-        _report_finish(on_finished, run, False)
+        await self._say_why_it_ended(run)
+        _report_finish(run.on_finished, run, run.completed)
         await self._finish(run)
+
+    async def _watch(self, run: ReplyRun, reason_to_close: Callable[[], str], seconds: float) -> None:
+        while not run.finished:
+            await asyncio.sleep(seconds)
+            try:
+                reason = reason_to_close()
+            except Exception:
+                logger.exception("could not check whether reply %s may go on", run.id)
+                continue
+            if reason and not (run.finished or run.stopped):
+                self._close_because(run, reason)
+                return
+
+    def _close_because(self, run: ReplyRun, reason: str) -> None:
+        if not (run.completed or run.stopped or run.closed_because):
+            run.closed_because = reason
+            run.scope.report(reason)
+            run.scope.stop()
+        run.task.cancel()
+
+    async def _say_why_it_ended(self, run: ReplyRun) -> None:
+        if run.closed_because:
+            await self._add(run, _sse_line({"error": run.closed_because}))
+        elif run.stopped:
+            await self._add(run, _sse_line({"stopped": True}))
 
     async def _add(self, run: ReplyRun, chunk: bytes) -> None:
         async with run.changed:
@@ -273,34 +359,41 @@ class ReplyRuns:
         async with run.changed:
             run.finished_at = self.clock()
             run.changed.notify_all()
+        account_work.finish(run.work)
+        if run.forgotten:
+            self._runs.pop(run.id, None)
 
     async def _drive(self, run: ReplyRun, chunks: AsyncIterator[bytes],
                      on_finished: Callable[[ReplyRun, bool], None]) -> None:
-        completed = False
         try:
             async for chunk in chunks:
                 if run.size + len(chunk) > self.max_reply_bytes:
+                    run.failed = True
                     await self._add(run, _sse_line({"error": TOO_LONG}))
                     break
+                run.completed = run.completed or _ends_the_reply(chunk)
                 await self._add(run, chunk)
             else:
-                completed = True
+                run.completed = True
         except asyncio.CancelledError:
             logger.info("reply %s was stopped", run.id)
-            if run.scope.stop_requested:
-                await self._add(run, _sse_line({"stopped": True}))
+            await self._say_why_it_ended(run)
         except Exception:
             logger.exception("reply %s failed while it was being written", run.id)
-            await self._add(run, _sse_line({"error": BROKE_OFF}))
+            if not run.completed:
+                run.failed = True
+                await self._add(run, _sse_line({"error": BROKE_OFF}))
         finally:
             await _close(chunks)
-            _report_finish(on_finished, run, completed)
+            if run.watcher:
+                run.watcher.cancel()
+            _report_finish(on_finished, run, run.completed)
             await self._finish(run)
 
     def get(self, user_id: str, run_id: str) -> ReplyRun | None:
         self._forget_old()
         run = self._runs.get(run_id)
-        return run if run and run.user_id == user_id else None
+        return run if run and run.user_id == user_id and not run.forgotten else None
 
     def running_for_session(self, user_id: str, session_id: str) -> ReplyRun | None:
         self._forget_old()
@@ -308,10 +401,7 @@ class ReplyRuns:
 
     def stop(self, user_id: str, run_id: str) -> bool:
         run = self.get(user_id, run_id)
-        if not run or run.finished or not run.task:
-            return False
-        _cancel(run)
-        return True
+        return self._stop(run) if run else False
 
     async def follow(self, run: ReplyRun) -> AsyncIterator[bytes]:
         sent = 0
@@ -324,11 +414,6 @@ class ReplyRuns:
                 yield chunk
             if done:
                 return
-
-
-def _cancel(run: ReplyRun) -> None:
-    run.scope.stop()
-    run.task.cancel()
 
 
 async def _close(chunks: AsyncIterator[bytes]) -> None:
