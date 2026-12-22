@@ -76,6 +76,7 @@ function decorateCodeBlocks(container, text, checks) {
       btn.title = 'Copy this code';
       btn.onclick = () => copyToClipboard(btn, code ? code.textContent : pre.textContent);
       head.appendChild(btn);
+      if (code) addPreviewButton(head, lang, code);
       pre.replaceWith(box);
       box.append(head, pre);
     }

@@ -2945,6 +2945,8 @@ async def compact_chat_session(session_id: str, body: CompactBody):
         raise HTTPException(502, "the model returned an empty summary, so nothing was changed")
     _require_no_running_reply(session_id)
     summary = chat_context.summary_message(text, model, len(older))
+    if any(message.get("untrustedRead") is True for message in older):
+        summary["untrustedRead"] = True
     if not chat_sessions.compact(session_id, older, summary):
         raise HTTPException(409, "the chat changed while it was being summarised, so nothing was changed")
     return {"ok": True, "summarised": len(older), "messages": chat_sessions.get(session_id).messages}

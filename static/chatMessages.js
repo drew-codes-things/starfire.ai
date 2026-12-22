@@ -184,12 +184,13 @@ function addRegenerateButton(actions, idx) {
     while (userIdx >= 0 && messages[userIdx].role !== 'user') userIdx--;
     if (userIdx < 0 || busy) return;
     const text = messages[userIdx].content;
+    const extra = { untrusted: messages[userIdx].untrustedRead === true };
     const overrideModel = regenerateChoice(select.selectedOptions[0]);
     const target = overrideModel ? pickedModel({ endpoint_id: overrideModel.endpoint_id, model: overrideModel.id }) : currentModel();
     if (await refuseOfflineModel(target)) return;
     await forkSession(userIdx, messages[userIdx].display ?? text);
     rerenderAll();
-    send(text, overrideModel);
+    send(text, overrideModel, extra);
   };
   btn.onclick = regenerate;
   select.onchange = () => { if (regeneratePicksAndRuns()) regenerate(); };
@@ -242,9 +243,10 @@ function startEdit(idx) {
     const newText = ta.value.trim();
     if (!newText) return;
     if (await refuseOfflineModel(currentModel())) return;
+    const extra = { untrusted: messages[idx].untrustedRead === true };
     await forkSession(idx, newText);
     rerenderAll();
-    send(newText);
+    send(newText, undefined, extra);
   };
 }
 

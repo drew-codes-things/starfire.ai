@@ -21,6 +21,10 @@ test('there are local pages to check', () => {
   assert.ok(pageFiles.length >= 3, pageFiles.join(','));
 });
 
+test('the app asks its engine to keep the keyboard away from a frame nobody clicked', () => {
+  assert.equal(secureWebPreferences().enableBlinkFeatures, 'BlockingFocusWithoutUserActivation');
+});
+
 test('the CSP is strict: nothing remote, no inline script, no eval', () => {
   assert.match(LOCAL_PAGE_CSP, /default-src 'none'/);
   assert.match(LOCAL_PAGE_CSP, /script-src 'self'(;|$)/);

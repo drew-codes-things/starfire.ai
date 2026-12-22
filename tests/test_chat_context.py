@@ -207,6 +207,17 @@ def test_compacting_replaces_older_messages_with_one_summary_and_keeps_the_origi
     assert saved["compactions"][0]["messages"] == older
 
 
+def test_a_summary_of_untrusted_text_is_still_marked_untrusted(app, endpoint, summaries):
+    original = talk(9)
+    marked = [{**original[0], "untrustedRead": True}, *original[1:]]
+    with signed_in(app, "sam@example.com") as sam:
+        plain, untrusted = chat(sam, endpoint, original), chat(sam, endpoint, marked)
+        for session_id in (plain, untrusted):
+            assert sam.post(f"/api/chat/sessions/{session_id}/compact", json={}).status_code == 200
+        assert "untrustedRead" not in stored_messages(sam, plain)[0]
+        assert stored_messages(sam, untrusted)[0]["untrustedRead"] is True
+
+
 def test_the_next_prompt_carries_the_summary_and_not_the_summarised_messages(app, endpoint, summaries, monkeypatch):
     original = talk(9)
     sent = []

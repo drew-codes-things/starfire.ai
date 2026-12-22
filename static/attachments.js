@@ -5,6 +5,9 @@ const TEXT_EXTENSIONS = /\.(txt|md|markdown|csv|tsv|json|ya?ml|toml|ini|cfg|conf
 let attachments = [];
 let attachmentCounter = 0;
 let mentionModel = null;
+let composerHoldsUntrustedText = false;
+let composerUndoHoldsUntrustedText = false;
+const TYPED_INPUT_TYPES = ['insertText', 'insertCompositionText'];
 
 function renderAttachments() {
   const box = $('attachChips');
@@ -129,10 +132,11 @@ function takeComposerExtras(text) {
   attachments = attachments.filter(a => a.status === 'loading');
   mentionModel = null;
   renderAttachments();
-  if (!ready.length) return { overrideModel, extra: {} };
+  const origin = composerHoldsUntrustedText ? { untrusted: true } : {};
+  if (!ready.length) return { overrideModel, extra: origin };
   const textFiles = ready.filter(a => !a.media);
   const media = ready.filter(a => a.media).map(a => a.media);
-  const extra = { files: ready.filter(a => !a.media || a.media.kind !== 'image').map(a => a.name) };
+  const extra = { ...origin, files: ready.filter(a => !a.media || a.media.kind !== 'image').map(a => a.name) };
   if (textFiles.length) {
     const blocks = textFiles.map(a => attachedFileBlock(a.name, a.text)).join('\n\n');
     extra.content = `${text}\n\nAttached files:\n\n${blocks}`;

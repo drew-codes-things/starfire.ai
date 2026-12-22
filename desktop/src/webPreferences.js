@@ -1,5 +1,6 @@
 const STARFIRE_PARTITION = 'persist:starfire';
 const LOCAL_PARTITION = 'local-pages';
+const FRAMES_TAKE_FOCUS_ONLY_AFTER_A_CLICK = 'BlockingFocusWithoutUserActivation';
 
 function secureWebPreferences(extra = {}) {
   return {
@@ -12,6 +13,7 @@ function secureWebPreferences(extra = {}) {
     allowRunningInsecureContent: false,
     webviewTag: false,
     experimentalFeatures: false,
+    enableBlinkFeatures: FRAMES_TAKE_FOCUS_ONLY_AFTER_A_CLICK,
   };
 }
 

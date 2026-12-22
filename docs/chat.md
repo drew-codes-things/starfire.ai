@@ -101,6 +101,54 @@ so an include that gets past the filter finds no other file. Two checks run at o
 server and one per account, and one account may use 20 seconds of checking in a minute, so two
 accounts cannot keep the checker busy for everyone else; a check beyond that is reported as busy.
 
+## Live previews
+
+An HTML or SVG code box has a **Preview** button. Nothing runs until you press it. The code then
+runs in a panel beside the chat (full screen on a small one), where you can edit it, **Run** it
+again, **Stop** it, and **Send to chat**, which sends your draft message followed by the edited
+code. React, Mermaid and Graphviz blocks open in the same panel for editing only: starfire does
+not ship React, ReactDOM, a JSX compiler, Mermaid or a Graphviz renderer, and none is fetched
+from the internet.
+
+The code is treated as untrusted. It runs in a sandbox and cannot see the chat, your account,
+cookies or storage, and it cannot open windows, submit forms, download files or move you to
+another page. **It may still contact the internet and devices in your home network, also with
+network off.** Ordinary web requests need **Allow network (https)**, which lasts for that preview
+only and sends no cookies. With it on, the code reaches any `https` and `wss` address, and that
+includes this computer, devices in your home network and starfire itself, without your sign-in.
+
+A browser cannot close the network fully, so do not treat network off as a guarantee against
+hostile code:
+
+- WebRTC has no browser policy to switch it off. starfire removes it from the preview and removes
+  frames the code adds, which stops ordinary use, but code written to get round this may still
+  send data that way.
+- Plainly written `preconnect` and `dns-prefetch` links are taken out of the code. One written with
+  character references (`pre&#99;onnect`), with a `>` inside an earlier attribute, or added by a
+  script stays, and the browser then looks up or connects to that host.
+
+With network off, frames inside the previewed code, declarative shadow DOM, `alert`, `confirm`,
+`prompt` and scripts written with `document.write` do not work, and `history.pushState` replaces
+the current history entry instead of adding one.
+
+A preview gets the keyboard only after you click it or press **Use the preview**. As soon as you
+click, tab or open something else on the page it is started again from the beginning, because a
+browser lets code you clicked once take the keyboard back at any time. In browsers
+and older starfire desktop apps that let a page inside a page take the keyboard without a click,
+a preview runs only while you use it. While you use a preview it can also replace what is on your
+clipboard; browsers have no switch for that.
+
+The panel closes when you change to another chat. Code sent from a preview counts as untrusted
+content, so tools that change something ask you first from then on in that chat.
+
+A preview that floods the page with messages, or keeps the whole browser too busy to answer, is
+ended with a line saying so. After a heavy flood the browser can take some seconds to recover.
+
+An endless loop does not freeze the chat in Chrome and Edge on a computer, which run the preview
+in a separate process: press **Stop**, and the next run waits about 15 seconds while the browser
+ends the stuck one. If previews still do not start, close the tab and open starfire again. Other
+browsers, including many phones, may freeze the whole tab until they offer to stop the script.
+
 ## Editing and branching
 
 Your own messages have **edit**, **copy** and **delete**. Editing your

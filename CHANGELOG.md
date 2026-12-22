@@ -38,6 +38,11 @@
 - Changes to roles, accounts' roles and app keys are written to the log in lines starting with `audit:`.
 - An older version refuses accounts with a made role and keys with chosen areas, and nothing is lost when you
   upgrade again. If the roles file cannot be read, an admin can start again from **Settings > Roles**.
+- **Live code previews**: an HTML or SVG block in a reply has a **Preview** button that runs it in a sandboxed side
+  panel, with edit, rerun, **Stop** and **Send to chat**. The code cannot see your account or the chat, and
+  ordinary web requests need your permission for that preview, but a browser cannot stop it from contacting the
+  internet or your home network altogether. React and diagram blocks can be edited there but not run, as starfire
+  ships no library for them. Limits are listed under **Live previews** in docs/chat.md.
 - **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
   messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
   window is named separately when known), the point where

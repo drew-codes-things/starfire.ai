@@ -85,6 +85,7 @@ ROUTES_BY_NEED = {
     (SIGNED_IN,): (
         "GET /api/auth/me", "POST /api/auth/password", "POST /api/auth/logout", "GET /api/config",
         "GET /api/desktop/latest", "GET /api/arty-wait", "GET /api/mcp/servers/sign-in/callback",
+        "GET /preview-frame",
     ),
     (MODELS_API,): ("GET /v1/models", "POST /v1/chat/completions"),
     (CHAT,): (

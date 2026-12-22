@@ -205,6 +205,7 @@ async function sendWhileBusy(text, model, extra) {
   const userMessage = { role: 'user', content: extra.content || text, created: new Date().toISOString() };
   if (extra.content || extra.files) Object.assign(userMessage, { display: text, files: extra.files || [] });
   if (extra.attachments && extra.attachments.length) userMessage.attachments = extra.attachments;
+  if (extra.untrusted) userMessage.untrustedRead = true;
   messages.push(userMessage);
   const userRow = appendMessageRow('user', userIdx, null, userMessage.files, userMessage.attachments);
   userRow.content.textContent = text;
@@ -214,6 +215,7 @@ async function sendWhileBusy(text, model, extra) {
   const sentFromComposer = els.input.value.trim() === text;
   if (sentFromComposer) {
     els.input.value = '';
+    composerHoldsUntrustedText = composerUndoHoldsUntrustedText = false;
     els.input.style.height = 'auto';
   }
 
@@ -229,6 +231,7 @@ async function sendWhileBusy(text, model, extra) {
     rerenderAll();
     if (sentFromComposer && !els.input.value) {
       els.input.value = text;
+      composerHoldsUntrustedText = extra.untrusted === true;
       els.input.style.height = Math.min(els.input.scrollHeight, COMPOSER_MAX_HEIGHT_PX) + 'px';
     }
     if (sessionId) persistSession();
@@ -643,6 +646,7 @@ function clearChat() {
     localStorage.removeItem('sf_draft_messages');
   } catch (_) {}
   rerenderAll();
+  closePreview();
   onChatChanged();
 }
 
@@ -660,6 +664,7 @@ function enterSideChat() {
   currentSessionId = null;
   $('sideBanner').hidden = false;
   rerenderAll();
+  closePreview();
 }
 
 function startSideChat(question, overrideModel, extra) {
@@ -679,6 +684,7 @@ function leaveSideChat() {
   currentSessionId = sideChat.mainSessionId;
   discardSideChat();
   rerenderAll();
+  closePreview();
   onChatChanged();
 }
 
@@ -776,7 +782,19 @@ els.input.addEventListener('keydown', e => {
   els.form.requestSubmit();
 });
 
-els.input.addEventListener('input', () => {
+function trackUntrustedComposerText({ inputType, data }) {
+  if (!inputType) {
+    if (!els.input.value) composerHoldsUntrustedText = composerUndoHoldsUntrustedText = false;
+  } else if (inputType.startsWith('history')) {
+    composerHoldsUntrustedText = composerHoldsUntrustedText || composerUndoHoldsUntrustedText;
+  } else if (TYPED_INPUT_TYPES.includes(inputType) && els.input.value === data) {
+    composerUndoHoldsUntrustedText = composerUndoHoldsUntrustedText || composerHoldsUntrustedText;
+    composerHoldsUntrustedText = false;
+  }
+}
+
+els.input.addEventListener('input', event => {
+  trackUntrustedComposerText(event);
   els.input.style.height = 'auto';
   els.input.style.height = Math.min(els.input.scrollHeight, COMPOSER_MAX_HEIGHT_PX) + 'px';
 });
@@ -797,6 +815,7 @@ async function openSession(id) {
     showSessionControls(session);
     showModelChoice(session);
     rerenderAll();
+    closePreview();
     closeSettings();
     onChatChanged();
     followRunningReply(session.running_reply);

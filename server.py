@@ -69,6 +69,7 @@ from config import config
 from mcp_manager import McpConnectionError, mcp_manager
 from mcp_servers_store import REFERENCE_SERVERS
 import ollama_manager
+import preview_frame
 from model_endpoints import settle_local_backend
 from version import VERSION
 
@@ -186,6 +187,7 @@ app.include_router(arty_live.router)
 app.include_router(arty_live.wait_router)
 app.include_router(desktop_updates.router)
 app.include_router(desktop_files.router)
+app.include_router(preview_frame.router)
 addons.install(app)
 app.include_router(app_key_api.admin_router)
 app.include_router(app_key_api.openai_router)
