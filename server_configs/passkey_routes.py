@@ -249,10 +249,8 @@ def rename_passkey(passkey_id: str, body: NameRequest, request: Request):
 @router.delete("/passkeys")
 def remove_other_passkeys(request: Request):
     user, token = _confirmed_user(request), _session_token(request)
-    try:
+    with account_work.ending_everything_of(user.id, account_work.SIGNED_OUT_EVERYWHERE):
         removed = end_every_sign_in(auth_routes.sessions, _store(), user.id, except_token=token)
-    finally:
-        account_work.end_everything_of(user.id, account_work.SIGNED_OUT_EVERYWHERE)
     logger.info("%s removed %d other passkey(s) and ended every other session from %s", user.email, removed,
                 _address(request))
     return {"removed": removed}

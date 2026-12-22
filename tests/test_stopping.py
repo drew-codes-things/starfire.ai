@@ -1,7 +1,10 @@
 import asyncio
 import os
+import sys
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import agent_loop
 import auth_routes
@@ -10,9 +13,11 @@ import file_edit_tool
 import host_sandbox
 import reply_keeping
 import routes
+import time_limit
 import work_scope
 
 WAIT_SECONDS = 10
+no_test_hangs = time_limit.no_test_hangs
 
 
 def test_cancelling_a_command_kills_its_process_group(monkeypatch):
@@ -40,6 +45,41 @@ def test_cancelling_a_command_kills_its_process_group(monkeypatch):
 
     asyncio.run(go())
     assert len(killed) == 1
+
+
+def is_running(pid):
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
+            return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def test_cancelling_a_command_while_it_starts_ends_its_child(monkeypatch, tmp_path):
+    written = tmp_path / "child"
+    spawn = asyncio.create_subprocess_exec
+
+    async def slow_to_hand_over(*argv, **settings):
+        proc = await spawn(*argv, **settings)
+        while not (written.exists() and written.read_text().strip()):
+            await asyncio.sleep(0.01)
+        handed_over.set()
+        await asyncio.sleep(0.2)
+        return proc
+
+    async def go():
+        running = asyncio.ensure_future(host_sandbox.run_capped(
+            ["/bin/sh", "-c", f"sleep {WAIT_SECONDS} & echo $! > {written}; wait"], None, host_sandbox.scrubbed_env(),
+            WAIT_SECONDS, 10))
+        await handed_over.wait()
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+
+    handed_over = asyncio.Event()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow_to_hand_over)
+    asyncio.run(go())
+    assert not is_running(int(written.read_text()))
 
 
 @pytest.mark.parametrize("tool, waiting, warned", [

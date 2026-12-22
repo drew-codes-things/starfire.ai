@@ -9,6 +9,7 @@ MAY_OUTLIVE_A_STOP = frozenset({"manage_email", "github_cli", "generate_image", 
 MCP_TOOL_PREFIX = "mcp__"
 MAX_KEPT_STEPS = 100
 RUNNING = "running"
+NO_LONGER_ALLOWED = "this account's role no longer allows this run, so it was stopped"
 
 current: contextvars.ContextVar["WorkScope | None"] = contextvars.ContextVar("starfire_work", default=None)
 
@@ -19,10 +20,12 @@ def may_outlive_a_stop(tool: str) -> bool:
 
 class WorkScope:
 
-    def __init__(self, work_id: str, on_change: Callable[[], None] | None = None, ends_with_its_reader: bool = False):
+    def __init__(self, work_id: str, on_change: Callable[[], None] | None = None, ends_with_its_reader: bool = False,
+                 may_go_on: Callable[[], bool] | None = None):
         self.id = work_id
         self.on_change = on_change
         self.ends_with_its_reader = ends_with_its_reader
+        self.may_go_on = may_go_on
         self.stop_requested = False
         self.waiting_for_approval = False
         self.steps: list[dict] = []
@@ -64,6 +67,11 @@ class WorkScope:
             self.report(f"{tool} had already started and may still finish")
         for stopper in self._stoppers:
             stopper()
+
+
+def refusal_to_go_on() -> str:
+    scope = current.get()
+    return "" if scope is None or scope.may_go_on is None or scope.may_go_on() else NO_LONGER_ALLOWED
 
 
 @contextmanager

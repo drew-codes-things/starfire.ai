@@ -7,6 +7,7 @@ import os
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 
 if os.name == "nt":
     import msvcrt
@@ -38,6 +39,30 @@ NO_FILE_LOCKS_HERE = frozenset({errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, e
 
 class StoreBusy(TimeoutError):
     pass
+
+class AccountIsClosed(OSError):
+    pass
+
+def _no_account_is_closed(path: str) -> bool:
+    return False
+
+_belongs_to_a_closed_account: Callable[[str], bool] = _no_account_is_closed
+
+def refuse_new_files_where(belongs_to_a_closed_account: Callable[[str], bool]) -> None:
+    global _belongs_to_a_closed_account
+    _belongs_to_a_closed_account = belongs_to_a_closed_account
+
+def _refuse_making_for_a_closed_account(path: str) -> None:
+    if not os.path.lexists(path) and _belongs_to_a_closed_account(os.path.abspath(path)):
+        raise AccountIsClosed("this account is disabled or removed, so nothing new is kept for it")
+
+def make_folder(path: str) -> None:
+    _refuse_making_for_a_closed_account(path)
+    os.makedirs(path, exist_ok=True)
+
+def open_new_file(path: str):
+    _refuse_making_for_a_closed_account(path)
+    return open(path, "wb")
 
 def lock_for(path: str) -> threading.RLock:
     resolved = os.path.realpath(path)
@@ -114,6 +139,7 @@ def _replace_once_nobody_holds_it(tmp_file: str, path: str) -> None:
     os.replace(tmp_file, path)
 
 def atomic_write_json(path: str, data) -> None:
+    _refuse_making_for_a_closed_account(path)
     directory, name = os.path.split(os.path.abspath(path))
     descriptor, tmp_file = tempfile.mkstemp(dir=directory, prefix=f".{name}.", suffix=".tmp")
     try:

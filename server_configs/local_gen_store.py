@@ -6,7 +6,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-from atomic_io import atomic_write_json, holds_file_lock, read_json_store
+from atomic_io import atomic_write_json, holds_file_lock, make_folder, open_new_file, read_json_store
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +137,7 @@ class GeneratedFileStore:
     def __init__(self, data_dir: str):
         self.index_path = os.path.join(data_dir, "generated_files.json")
         self.files_dir = os.path.join(data_dir, "generated")
-        os.makedirs(self.files_dir, exist_ok=True)
+        make_folder(self.files_dir)
 
     def _load(self) -> list[GeneratedFile]:
         raw = read_json_store(self.index_path, list)
@@ -174,7 +174,7 @@ class GeneratedFileStore:
         entries = self._load()
         entry = GeneratedFile(id=uuid.uuid4().hex[:12], kind=kind, filename=filename,
                                content_type=content_type, source=source)
-        with open(self.path_for(entry), "wb") as f:
+        with open_new_file(self.path_for(entry)) as f:
             f.write(data)
         entries.append(entry)
         self._save(entries)

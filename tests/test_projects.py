@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import zipfile
+from types import SimpleNamespace
 
 import bcrypt
 import pytest
@@ -713,7 +714,7 @@ def test_a_page_that_goes_away_during_the_checks_does_not_leave_the_chat_locked(
     monkeypatch.setattr(routes, "CHECKS_GRACE_SECONDS", POLL_SECONDS)
 
     async def leave_early():
-        asking = asyncio.ensure_future(routes.chat_stream_endpoint(body))
+        asking = asyncio.ensure_future(routes.chat_stream_endpoint(body, SimpleNamespace(cookies={}, headers={})))
         while not pause.reached.is_set():
             await asyncio.sleep(POLL_SECONDS)
         assert held_for_a_reply(session)
@@ -722,15 +723,19 @@ def test_a_page_that_goes_away_during_the_checks_does_not_leave_the_chat_locked(
             assert await anext(beats) == routes.HEARTBEAT_LINE
             assert held_for_a_reply(session)
             await beats.aclose()
+            assert held_for_a_reply(session)
+            pause.leave.set()
         else:
             asking.cancel()
         await asyncio.wait({asking})
-        await asyncio.sleep(POLL_SECONDS)
+        deadline = time.monotonic() + WAIT_SECONDS
+        while held_for_a_reply(session) and time.monotonic() < deadline:
+            await asyncio.sleep(POLL_SECONDS)
         assert not held_for_a_reply(session)
 
     with user_data.run_as(auth_routes.users.find_by_email("sam@example.com").id):
         asyncio.run(leave_early())
-    assert model.asked == []
+    assert len(model.asked) == (1 if leaving == "page closes" else 0)
 
 
 def without_empty_folders(client, project_id):

@@ -10,7 +10,8 @@ from dataclasses import asdict, dataclass
 import citations
 import embeddings as embeddings_module
 import lexical_search
-from atomic_io import atomic_write_json, holds_file_lock, json_from_store, set_aside_unreadable
+from atomic_io import (atomic_write_json, holds_file_lock, json_from_store, make_folder, open_new_file,
+                       set_aside_unreadable)
 from model_endpoints import local_backend_url
 
 CHUNK_SIZE = 1000
@@ -97,10 +98,10 @@ class DocumentStore:
         return os.path.join(self.files, f"{document_id}.pdf")
 
     def _keep_original(self, document_id: str, filename: str, raw: bytes, text: str, pages: list[int]) -> None:
-        os.makedirs(self.files, exist_ok=True)
+        make_folder(self.files)
         atomic_write_json(self._text_path(document_id), {"text": text, "pages": pages})
         if is_pdf(filename):
-            with open(self._pdf_path(document_id), "wb") as out:
+            with open_new_file(self._pdf_path(document_id)) as out:
                 out.write(raw)
 
     def _remove_original(self, document_id: str) -> None:

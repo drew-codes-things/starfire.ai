@@ -85,13 +85,26 @@ def _finish_run(task_runs: TaskRunStore, run_id: str, scope: work_scope.WorkScop
 def _nothing_to_settle() -> None:
     return None
 
-async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn, prompt: str = "",
-                    settle: Callable[[], None] = _nothing_to_settle, **options) -> bool:
+def _any_account_may_run(user_id: str | None) -> bool:
+    return True
+
+async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn,
+                    may_run_fn: Callable[[str | None], bool] = _any_account_may_run, **settings) -> bool:
+    owner = user_data.current_user_id.get()
+    may_go_on = functools.partial(may_run_fn, owner)
+    work = account_work.begin(owner, lambda _: _stop_runs_of(owner), goes_on_while_open=True, may_go_on=may_go_on)
+    try:
+        return await _registered_run(task, task_runs, chat_fn, may_go_on, **settings)
+    finally:
+        account_work.finish(work)
+
+async def _registered_run(task: ScheduledTask, task_runs: TaskRunStore, chat_fn, may_go_on: Callable[[], bool],
+                          prompt: str = "", settle: Callable[[], None] = _nothing_to_settle, **options) -> bool:
     started = datetime.now(timezone.utc).isoformat()
     parent = work_scope.current.get()
     run = task_runs.add(TaskRun(id="", task_id=task.id, started=started, status="running",
                                 parent_id=parent.id if parent else ""))
-    scope = work_scope.WorkScope(run.id)
+    scope = work_scope.WorkScope(run.id, may_go_on=may_go_on)
     scope.on_change = lambda: task_runs.update(run.id, steps=list(scope.steps))
 
     async def work() -> str:
@@ -133,11 +146,13 @@ def _settle_if_its_page_says_stop_later(parent: work_scope.WorkScope | None, set
         parent.when_stopped(settle)
 
 class TaskScheduler:
-    def __init__(self, tasks: TaskStore, task_runs: TaskRunStore, chat_fn, user_ids_fn=None):
+    def __init__(self, tasks: TaskStore, task_runs: TaskRunStore, chat_fn, user_ids_fn=None,
+                 may_run_fn=_any_account_may_run):
         self.tasks = tasks
         self.task_runs = task_runs
         self.chat_fn = chat_fn
         self.user_ids_fn = user_ids_fn
+        self.may_run_fn = may_run_fn
         self._stop = asyncio.Event()
         self._started: set[str] = set()
         self._slots = asyncio.Semaphore(MAX_RUNS_AT_ONCE)
@@ -213,17 +228,9 @@ class TaskScheduler:
             await self.run_now(task)
 
     async def run_now(self, task: ScheduledTask) -> str:
-        owner = user_data.current_user_id.get()
-        work = account_work.begin(owner, lambda _: _stop_runs_of(owner), goes_on_while_open=True)
-        try:
-            return await self._run_now(task)
-        finally:
-            account_work.finish(work)
-
-    async def _run_now(self, task: ScheduledTask) -> str:
         if not task.watch:
             record = functools.partial(self._record_run, task, woke=True)
-            if not await _run_task(task, self.task_runs, self.chat_fn, settle=record):
+            if not await _run_task(task, self.task_runs, self.chat_fn, self.may_run_fn, settle=record):
                 record()
             return ""
         if task.watch.get("kind") == change_watch.WEBHOOK:
@@ -266,7 +273,7 @@ class TaskScheduler:
         change_watch.begin(states, change)
         next_try = self._next_try(task, change)
         self.tasks.update(task.id, next_run=next_try)
-        ran = await _run_task(task, self.task_runs, self.chat_fn, prompt=change.prompt(task.prompt),
+        ran = await _run_task(task, self.task_runs, self.chat_fn, self.may_run_fn, prompt=change.prompt(task.prompt),
                               settle=functools.partial(self._settle_change, task, change),
                               woken=True, web_chosen=bool(task.watch.get("web")))
         if ran or self.tasks.get(task.id) is None:

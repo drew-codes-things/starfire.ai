@@ -217,6 +217,36 @@ def test_deleting_an_account_does_not_make_its_folder_again(app, sam, boss, held
     assert not folder.exists()
 
 
+def test_a_reply_that_outlives_its_deleted_account_does_not_make_the_folder_again(app, sam, held_replies, monkeypatch,
+                                                                                         tmp_path):
+    monkeypatch.setattr(routes, "ACCOUNT_RECHECK_SECONDS", 0.2)
+    session_id, question = chat_with_question(sam)
+    reading = ask(sam, connection(), session_id, question)
+    running = wait_for(lambda: running_reply(sam, session_id))
+    folder, user_id = tmp_path / "users" / account_id(), account_id()
+    run = routes.reply_runs.get(user_id, running["id"])
+    auth_routes.users.delete(user_id)
+    routes.registry.delete_user_data(user_id)
+    assert wait_for(lambda: run.finished)
+    assert events(ended_at_once(*reading).text)[-1] == {"error": CLOSED}
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("change, broken", [(change_own_password, "revoke_all_after"), (reset_password, "revoke_all_for"),
+                                            (sign_out_everywhere, "revoke_all_for"), (disable, "revoke_all_for")])
+def test_replies_end_even_when_the_sign_ins_cannot_be_written(app, sam, boss, held_replies, monkeypatch, change, broken):
+    session_id, question = chat_with_question(sam)
+    reading = ask(sam, connection(), session_id, question)
+    assert wait_for(lambda: running_reply(sam, session_id))
+
+    def busy(*args, **kwargs):
+        raise auth_routes.StoreBusy("held")
+
+    monkeypatch.setattr(auth_routes.sessions, broken, busy)
+    assert change(sam, boss).status_code == 503
+    assert "error" in events(ended_at_once(*reading).text)[-1]
+
+
 def test_a_reply_can_be_asked_for_after_the_change(app, sam, boss, held_replies):
     session_id, question = chat_with_question(sam)
     assert change_own_password(sam, boss).status_code == 200
@@ -262,6 +292,30 @@ def test_a_stream_nobody_read_before_the_change_says_only_why_it_ended():
     assert asyncio.run(read()) == ([account_work.PASSWORD_CHANGED.encode()], [b"secret"])
 
 
+@pytest.mark.parametrize("follows_a_run", [False, True])
+def test_a_reader_that_stopped_reading_holds_nothing_up_and_its_source_is_closed(follows_a_run):
+    closed = []
+
+    async def chunks():
+        try:
+            yield b"one"
+            yield b"two"
+        finally:
+            closed.append(True)
+
+    async def scenario():
+        source = chunks()
+        stream = account_work.awaited_by_the_account(source, "sam") if follows_a_run else \
+            account_work.ended_with_the_account(source, "sam", str.encode)
+        read, started = [await anext(stream)], time.monotonic()
+        await asyncio.to_thread(account_work.end_everything_of, "sam", account_work.PASSWORD_CHANGED)
+        took, closed_in_time = time.monotonic() - started, bool(closed)
+        return took < 1, closed_in_time, read + [part async for part in stream]
+
+    assert asyncio.run(scenario()) == ((True, False, [b"one", b"two"]) if follows_a_run else
+                                       (True, True, [b"one", account_work.PASSWORD_CHANGED.encode()]))
+
+
 def test_a_stream_cancelled_by_its_reader_is_not_taken_for_a_change():
     async def silent():
         await asyncio.sleep(NEVER_IN_THIS_TEST)
@@ -276,6 +330,17 @@ def test_a_stream_cancelled_by_its_reader_is_not_taken_for_a_change():
         return reading.cancelled(), [work for work in account_work._open if work.user_id == "sam"]
 
     assert asyncio.run(cancelled()) == (True, [])
+
+
+def test_a_late_order_to_end_does_not_cut_off_the_answer_that_is_being_sent():
+    async def answered():
+        with account_work.ending_this_task("sam"):
+            [work] = [work for work in account_work._open if work.user_id == "sam"]
+            account_work._tell_to_end(work, account_work.PASSWORD_CHANGED)
+        await asyncio.sleep(0.01)
+        return "sent"
+
+    assert asyncio.run(answered()) == "sent"
 
 
 def test_work_that_does_not_end_holds_up_the_change_only_for_a_while(monkeypatch, caplog):

@@ -162,6 +162,7 @@ def app_with_keys(app, tmp_path, monkeypatch):
     auth.install(application, auth_routes.users, auth_routes.sessions, key_access.answer_for_key)
     application.include_router(auth_routes.router)
     application.include_router(routes.router)
+    application.include_router(ask_user.router)
     return application
 
 

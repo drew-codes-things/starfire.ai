@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import httpx
 
-from atomic_io import atomic_write_json
+from atomic_io import atomic_write_json, make_folder, open_new_file
 from providers import _detect_provider, build_headers, build_models_url
 from remote_text import with_ordinary_encoding
 
@@ -69,7 +69,7 @@ class AttachmentStore:
 
     def __init__(self, data_dir: str):
         self.root = os.path.join(data_dir, "attachments")
-        os.makedirs(self.root, exist_ok=True)
+        make_folder(self.root)
 
     def _paths(self, attachment_id: str) -> tuple[str, str]:
         if not ID_RE.match(attachment_id or ""):
@@ -90,7 +90,7 @@ class AttachmentStore:
         data_path, meta_path = self._paths(attachment.id)
         limit = MAX_BYTES[kind]
         try:
-            with open(data_path, "wb") as out:
+            with open_new_file(data_path) as out:
                 async for chunk in chunks:
                     attachment.size += len(chunk)
                     if attachment.size > limit:

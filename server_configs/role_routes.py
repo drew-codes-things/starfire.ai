@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 import access
+import account_work
 import auth_routes
 import permissions
 from role_store import NoSuchRole, Role, RoleError
@@ -111,6 +112,7 @@ def change_role(role_id: str, body: RoleChangeBody, request: Request):
         except RoleError as error:
             raise _problem(error) from error
         actor.record("changed role %s to %r with %s", role.id, role.name, role.permissions)
+        account_work.end_what_lost_its_rights()
     return _view(role)
 
 

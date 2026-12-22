@@ -7,6 +7,7 @@ import re
 import httpx
 
 import arty_account
+import work_scope
 from main_model import main_model
 from helper_tasks import thinks_by_default
 from ollama_runner import fixed_context, for_runner
@@ -628,6 +629,9 @@ async def _stream_waiting_out_a_busy_card(base_url: str, api_key: str | None, mo
             return
         logger.info("%s: the card was busy (%s); asking again in %s seconds", model, busy, BUSY_CARD_WAIT_SECONDS)
         await wait_for_a_busy_card(BUSY_CARD_WAIT_SECONDS)
+        if refusal := work_scope.refusal_to_go_on():
+            yield ("error", refusal)
+            return
 
 async def stream_chat_once(base_url: str, api_key: str | None, model: str, messages: list[dict],
                            system: str | None, options: dict | None, tools: list[dict] | None = None,

@@ -1,3 +1,4 @@
+import contextlib
 import logging
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -252,9 +253,10 @@ def create_user(body: NewUserRequest, request: Request):
     return user.public()
 
 
-def _end_every_way_in(user_id: str) -> None:
-    sessions.revoke_all_for(user_id)
-    app_keys.revoke_all_for(user_id)
+def _end_everything_open(user_id: str) -> None:
+    with account_work.ending_everything_of(user_id, account_work.ACCOUNT_CLOSED):
+        sessions.revoke_all_for(user_id)
+        app_keys.revoke_all_for(user_id)
 
 
 @router.patch("/users/{user_id}")
@@ -270,11 +272,10 @@ def update_user(user_id: str, body: UpdateUserRequest, request: Request):
         except AccountError as error:
             raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
         if user.disabled:
-            _end_every_way_in(user.id)
+            _end_everything_open(user.id)
         if user.role != before.role:
             actor.record("changed account %s from role %s to %s", user.id, before.role, user.role)
-    if user.disabled:
-        account_work.end_everything_of(user.id, account_work.ACCOUNT_CLOSED)
+            account_work.end_what_lost_its_rights()
     return user.public()
 
 
@@ -288,13 +289,13 @@ def reset_user_password(user_id: str, body: ResetPasswordRequest, request: Reque
             users.set_password(user_id, body.password, body.password)
         except AccountError as error:
             raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
-        try:
-            removed = end_every_sign_in(sessions, PasskeyStore(config.data_dir), user_id)
-        finally:
-            app_keys.revoke_all_for(user_id)
+        with account_work.ending_everything_of(user_id, account_work.PASSWORD_CHANGED):
+            try:
+                removed = end_every_sign_in(sessions, PasskeyStore(config.data_dir), user_id)
+            finally:
+                app_keys.revoke_all_for(user_id)
         if removed:
             logger.info("password reset by %s removed %d passkey(s) of account %s", actor.user.email, removed, user_id)
-    account_work.end_everything_of(user_id, account_work.PASSWORD_CHANGED)
     return {"ok": True}
 
 
@@ -304,29 +305,25 @@ def delete_user(user_id: str, request: Request):
         if user_id == actor.user.id:
             raise HTTPException(status_code=400, detail="you can't delete your own account")
         reachable(actor, user_id)
-        _deletable_or_refused(user_id)
-        _end_every_way_in(user_id)
-    account_work.end_everything_of(user_id, account_work.ACCOUNT_CLOSED)
-    with managing(request) as actor:
-        reachable(actor, user_id)
         return _delete_account(user_id)
 
 
-def _deletable_or_refused(user_id: str) -> User:
+def _nothing_new_for(user_id: str):
+    registry = _registry()
+    return contextlib.nullcontext() if registry is None else registry.deleting(user_id)
+
+
+def _delete_account(user_id: str) -> dict:
     try:
         target = users.deletable(user_id)
     except AccountError as error:
         raise HTTPException(status_code=400, detail=str(error))
     if target is None:
         raise HTTPException(status_code=404, detail="no such account")
-    return target
-
-
-def _delete_account(user_id: str) -> dict:
-    target = _deletable_or_refused(user_id)
     try:
-        _remove_everything_but_the_login(target)
-        users.delete(user_id)
+        with _nothing_new_for(user_id):
+            _remove_everything_but_the_login(target)
+            users.delete(user_id)
     except AccountError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except OSError as error:
@@ -337,7 +334,7 @@ def _delete_account(user_id: str) -> dict:
 
 
 def _remove_everything_but_the_login(target: User) -> None:
-    _end_every_way_in(target.id)
+    _end_everything_open(target.id)
     registry = _registry()
     user_dir = registry.dir_for(target.id) if registry is not None else None
     account_creation.remove_account_leftovers(config.data_dir, target.id, target.email, user_dir)
@@ -370,6 +367,9 @@ def change_password(body: PasswordRequest, request: Request, response: Response)
         if str(error) != WRONG_CURRENT_PASSWORD:
             password_change_limiter.reset(user.id)
         raise HTTPException(status_code=400, detail=str(error))
+    except OSError:
+        account_work.end_everything_of(user.id, account_work.PASSWORD_CHANGED)
+        raise
     account_work.end_everything_of(user.id, account_work.PASSWORD_CHANGED)
     password_change_limiter.reset(user.id)
     try:

@@ -103,7 +103,7 @@ class Question:
 
 
 _waiting: dict[str, Question] = {}
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
 def _plain_words(text: str) -> str:

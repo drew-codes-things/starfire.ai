@@ -12,8 +12,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from atomic_io import (UnreadableStoreKept, atomic_write_json, holds_file_lock, lock_for, read_json_store, set_aside_copies,
-                       stores_that_could_not_be_opened)
+from atomic_io import (UnreadableStoreKept, atomic_write_json, holds_file_lock, lock_for, make_folder, read_json_store,
+                       set_aside_copies, stores_that_could_not_be_opened)
 from documents_store import DocumentStore
 from memory_store import MemoryStore
 
@@ -127,7 +127,7 @@ class ProjectStore:
         with lock_for(self.path):
             if not self.get(project_id):
                 raise ProjectGone("this project was deleted or can't be found, so nothing was saved to it")
-            os.makedirs(self._directory(project_id), exist_ok=True)
+            make_folder(self._directory(project_id))
             yield
 
     def stores(self, project_id: str) -> SimpleNamespace:
@@ -142,7 +142,7 @@ class ProjectStore:
     def add(self, name: str, instructions: str = "") -> Project:
         projects = self._load()
         project = Project(id=uuid.uuid4().hex[:12], name=self.clean_name(name), instructions=instructions.strip())
-        os.makedirs(self._directory(project.id), exist_ok=True)
+        make_folder(self._directory(project.id))
         projects.append(project)
         self._save(projects)
         return project

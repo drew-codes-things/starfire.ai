@@ -40,6 +40,13 @@ def _calls_cross_the_line(text: str, tool_calls: list[dict], messages: list[dict
     return content_screen.calls_cross_the_line(text, tool_calls, screen_checks.reply_context(conversation),
                                                screen_checks.request_of(conversation))
 
+def _asked_if_allowed(*request, **settings):
+    refusal = work_scope.refusal_to_go_on()
+    return _refused(refusal) if refusal else stream_chat_once(*request, **settings)
+
+async def _refused(refusal: str):
+    yield "error", refusal
+
 async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, messages: list[dict],
                                system: str | None, options: dict | None, enabled_server_ids: set[str],
                                enabled_builtin_tools: set[str], ctx: "builtin_tools.ToolContext",
@@ -70,8 +77,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
         failure = None
         cut_off = None
 
-        async for kind, payload in stream_chat_once(base_url, api_key, model, working_messages,
-                                                      system, options, sent, **chat_id_argument):
+        async for kind, payload in _asked_if_allowed(base_url, api_key, model, working_messages,
+                                                     system, options, sent, **chat_id_argument):
             if kind == "delta":
                 text += payload
                 yield _sse_line({"delta": payload})
@@ -234,6 +241,8 @@ def _refuse_mcp_call(tool_name: str, ctx: "builtin_tools.ToolContext", usable_se
 
 async def _call_tool(call: dict, ctx: "builtin_tools.ToolContext", usable_server_ids: frozenset[str]) -> str:
     try:
+        if refusal := work_scope.refusal_to_go_on():
+            return f"error: {refusal}"
         if call["name"].startswith("mcp__"):
             refusal = (_refuse_mcp_call(call["name"], ctx, usable_server_ids)
                        or await builtin_tools.approve_after_untrusted_content(call["name"], call["arguments"], ctx))
@@ -307,8 +316,8 @@ async def run_chat_collected(base_url: str, api_key: str | None, model: str, mes
                 elif kind == "error":
                     error = payload
     else:
-        async for kind, payload in stream_chat_once(base_url, api_key, model, messages, system, options,
-                                                    think=think):
+        async for kind, payload in _asked_if_allowed(base_url, api_key, model, messages, system, options,
+                                                     think=think):
             if kind == "delta":
                 text_parts.append(payload)
             elif kind == CUT_OFF_KIND:

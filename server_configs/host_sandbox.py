@@ -224,10 +224,18 @@ async def run_capped(argv: list[str], cwd: str | None, env: dict[str, str], time
         if _processes_marked(mark) != []:
             scope.report(MAY_STILL_RUN)
 
-    proc = await asyncio.create_subprocess_exec(
+    starting = asyncio.ensure_future(asyncio.create_subprocess_exec(
         *argv, cwd=cwd or None, env={**env, RUN_MARK_NAME: mark}, stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
-    )
+    ))
+    try:
+        proc = await asyncio.shield(starting)
+    except asyncio.CancelledError:
+        await asyncio.wait({starting})
+        if starting.exception() is None:
+            proc = starting.result()
+            await stop_everything()
+        raise
     try:
         try:
             output, truncated = await asyncio.wait_for(_read_capped(proc.stdout, max_bytes), timeout=timeout_seconds)

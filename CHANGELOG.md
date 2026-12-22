@@ -51,6 +51,11 @@
   `PUBLIC_BASE_URL` address (or `http://localhost:<PORT>`), follow the same login limits as passwords, and are left out of
   backups. An admin can remove a person's passkeys but not add one, and a password reset removes them.
   After changing your own password the page lists the passkeys that still log in and offers to remove them.
+- **An account change ends its replies**: changing or resetting a password, removing the other sign-ins and passkeys
+  at once, and disabling or deleting an account stop every reply, open stream and unanswered question of that account
+  before the change is confirmed, in your own browser too. The chat says why the reply stopped.
+  Closing an account also ends its automations, however they were started, and so does a role that loses the right to
+  chat or to automations. Nothing new is kept for a closed account.
 - **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
   messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
   window is named separately when known), the point where

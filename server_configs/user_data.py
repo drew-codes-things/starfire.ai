@@ -4,9 +4,11 @@ import contextvars
 import os
 import re
 import shutil
+from collections.abc import Callable
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import atomic_io
 from approval_policy import ApprovalPolicyStore
 from attachments import AttachmentStore
 from chat_session_store import ChatSessionStore
@@ -66,12 +68,18 @@ def build_stores(data_dir: str) -> SimpleNamespace:
     )
 
 
+def _every_account_is_open(user_id: str) -> bool:
+    return True
+
+
 class UserDataRegistry:
 
-    def __init__(self, data_dir: str):
+    def __init__(self, data_dir: str, account_is_open: Callable[[str], bool] = _every_account_is_open):
         self.data_dir = os.path.abspath(data_dir)
         self.users_dir = os.path.join(self.data_dir, USERS_SUBDIR)
+        self.account_is_open = account_is_open
         self._cache: dict[str, SimpleNamespace] = {}
+        self._being_deleted: set[str] = set()
 
     def dir_for(self, user_id: str) -> str:
         if not USER_ID_RE.match(user_id or ""):
@@ -82,13 +90,27 @@ class UserDataRegistry:
         stores = self._cache.get(user_id)
         if stores is None:
             directory = self.dir_for(user_id)
-            os.makedirs(directory, exist_ok=True)
+            atomic_io.make_folder(directory)
             stores = build_stores(directory)
             if not stores.note_templates.list():
                 for template in DEFAULT_TEMPLATES:
                     stores.note_templates.add(**template)
             self._cache[user_id] = stores
         return stores
+
+    def belongs_to_a_closed_account(self, path: str) -> bool:
+        if not path.startswith(self.users_dir + os.sep):
+            return False
+        user_id = path[len(self.users_dir) + 1:].split(os.sep)[0]
+        return user_id in self._being_deleted or not self.account_is_open(user_id)
+
+    @contextmanager
+    def deleting(self, user_id: str):
+        self._being_deleted.add(user_id)
+        try:
+            yield
+        finally:
+            self._being_deleted.discard(user_id)
 
     def has_data_for(self, user_id: str) -> bool:
         return os.path.isdir(self.dir_for(user_id))
@@ -136,9 +158,10 @@ class UserDataRegistry:
 registry: UserDataRegistry | None = None
 
 
-def configure(data_dir: str) -> UserDataRegistry:
+def configure(data_dir: str, account_is_open: Callable[[str], bool] = _every_account_is_open) -> UserDataRegistry:
     global registry
-    registry = UserDataRegistry(data_dir)
+    registry = UserDataRegistry(data_dir, account_is_open)
+    atomic_io.refuse_new_files_where(registry.belongs_to_a_closed_account)
     return registry
 
 

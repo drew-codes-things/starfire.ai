@@ -49,6 +49,7 @@ import arty_cli_remote
 import arty_devices
 import arty_live
 import arty_memory
+import ask_user
 import auth
 import auth_routes
 import caller_watch
@@ -66,6 +67,7 @@ import static_files
 import thread_routes
 import upload_limits
 import user_data
+from atomic_io import AccountIsClosed
 from config import config
 from mcp_manager import McpConnectionError, mcp_manager
 from mcp_servers_store import REFERENCE_SERVERS
@@ -118,8 +120,11 @@ async def lifespan(app: FastAPI):
     pruned = 0
     for user_id in routes.registry.user_ids():
         with user_data.run_as(user_id):
-            pruned += routes.attachment_store.prune()
-            thread_routes.forget_threads_of_deleted_chats()
+            try:
+                pruned += routes.attachment_store.prune()
+                thread_routes.forget_threads_of_deleted_chats()
+            except AccountIsClosed as error:
+                logger.info("account %s was not tidied: %s", user_id, error)
     if pruned:
         print(f"  starfire.ai  ->  removed {pruned} attachment(s) older than 30 days")
 
@@ -179,6 +184,7 @@ async def health():
 app.include_router(auth_routes.router)
 app.include_router(passkey_routes.router)
 app.include_router(routes.router)
+app.include_router(ask_user.router)
 app.include_router(thread_routes.router)
 app.include_router(change_hooks.router)
 app.include_router(project_routes.router)

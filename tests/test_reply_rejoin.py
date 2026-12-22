@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
+import ask_user
 import auth
 import auth_routes
 import chat_stream
@@ -61,6 +62,7 @@ def app(tmp_path, monkeypatch):
     auth.install(application, users, sessions)
     application.include_router(auth_routes.router)
     application.include_router(routes.router)
+    application.include_router(ask_user.router)
     return application
 
 

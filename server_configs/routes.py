@@ -115,7 +115,7 @@ comfyui_config = ComfyUIConfigStore(config.data_dir)
 piper_config = PiperConfigStore(config.data_dir)
 custom_workflows = CustomWorkflowStore(config.data_dir)
 
-registry = user_data.configure(config.data_dir)
+registry = user_data.configure(config.data_dir, account_is_open=lambda user_id: _is_active_account(user_id))
 memory = user_data.PerUser("memory")
 documents = user_data.PerUser("documents")
 attachment_store = user_data.PerUser("attachment_store")
@@ -1392,7 +1392,10 @@ async def _reply_under_the_rules(text: str, ruled, caller, messages: list[dict])
 def _active_account_ids() -> list[str]:
     return [user_id for user_id in registry.user_ids() if _account_may(user_id, permissions.AUTOMATE)]
 
-scheduler = TaskScheduler(tasks, task_runs, _task_chat_fn, user_ids_fn=_active_account_ids)
+def _may_run_tasks(user_id: str | None) -> bool:
+    return _account_holds(user_id, permissions.needs_of_task((), ()))
+
+scheduler = TaskScheduler(tasks, task_runs, _task_chat_fn, user_ids_fn=_active_account_ids, may_run_fn=_may_run_tasks)
 
 def _current_user_may_run_rule(action: str) -> bool:
     return not _missing_for_the_current_user(permissions.needs_of_rule(action))
@@ -2805,8 +2808,6 @@ async def stop_reply(run_id: str):
     _own_run_or_404(run_id)
     return {"stopped": reply_runs.stop(user_data.current_user_id.get(), run_id)}
 
-router.include_router(ask_user.router)
-
 @router.post("/chat/turns/{turn_id}/stop")
 async def stop_turn(turn_id: str):
     if not turn_id or len(turn_id) > MAX_TURN_ID_CHARS:
@@ -3147,6 +3148,9 @@ def _require_no_running_reply(session_id: str) -> None:
 
 @router.post("/chat/sessions/{session_id}/compact")
 async def compact_chat_session(session_id: str, body: CompactBody):
+    return await _unless_the_account_ends(_compacted(session_id, body))
+
+async def _compacted(session_id: str, body: CompactBody) -> dict:
     session = _own_session_or_404(session_id)
     _require_no_running_reply(session_id)
     older = chat_context.older_messages(session.messages)
@@ -3300,6 +3304,9 @@ async def _quick_target(body: QuickCompleteBody):
 
 @router.post("/quick-complete")
 async def quick_complete(body: QuickCompleteBody):
+    return await _unless_the_account_ends(_quickly_completed(body))
+
+async def _quickly_completed(body: QuickCompleteBody) -> dict:
     from agent_loop import run_chat_collected
 
     endpoint, model, options, think = await _quick_target(body)

@@ -5,6 +5,7 @@ import os
 import time
 import uuid
 
+import atomic_io
 import work_scope
 from host_sandbox import CappedRun, HostLimits, run_capped, scrubbed_env, shell_argv
 
@@ -75,7 +76,7 @@ async def run_shell(command: str, cwd: str | None = None, limits: HostLimits = H
         return "error: command is required"
     workdir = cwd or limits.workspace or os.getcwd()
     if limits.workspace:
-        os.makedirs(limits.workspace, exist_ok=True)
+        atomic_io.make_folder(limits.workspace)
     if not os.path.isdir(workdir):
         return f"error: failed to start command: there is no folder {workdir}"
     env = scrubbed_env()
