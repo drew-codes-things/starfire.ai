@@ -9,6 +9,8 @@ const vm = require('node:vm');
 const STATIC = path.join(__dirname, '..', '..', 'static');
 const logic = require(path.join(STATIC, 'threadsLogic.js'));
 const ANSWER_PAUSE_MS = 1000;
+const CHATS = [{ id: 'c1', project_id: 'p1' }, { id: 'c2', project_id: 'p1' }, { id: 'c3', project_id: 'p2' },
+  { id: 'c4', project_id: '' }, { id: 'c5' }];
 
 const thread = changes => ({
   id: 't1', kind: 'reply', title: 'work', status: 'running', approvals: [], steps: [], delivered: [], answer: '',
@@ -38,6 +40,22 @@ test('an answer is offered to each chat once', () => {
   assert.deepEqual(logic.deliveryChoices(question).map(choice => choice.chat), ['asking', 'asked']);
   assert.deepEqual(logic.deliveryChoices({ ...question, delivered: ['asking'] }).map(choice => choice.chat), ['asked']);
   assert.deepEqual(logic.deliveryChoices({ ...question, status: 'running' }), []);
+});
+
+test('only chats of the same project are offered to ask', () => {
+  const offered = (current, projectId) => logic.chatsToAsk(CHATS, current, projectId).map(chat => chat.id);
+  assert.deepEqual(offered('c1', 'p1'), ['c2']);
+  assert.deepEqual(offered('c4', ''), ['c5']);
+});
+
+test('the list of chats to ask leaves out other projects', async () => {
+  const page = openThreadsPage(() => []);
+  const shown = [];
+  page.$('askChatSelect').append = option => shown.push(option);
+  page.$('askChatSelect').replaceChildren = () => {};
+  await page.context.listChatsToAsk();
+  page.close();
+  assert.equal(shown.length, 1);
 });
 
 test('temporary and unsaved chats cannot ask', () => {
@@ -108,9 +126,10 @@ function openThreadsPage(threads, refusal = () => '') {
     apiJson: async (url, options = {}) => {
       if (options.method === 'POST') posts.push(url);
       if (options.method === 'POST' && refusal()) throw new Error(refusal());
-      return url === '/api/threads' ? { threads: threads() } : { sessions: [] };
+      return url === '/api/threads' ? { threads: threads() } : { sessions: CHATS };
     },
     busy: false, currentSessionId: 'c1', isTemporaryChat: () => false, currentModel: () => null,
+    currentProjectId: () => 'p1',
     openSession: async () => {}, setTimeout: later, clearTimeout,
   });
   for (const script of ['uiLogic.js', 'answerGuard.js', 'threadsLogic.js', 'threads.js']) {

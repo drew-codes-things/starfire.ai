@@ -17,12 +17,12 @@ from deep_research import _extract_text
 from generation_quota import GenerationQuota
 from public_fetch import NonPublicAddress, public_only_client
 from remote_text import text_off_the_loop
+from task_store import WEBHOOK_SCHEDULE
 from watch_state import WatchStateStore
 
 PAGE = "page"
 JSON_VALUE = "json"
 WEBHOOK = "webhook"
-WEBHOOK_SCHEDULE = "webhook"
 FETCHED_KINDS = (PAGE, JSON_VALUE)
 MAX_VALUE_CHARS = 4000
 MAX_FETCH_BYTES = 1024 * 1024
@@ -273,6 +273,11 @@ def begin(states: WatchStateStore, change: Change) -> None:
                "attempts": change.attempt}
     states.update(change.task_id, pending=pending, runs_since_success=change.runs_since_success, last_check=now(),
                   outcome="changed", reason=WAKING)
+
+
+def is_latest_try(states: WatchStateStore, change: Change) -> bool:
+    pending = states.get(change.task_id).get("pending") or {}
+    return (pending.get("digest"), pending.get("attempts")) == (change.digest, change.attempt)
 
 
 def delivered(states: WatchStateStore, change: Change) -> None:

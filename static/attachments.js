@@ -37,18 +37,19 @@ function limitText(text) {
 
 const MEDIA_TYPE = /^(image|audio|video)\//;
 
-async function readAttachment(file) {
+async function readAttachment(file, projectId) {
   if (MEDIA_TYPE.test(file.type)) {
     const form = new FormData();
     form.append('file', file);
     const media = await apiJson('/api/attachments', { method: 'POST', body: form });
     return { media: { id: media.id, kind: media.kind, name: media.name }, text: '', note: media.kind };
   }
-  if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+  if (isPdf(file)) {
     const form = new FormData();
     form.append('file', file);
-    const doc = await apiJson('/api/documents', { method: 'POST', body: form });
-    const { text, truncated } = await apiJson(`/api/documents/${doc.id}/text`);
+    const url = documentsUrl(projectId);
+    const doc = await apiJson(url, { method: 'POST', body: form });
+    const { text, truncated } = await apiJson(`${url}/${doc.id}/text`);
     return { text, note: truncated ? 'added to knowledge, truncated' : 'added to knowledge' };
   }
   const raw = await file.text();
@@ -59,13 +60,23 @@ async function readAttachment(file) {
   return { text, note: truncated ? 'truncated' : '' };
 }
 
+function isPdf(file) {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+}
+
+function dropAttachmentsOfOtherProjects(projectId) {
+  attachments = attachments.filter(a => !a.projectId || a.projectId === projectId);
+  renderAttachments();
+}
+
 async function addAttachmentFiles(files) {
   for (const file of files) {
-    const entry = { id: ++attachmentCounter, name: file.name, status: 'loading', text: '', note: '' };
+    const projectId = isPdf(file) ? currentProjectId() : '';
+    const entry = { id: ++attachmentCounter, name: file.name, status: 'loading', text: '', note: '', projectId };
     attachments.push(entry);
     renderAttachments();
     try {
-      Object.assign(entry, await readAttachment(file), { status: 'ready' });
+      Object.assign(entry, await readAttachment(file, projectId), { status: 'ready' });
     } catch (e) {
       Object.assign(entry, { status: 'error', note: e.message });
     }
@@ -74,11 +85,16 @@ async function addAttachmentFiles(files) {
 }
 
 async function attachKnowledge(doc) {
-  const entry = { id: ++attachmentCounter, name: '#' + doc.filename, status: 'loading', text: '', note: '' };
+  const { projectId } = doc;
+  if (projectId && projectId !== currentProjectId()) {
+    showToast('That file belongs to a project this chat is not in, so it was not attached.', 'error');
+    return;
+  }
+  const entry = { id: ++attachmentCounter, name: '#' + doc.filename, status: 'loading', text: '', note: '', projectId };
   attachments.push(entry);
   renderAttachments();
   try {
-    const { text, truncated } = await apiJson(`/api/documents/${doc.id}/text`);
+    const { text, truncated } = await apiJson(`${doc.url}/${doc.id}/text`);
     Object.assign(entry, { text, note: truncated ? 'truncated' : '', status: 'ready' });
   } catch (e) {
     Object.assign(entry, { status: 'error', note: e.message });

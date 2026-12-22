@@ -7,7 +7,6 @@ import os
 import re
 import tempfile
 import time
-import uuid
 import zipfile
 from dataclasses import asdict, dataclass
 from typing import Annotated
@@ -18,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+import access
 import arty_account
 import arty_devices
 import arty_live
@@ -51,6 +51,7 @@ import model_capabilities
 import model_voices
 import ollama_manager
 import pc_session
+import permissions
 import screen_look
 import shell_tool
 import task_scheduler
@@ -61,7 +62,8 @@ from api_key_manager import APIKeyManager
 from approval_policy import ApprovalPolicy
 from connection_health import BAD_ANSWER, FAILURE_WORDS, OLLAMA_PROVIDER, ConnectionHealth, models_or_failure
 from model_choice import ModelChoice
-from reply_runs import ReplyRuns, TooManyReplies, TurnStopped, finished_reply
+from project_store import Project, ProjectDocuments, with_instructions
+from reply_runs import ChatHold, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, finished_reply
 from generation_quota import GenerationQuota
 from chat_stream import _sse_line, fixed_context_for, stream_chat
 import main_model as main_model_setting
@@ -123,6 +125,7 @@ note_templates = user_data.PerUser("note_templates")
 chat_sessions = user_data.PerUser("chat_sessions")
 chat_folders = user_data.PerUser("chat_folders")
 prompts = user_data.PerUser("prompts")
+projects = user_data.PerUser("projects")
 approval_policy = user_data.PerUser("approval_policy")
 model_access_store = model_access.ModelAccessStore(config.data_dir)
 generation_quota = GenerationQuota()
@@ -151,7 +154,22 @@ reply_runs = ReplyRuns()
 
 def _is_active_admin(user_id: str | None) -> bool:
     user = auth_routes.users.find_by_id(user_id) if user_id else None
-    return bool(user) and user.role == "admin" and not user.disabled
+    return access.is_full_admin(user)
+
+def _account_may(user_id: str | None, permission: str) -> bool:
+    return permission in access.held_by(auth_routes.users.find_by_id(user_id) if user_id else None)
+
+def _account_holds(user_id: str | None, needs: frozenset[str]) -> bool:
+    return needs <= access.held_by(auth_routes.users.find_by_id(user_id) if user_id else None)
+
+def _missing_for_the_current_user(needs: frozenset[str]) -> frozenset[str]:
+    user_id = user_data.current_user_id.get()
+    return needs - access.held_by(auth_routes.users.find_by_id(user_id) if user_id else None)
+
+def _require_rights_for_later(needs: frozenset[str]) -> None:
+    missing = _missing_for_the_current_user(needs)
+    if missing:
+        raise HTTPException(403, f"your role does not allow this: {permissions.labels(missing)}")
 
 def _current_user_is_active_admin() -> bool:
     return _is_active_admin(user_data.current_user_id.get())
@@ -240,6 +258,9 @@ def _refuse_arty_for_another_account(model: str, endpoint) -> None:
         raise RuntimeError(arty_account.OWNER_ONLY)
 
 def _check_scheduled_generation(model: str) -> None:
+    missing = _missing_for_the_current_user(permissions.needs_of_task((), ()))
+    if missing:
+        raise RuntimeError(f"this account's role does not allow this: {permissions.labels(missing)}")
     if not _may_use_model(model):
         raise RuntimeError(_model_refusal(model))
     refusal = _generation_refusal(scheduled=True)
@@ -275,6 +296,7 @@ def _tool_context(base_url: str = "", api_key: str | None = None, model: str = "
         require_edit_approval=policy.require_edit_approval,
         require_shell_approval=policy.require_shell_approval,
         may_use_host_tools=is_admin,
+        tool_permission=functools.partial(_account_may, user_id),
         picture_permission=functools.partial(_may_make_pictures, user_id),
         image_service=image_service.from_settings(config.image_service_url, config.image_service_key_file),
         host_limits=_host_limits(),
@@ -286,6 +308,18 @@ async def _run_task_as_scheduled(task) -> str:
     return await scheduler.run_now(task)
 
 _INLINE_MEMORY_RE = re.compile(r"^remember\s*:\s*(.+)$", re.IGNORECASE)
+_ACCOUNT_MEMORY_RE = re.compile(r"^remember\s+for\s+(?:my\s+)?account\s*:\s*(.+)$", re.IGNORECASE)
+SHARED_MEMORY_MCP_PACKAGE = "server-memory"
+PROJECT_OWN_MEMORY_REFUSAL = ("This model keeps its own memory across every chat, so it can't be used in a project "
+                              "chat. Pick another model, or move the chat out of the project.")
+PROJECT_HAS_NO_AUTO_MODEL = ("Auto found no model for this project chat, because models that keep their own memory are left "
+                             "out there. Pick another model by hand, or move the chat out of the project.")
+PROJECT_MISSING = "this chat's project can't be found"
+PROJECT_LIST_DAMAGED = (" because the list of projects could not be read. The damaged file was kept, and an admin can put "
+                        "it back")
+PROJECT_WAY_OUT = ". To go on without the project, move this chat out of it from the chat's menu"
+CHAT_IS_BUSY = "a reply is already being written in this chat"
+PROJECT_MOVED = "this chat was moved since this page loaded it; open it again"
 
 PROVIDER_HOMES = {"openai": "api.openai.com", "anthropic": "anthropic.com", "ollama": "ollama.com"}
 VISION_CAPABILITY = "vision"
@@ -1078,19 +1112,24 @@ class UpdateMemoryBody(BaseModel):
 class SetPinnedBody(BaseModel):
     pinned: bool
 
+def _memory_view(e) -> dict:
+    return {"id": e.id, "text": e.text, "category": e.category, "source": e.source,
+            "timestamp": e.timestamp, "pinned": e.pinned, "uses": e.uses}
+
+def _as_sent(entry, body: AddMemoryBody) -> dict:
+    return {"id": entry.id, "text": body.text.strip(), "category": body.category}
+
 @router.get("/memory")
 async def list_memory():
-    return {"memories": [
-        {"id": e.id, "text": e.text, "category": e.category, "source": e.source,
-         "timestamp": e.timestamp, "pinned": e.pinned, "uses": e.uses}
-        for e in memory.list()
-    ]}
+    return {"memories": [_memory_view(e) for e in memory.list()]}
 
 @router.post("/memory")
 async def add_memory(body: AddMemoryBody):
     if not body.text.strip():
         raise HTTPException(400, "text is required")
     entry = memory.add(body.text, category=body.category, source="user")
+    if not _account_may(user_data.current_user_id.get(), "memory.read"):
+        return _as_sent(entry, body)
     return {"id": entry.id, "text": entry.text, "category": entry.category}
 
 @router.put("/memory/{memory_id}")
@@ -1111,30 +1150,36 @@ async def pin_memory(memory_id: str, body: SetPinnedBody):
         raise HTTPException(404, "memory not found")
     return {"ok": True}
 
-@router.get("/documents")
-async def list_documents():
+def _document_list(store) -> dict:
     return {"documents": [
         {"id": d.id, "filename": d.filename, "added": d.added, "chunk_count": d.chunk_count}
-        for d in documents.list()
+        for d in store.list()
     ]}
+
+@router.get("/documents")
+async def list_documents():
+    return _document_list(documents)
 
 DOCUMENT_STORAGE_FACTOR = 3
 
-@router.post("/documents")
-async def add_document(file: UploadFile):
+async def _store_document(store, file: UploadFile) -> dict:
     limit = config.max_document_mb * MIB
     raw = await file.read(limit + 1)
     if len(raw) > limit:
         raise too_large(file.filename or "that document", limit)
     require_room(config.data_dir, len(raw) * DOCUMENT_STORAGE_FACTOR, config.min_free_disk_mb, "that document")
-    if documents.stored_bytes() + len(raw) > config.max_documents_mb * MIB:
+    if documents.stored_bytes() + projects.stored_document_bytes() + len(raw) > config.max_documents_mb * MIB:
         raise HTTPException(413, f"knowledge documents for one account are limited to {config.max_documents_mb} MB - "
                                  "remove some to add more")
     try:
-        doc = await asyncio.to_thread(documents.add, file.filename or "untitled", raw)
+        doc = await asyncio.to_thread(store.add, file.filename or "untitled", raw)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"id": doc.id, "filename": doc.filename, "chunk_count": doc.chunk_count}
+
+@router.post("/documents")
+async def add_document(file: UploadFile):
+    return await _store_document(documents, file)
 
 async def _upload_chunks(file: UploadFile):
     while chunk := await file.read(1024 * 1024):
@@ -1181,22 +1226,24 @@ async def get_attachment(attachment_id: str):
 
 MAX_DOCUMENT_CONTEXT_CHARS = 60_000
 
-@router.get("/documents/{document_id}/text")
-async def get_document_text(document_id: str):
-    found = documents.full_text(document_id)
+def _document_text(store, document_id: str) -> dict:
+    found = store.full_text(document_id)
     if not found:
         raise HTTPException(404, "document not found")
     filename, text = found
     truncated = len(text) > MAX_DOCUMENT_CONTEXT_CHARS
     return {"filename": filename, "text": text[:MAX_DOCUMENT_CONTEXT_CHARS], "truncated": truncated}
 
+@router.get("/documents/{document_id}/text")
+async def get_document_text(document_id: str):
+    return _document_text(documents, document_id)
+
 CITATION_CONTEXT_CHARS = 600
 FRAMED_BY_THIS_SITE = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN",
                        "Content-Security-Policy": "frame-ancestors 'self'"}
 
-@router.get("/documents/{document_id}/passage")
-async def get_document_passage(document_id: str, start: int | None = None, end: int | None = None):
-    held = documents.reading(document_id)
+def _document_passage(store, document_id: str, start: int | None, end: int | None) -> dict:
+    held = store.reading(document_id)
     if not held:
         raise HTTPException(404, "document not found")
     text = held["text"]
@@ -1207,14 +1254,21 @@ async def get_document_passage(document_id: str, start: int | None = None, end: 
             "before": text[max(0, start - CITATION_CONTEXT_CHARS):start],
             "after": text[end:end + CITATION_CONTEXT_CHARS]}
 
-@router.get("/documents/{document_id}/file")
-async def get_document_file(document_id: str):
-    path = documents.pdf_path(document_id)
+@router.get("/documents/{document_id}/passage")
+async def get_document_passage(document_id: str, start: int | None = None, end: int | None = None):
+    return _document_passage(documents, document_id, start, end)
+
+def _document_file(store, document_id: str) -> FileResponse:
+    path = store.pdf_path(document_id)
     if not path:
         raise HTTPException(404, "document not found")
     return FileResponse(path, media_type="application/pdf", filename=f"{document_id}.pdf",
                         content_disposition_type="inline",
                         headers={**FRAMED_BY_THIS_SITE, "Cache-Control": "private, no-store"})
+
+@router.get("/documents/{document_id}/file")
+async def get_document_file(document_id: str):
+    return _document_file(documents, document_id)
 
 class CitedPageBody(BaseModel):
     url: str = Field(max_length=citations.MAX_URL_CHARS)
@@ -1317,13 +1371,12 @@ async def _reply_under_the_rules(text: str, ruled, caller, messages: list[dict])
     return remote_rules.checked_reply(text, messages)
 
 def _active_account_ids() -> list[str]:
-    def is_active(user_id: str) -> bool:
-        account = auth_routes.users.find_by_id(user_id)
-        return bool(account) and not account.disabled
-
-    return [user_id for user_id in registry.user_ids() if is_active(user_id)]
+    return [user_id for user_id in registry.user_ids() if _account_may(user_id, permissions.AUTOMATE)]
 
 scheduler = TaskScheduler(tasks, task_runs, _task_chat_fn, user_ids_fn=_active_account_ids)
+
+def _current_user_may_run_rule(action: str) -> bool:
+    return not _missing_for_the_current_user(permissions.needs_of_rule(action))
 
 def _email_rule_password(account_id: str) -> str | None:
     return api_keys.load().get(account_id)
@@ -1347,7 +1400,8 @@ async def _email_rule_chat_fn(endpoint_id: str, model: str, prompt: str) -> str:
 
 email_rule_checker = EmailRuleChecker(email_rules, email_accounts, _email_rule_password, _email_rule_chat_fn, notes,
                                       user_ids_fn=_active_account_ids,
-                                      private_hosts_fn=_current_user_is_active_admin)
+                                      private_hosts_fn=_current_user_is_active_admin,
+                                      may_run_fn=_current_user_may_run_rule)
 
 @router.get("/tasks")
 async def list_tasks():
@@ -1360,10 +1414,20 @@ async def list_tasks():
         for t in tasks.list()
     ]}
 
+def _tools_refused_when_saved(tools: list[str]) -> list[str]:
+    account = auth_routes.users.find_by_id(user_data.current_user_id.get() or "")
+    if not account or account.role != permissions.USER_ROLE:
+        return tools
+    return [tool for tool in tools if permissions.need_of_tool(tool, False) != permissions.HOST_CONTROL]
+
+def _require_rights_for_task(tools: list[str], mcp_servers: list[str]) -> None:
+    _require_rights_for_later(permissions.needs_of_task(_tools_refused_when_saved(tools), mcp_servers))
+
 @router.post("/tasks")
 async def create_task(body: CreateTaskBody):
     if not body.prompt.strip():
         raise HTTPException(400, "prompt is required")
+    _require_rights_for_task(body.enabled_builtin_tools, body.enabled_mcp_servers)
     task_endpoint = endpoints.get(body.endpoint_id) if body.endpoint_id else None
     if body.model:
         _require_model(body.model, task_endpoint)
@@ -1417,8 +1481,11 @@ async def pause_task(task_id: str):
 
 @router.post("/tasks/{task_id}/resume")
 async def resume_task(task_id: str):
-    if not tasks.update(task_id, status="active"):
+    task = tasks.get(task_id)
+    if not task:
         raise HTTPException(404, "task not found")
+    _require_rights_for_task(task.enabled_builtin_tools, task.enabled_mcp_servers)
+    tasks.update(task_id, status="active")
     return {"ok": True}
 
 @router.post("/tasks/{task_id}/run")
@@ -1660,6 +1727,7 @@ async def list_email_rules():
 async def create_email_rule(body: EmailRuleBody):
     if not body.match_value.strip():
         raise HTTPException(400, "match_value is required")
+    _require_rights_for_later(permissions.needs_of_rule(body.action))
     try:
         email_client.check_folder_name(body.folder)
         email_client.check_rule_text(body.match_value)
@@ -1687,8 +1755,11 @@ async def update_email_rule(rule_id: str, body: dict):
         raise HTTPException(400, "enabled or new_mail_only is required")
     if "new_mail_only" in body and body["new_mail_only"] is not False:
         raise HTTPException(400, "a rule can only be set to apply to all mail here")
-    if not email_rules.get(rule_id):
+    rule = email_rules.get(rule_id)
+    if not rule:
         raise HTTPException(404, "rule not found")
+    if body.get("enabled") or "new_mail_only" in body:
+        _require_rights_for_later(permissions.needs_of_rule(rule.action))
     if "enabled" in body:
         email_rules.update(rule_id, enabled=bool(body["enabled"]))
     if "new_mail_only" in body:
@@ -1890,6 +1961,7 @@ class ChatBody(BaseModel):
     desktop_control_off: str = ""
     memory_commands: bool = False
     session_id: str = ""
+    project_id: str | None = None
     reply_index: int = -1
     names_a_model: bool = False
     turn_id: str = Field(default="", max_length=MAX_TURN_ID_CHARS)
@@ -1940,15 +2012,82 @@ async def _marking_the_chat_untrusted(generator, ctx: builtin_tools.ToolContext,
     if not marked and ctx.untrusted_read:
         _remember_untrusted_content(user_id, session_id)
 
-def _remember_command_text(body: ChatBody) -> str | None:
+def _project_or_404(project_id: str) -> Project:
+    project = projects.get(project_id)
+    if not project:
+        raise HTTPException(404, "project not found")
+    return project
+
+def _project_of_chat(session) -> Project | None:
+    if not session.project_id:
+        return None
+    project = projects.get(session.project_id)
+    if not project:
+        reason = PROJECT_LIST_DAMAGED if projects.list_was_damaged() else ""
+        raise HTTPException(404, PROJECT_MISSING + reason + PROJECT_WAY_OUT)
+    return project
+
+def _project_of_turn(body: ChatBody) -> Project | None:
+    if not body.session_id:
+        return _project_or_404(body.project_id) if body.project_id else None
+    session = chat_sessions.get(body.session_id)
+    if not session:
+        if body.project_id:
+            raise HTTPException(404, "session not found")
+        return None
+    if body.project_id is not None and body.project_id != session.project_id:
+        raise HTTPException(409, PROJECT_MOVED)
+    return _project_of_chat(session)
+
+def _keeps_its_own_memory(endpoint, model: str) -> bool:
+    return _brings_own_tools(model) or _is_the_arty_connection(endpoint)
+
+def _without_own_memory(models: list[dict]) -> list[dict]:
+    by_id = {endpoint.id: endpoint for endpoint in endpoints.list()}
+    return [m for m in models
+            if m["endpoint_id"] in by_id and not _keeps_its_own_memory(by_id[m["endpoint_id"]], m["id"])]
+
+def _require_no_own_memory(endpoint, model: str) -> None:
+    if _keeps_its_own_memory(endpoint, model):
+        raise HTTPException(409, PROJECT_OWN_MEMORY_REFUSAL)
+
+def _keeps_memory_for_every_chat(server_id: str) -> bool:
+    server = mcp_servers.get(server_id)
+    return bool(server) and any(SHARED_MEMORY_MCP_PACKAGE in str(part) for part in (server.command, *server.args))
+
+def _project_mcp_servers(project: Project | None, server_ids: list[str]) -> list[str]:
+    if not project:
+        return server_ids
+    return [server_id for server_id in server_ids if not _keeps_memory_for_every_chat(server_id)]
+
+def _scope_to_project(ctx: builtin_tools.ToolContext, project: Project) -> None:
+    stores = projects.stores(project.id)
+    ctx.account_memory, ctx.memory = ctx.memory, stores.memory
+    ctx.documents = ProjectDocuments(project.id, stores.documents, ctx.documents)
+
+def _remember_command_text(body: ChatBody, pattern: re.Pattern = _INLINE_MEMORY_RE) -> str | None:
     if not body.memory_commands or not body.messages:
         return None
     last = body.messages[-1]
     content = last.get("content")
     if last.get("role") != "user" or not isinstance(content, str):
         return None
-    match = _INLINE_MEMORY_RE.match(content.strip())
+    match = pattern.match(content.strip())
     return match.group(1).strip() if match else None
+
+def _asks_to_remember(body: ChatBody) -> bool:
+    return any(_remember_command_text(body, pattern) for pattern in (_INLINE_MEMORY_RE, _ACCOUNT_MEMORY_RE))
+
+def _saved_from_command(body: ChatBody, project: Project | None) -> str | None:
+    for_account = _remember_command_text(body, _ACCOUNT_MEMORY_RE) if project else None
+    text = for_account or _remember_command_text(body)
+    if not text:
+        return None
+    if project and not for_account:
+        entry = projects.stores(project.id).memory.add(text, source="inline_command")
+        return f"Saved to this project's memory: “{entry.text}”"
+    entry = memory.add(text, source="inline_command")
+    return f"Saved to {'your account memory' if for_account else 'memory'}: “{entry.text}”"
 
 async def _track_usage(gen, provider: str, model: str, input_text: str):
     output_parts: list[str] = []
@@ -2092,16 +2231,23 @@ async def _role_pick(role: str, usable: list[dict], sources: auto_model.RoleSour
     seen_by_the_main = await _picture_pick(usable, sources) if role == auto_model.VISION else None
     return seen_by_the_main or auto_model.choose(role, usable, sources)
 
-async def _auto_pick(messages: list[dict]) -> auto_model.AutoPick:
+async def _auto_choices(in_project: bool) -> tuple[list[dict], auto_model.RoleSources]:
+    listed = await _usable_models()
+    if not in_project:
+        return listed, _role_sources(listed)
+    usable = _without_own_memory(listed)
+    left_out = {m["id"] for m in listed} - {m["id"] for m in usable}
+    return usable, _role_sources(usable).without(lambda name: name in left_out or _brings_own_tools(name))
+
+async def _auto_pick(messages: list[dict], in_project: bool) -> auto_model.AutoPick:
     asked = _last_user_message(messages)
     role = auto_model.prompt_role(asked.get("content") or "", _attachment_kinds(asked))
-    usable = await _usable_models()
-    sources = _role_sources(usable)
+    usable, sources = await _auto_choices(in_project)
     pick = await _role_pick(role, usable, sources)
     if not pick and sources.main() and _may_use_model(sources.main()):
         raise HTTPException(503, MAIN_NOT_LISTED.format(main=_model_label(sources.main(), config.labels()) or sources.main()))
     if not pick:
-        raise HTTPException(503, NO_AUTO_MODEL)
+        raise HTTPException(503, PROJECT_HAS_NO_AUTO_MODEL if in_project else NO_AUTO_MODEL)
     return pick
 
 async def _engine_capabilities(endpoint, api_key: str | None, model: str) -> list[str] | None:
@@ -2150,18 +2296,16 @@ async def _with_first_events(first: list[dict], generator):
     async for chunk in generator:
         yield chunk
 
-def _require_open_chat(body: ChatBody) -> None:
+def _hold_open_chat(body: ChatBody) -> ChatHold:
     if not chat_sessions.get(body.session_id):
         raise HTTPException(404, "session not found")
-    if reply_runs.running_for_session(user_data.current_user_id.get(), body.session_id):
-        raise HTTPException(409, "a reply is already being written in this chat")
+    try:
+        return reply_runs.hold_chat(user_data.current_user_id.get(), body.session_id, body.turn_id)
+    except ChatIsBusy as error:
+        raise HTTPException(409, CHAT_IS_BUSY) from error
 
 ACCOUNT_RECHECK_SECONDS = 1.0
 CLOSED_ACCOUNT_STOPPED_REPLY = "this account was disabled or removed, so the reply was stopped"
-
-def _account_is_open(user_id: str) -> bool:
-    account = auth_routes.users.find_by_id(user_id)
-    return bool(account) and not account.disabled
 
 async def _while_the_account_is_open(generator, user_id: str):
     checked_at = time.monotonic()
@@ -2170,7 +2314,7 @@ async def _while_the_account_is_open(generator, user_id: str):
             now = time.monotonic()
             if now - checked_at >= ACCOUNT_RECHECK_SECONDS:
                 checked_at = now
-                if not _account_is_open(user_id):
+                if not _account_may(user_id, permissions.CHAT):
                     yield _sse_line({"error": CLOSED_ACCOUNT_STOPPED_REPLY})
                     return
             yield chunk
@@ -2181,7 +2325,7 @@ def _save_finished_reply(model: str, written_under_arty_s_rules: bool = False, e
     def save(run, completed: bool) -> None:
         stopped = not completed and run.scope.stop_requested
         reply = finished_reply(run.chunks, model, endpoint_id) if completed or stopped else None
-        if not reply or not _account_is_open(run.user_id):
+        if not reply or not _account_may(run.user_id, "chats.write"):
             return
         if stopped:
             reply["stopped"] = True
@@ -2189,9 +2333,9 @@ def _save_finished_reply(model: str, written_under_arty_s_rules: bool = False, e
             chat_sessions.place_reply(run.session_id, run.reply_index, reply, trusted=written_under_arty_s_rules)
     return save
 
-async def _stop_when_the_account_closes(run) -> None:
+async def _stop_when_the_account_closes(run, needs: frozenset[str]) -> None:
     while not run.finished:
-        if not _account_is_open(run.user_id):
+        if not _account_holds(run.user_id, needs):
             run.scope.report(CLOSED_ACCOUNT_STOPPED_REPLY)
             reply_runs.stop(run.user_id, run.id)
             return
@@ -2202,13 +2346,14 @@ async def _reply_stream(run):
     async for chunk in reply_runs.follow(run):
         yield chunk
 
-async def _ending_its_tools_with_the_reader(generator):
-    work_scope.current.set(work_scope.WorkScope(uuid.uuid4().hex, ends_with_its_reader=True))
-    try:
-        async for chunk in generator:
-            yield chunk
-    finally:
-        await generator.aclose()
+async def _ending_its_tools_with_the_reader(generator, user_id: str, turn_id: str):
+    with reply_runs.ending_with_its_page(user_id, turn_id) as scope:
+        work_scope.current.set(scope)
+        try:
+            async for chunk in generator:
+                yield chunk
+        finally:
+            await generator.aclose()
 
 async def _stopped_turn_stream():
     yield _sse_line({"done": True})
@@ -2246,7 +2391,9 @@ async def _what_may_leave(endpoint, model: str, system: str | None, messages: li
     return CheckedRequest(kept, checked_system, ruled, caller)
 
 async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, messages: list[dict], api_key,
-                                   options: dict | None, input_text: str, ruled_connection: bool) -> StreamingResponse:
+                                   options: dict | None, input_text: str, ruled_connection: bool,
+                                   project: Project | None = None,
+                                   hold: ChatHold | None = None) -> StreamingResponse:
     leaving = await _what_may_leave(endpoint, model, body.system, messages, body.session_id, ruled_connection)
     if leaving.declined:
         return StreamingResponse(_synthetic_reply(leaving.declined), media_type="text/event-stream")
@@ -2263,7 +2410,7 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         {builtin_tools.SCREEN_TOOL} if screen_offered else set()) | (
         {builtin_tools.BROWSER_TOOL} if browser_offered else set()) | (
         {builtin_tools.CONTROL_TOOL} if control_offered else set())
-    enabled_mcp_servers = [] if ruled else body.enabled_mcp_servers
+    enabled_mcp_servers = [] if ruled else _project_mcp_servers(project, body.enabled_mcp_servers)
     if ruled:
         requested_builtin_tools = remote_rules.allowed_tools(requested_builtin_tools)
         screen_offered = browser_offered = control_offered = False
@@ -2290,6 +2437,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
                             policy=approval_policy.get().tightened_by(body.require_shell_approval,
                                                                       body.require_edit_approval),
                             interactive=True)
+        if project:
+            _scope_to_project(ctx, project)
         ctx.untrusted_read = _turn_starts_with_untrusted_content(body)
         ctx.desktop_screen = screen_offered
         ctx.plan_screen_viewing = functools.partial(_plan_screen_viewing, endpoint, api_key, model) \
@@ -2320,12 +2469,13 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         generator = _with_first_events([{"model_choice": pick.event()}], generator)
     owner = user_data.current_user_id.get()
     if not body.session_id:
-        return _event_stream(_while_the_account_is_open(_ending_its_tools_with_the_reader(generator), owner))
+        generator = _ending_its_tools_with_the_reader(generator, owner, body.turn_id)
+        return _event_stream(_while_the_account_is_open(generator, owner))
     try:
         run = reply_runs.start(owner, body.session_id, body.reply_index, _while_the_account_is_open(generator, owner),
                                thread_tracking.tracking(_save_finished_reply(
                                    model, written_under_arty_s_rules=ruled is not None, endpoint_id=endpoint.id)),
-                               turn_id=body.turn_id)
+                               turn_id=body.turn_id, hold=hold)
     except TurnStopped:
         await generator.aclose()
         return _event_stream(_stopped_turn_stream())
@@ -2363,28 +2513,39 @@ async def _heartbeats_until(answering: asyncio.Future):
 
 @router.post("/chat_stream")
 async def chat_stream_endpoint(body: ChatBody):
-    remembered = _remember_command_text(body)
-    if remembered:
-        entry = memory.add(remembered, source="inline_command")
-        return StreamingResponse(_synthetic_reply(f"Saved to memory: “{entry.text}”"),
-                                 media_type="text/event-stream")
+    may_remember = _asks_to_remember(body) and _account_may(user_data.current_user_id.get(), "memory.write")
+    saved = _saved_from_command(body, _project_of_turn(body)) if may_remember else None
+    if saved:
+        return StreamingResponse(_synthetic_reply(saved), media_type="text/event-stream")
 
     if reply_runs.turn_was_stopped(user_data.current_user_id.get(), body.turn_id):
         return _event_stream(_stopped_turn_stream())
-    if body.session_id:
-        _require_open_chat(body)
+    if not body.session_id:
+        return await _answer_turn(body, None)
+    hold = _hold_open_chat(body)
+    try:
+        return await _answer_turn(body, hold)
+    finally:
+        if not hold.outlives_the_request:
+            reply_runs.release_chat(hold)
+
+async def _answer_turn(body: ChatBody, hold: ChatHold | None) -> StreamingResponse:
+    project = _project_of_turn(body)
     body.endpoint_id, body.model = _renamed_or_refused(body.endpoint_id, body.model)
     named = await _model_named_in(body)
     if named and not named[1]:
         return StreamingResponse(_synthetic_reply(named[0].reply), media_type="text/event-stream")
     if named:
         logger.info("the message names %s, so this reply runs on it", named[1].model)
-    pick = named[1] if named else await _auto_pick(body.messages) if body.model == auto_model.AUTO else None
+    pick = named[1] if named else await _auto_pick(body.messages, bool(project)) if body.model == auto_model.AUTO else None
     endpoint_id, model = (pick.endpoint_id, pick.model) if pick else (body.endpoint_id, body.model)
     endpoint = endpoints.get(endpoint_id)
     if not endpoint:
         raise HTTPException(404, "endpoint not found")
     _require_model(model, endpoint)
+    if project:
+        _require_no_own_memory(endpoint, model)
+    body.system = with_instructions(project, body.system)
     options = _checked_options(body.options)
     _take_generation()
     try:
@@ -2411,7 +2572,9 @@ async def chat_stream_endpoint(body: ChatBody):
         raise HTTPException(400, str(e))
 
     answering = asyncio.ensure_future(_answer_after_the_checks(body, pick, endpoint, model, messages, api_key, options,
-                                                               input_text, ruled_connection))
+                                                               input_text, ruled_connection, project, hold))
+    if hold:
+        reply_runs.release_chat_after(hold, answering)
     return await _response_or_heartbeats(answering)
 
 def _own_run_or_404(run_id: str):
@@ -2440,6 +2603,7 @@ class CreateChatSessionBody(BaseModel):
     messages: list[dict] = []
     parent_session_id: str = ""
     branch_point: int = -1
+    project_id: str = ""
 
 MAX_SYSTEM_PROMPT_CHARS = 32000
 MAX_CHAT_PARAMS = 16
@@ -2464,8 +2628,43 @@ def _running_reply(session_id: str) -> dict | None:
     run = reply_runs.running_for_session(user_data.current_user_id.get(), session_id)
     return run.summary() if run else None
 
+HIDDEN_SOURCES_FIELD = "hidden_sources"
+
+def _without_document_sources(message):
+    if not isinstance(message, dict) or not isinstance(message.get("sources"), list):
+        return message
+    hidden = [s for s in message["sources"] if isinstance(s, dict) and s.get("kind") == "document"]
+    if not hidden:
+        return message
+    return {**message, "sources": [s for s in message["sources"] if s not in hidden],
+            HIDDEN_SOURCES_FIELD: chat_session_store.reply_digest(json.dumps(hidden, sort_keys=True))}
+
+def _without_hidden_sources_mark(message):
+    return {k: v for k, v in message.items() if k != HIDDEN_SOURCES_FIELD} if isinstance(message, dict) else message
+
+def _may_read_document_sources() -> bool:
+    return access.acting_key.get() is None or _account_may(user_data.current_user_id.get(), "knowledge.read")
+
+def _readable_messages(messages: list) -> list:
+    return messages if _may_read_document_sources() else [_without_document_sources(message) for message in messages]
+
+def _with_hidden_sources_kept(session_id: str, sent: list) -> list:
+    session = None if _may_read_document_sources() else chat_sessions.get(session_id)
+    if not session:
+        return sent
+    stored = [(message, _without_document_sources(message)) for message in session.messages]
+    kept = []
+    for message in sent:
+        position = next((n for n, (_, readable) in enumerate(stored) if readable == message), None)
+        kept.append(_without_hidden_sources_mark(message) if position is None else stored.pop(position)[0])
+    return kept
+
+def _exported_chat(session) -> dict:
+    return {**asdict(session), "messages": _readable_messages(session.messages),
+            "compactions": [{**c, "messages": _readable_messages(c.get("messages") or [])} for c in session.compactions]}
+
 def _session_detail(s) -> dict:
-    return {**_session_summary(s), "messages": s.messages, "system_prompt": s.system_prompt, "params": s.params,
+    return {**_session_summary(s), "messages": _readable_messages(s.messages), "system_prompt": s.system_prompt, "params": s.params,
             "running_reply": _running_reply(s.id)}
 
 def _imported_controls(item: dict) -> dict:
@@ -2490,7 +2689,7 @@ def _session_summary(s) -> dict:
     endpoint_id, model = _renamed_target(s.endpoint_id, s.model) or (s.endpoint_id, s.model)
     return {"id": s.id, "title": s.title, "endpoint_id": endpoint_id, "model": model,
             "pinned": s.pinned, "parent_session_id": s.parent_session_id, "branch_point": s.branch_point,
-            "folder_id": s.folder_id, "archived": s.archived, "tags": s.tags,
+            "folder_id": s.folder_id, "project_id": s.project_id, "archived": s.archived, "tags": s.tags,
             "created": s.created, "updated": s.updated, "message_count": len(s.messages)}
 
 def _iso_timestamp(value) -> str:
@@ -2526,6 +2725,9 @@ def _imported_chat(item: dict) -> dict | None:
         "untrusted_content": _imported_chat_read_untrusted_content(item, raw_messages),
         **_imported_controls(item),
     }
+    project_id = item.get("project_id")
+    if isinstance(project_id, str) and project_id and projects.get(project_id):
+        imported["project_id"] = project_id
     for key, source in (("created", "created"), ("updated", "updated"), ("created", "created_at"), ("updated", "updated_at")):
         stamp = _iso_timestamp(item.get(source))
         if stamp:
@@ -2538,16 +2740,19 @@ async def list_chat_sessions(q: str = "", archived: bool = False):
 
 @router.post("/chat/sessions")
 async def create_chat_session(body: CreateChatSessionBody):
-    session = chat_sessions.add(title=body.title, messages=body.messages,
+    parent = chat_sessions.get(body.parent_session_id) if body.parent_session_id else None
+    project_id = parent.project_id if parent else body.project_id
+    if project_id:
+        _project_or_404(project_id)
+    session = chat_sessions.add(title=body.title, messages=body.messages, project_id=project_id,
                                   parent_session_id=body.parent_session_id, branch_point=body.branch_point,
                                   untrusted_content=_chat_read_untrusted_content_before(body.parent_session_id))
     return {**_session_summary(session), "messages": session.messages}
 
 @router.get("/chat/sessions/export")
 async def export_chat_sessions():
-    from dataclasses import asdict
     from datetime import datetime, timezone
-    body = json.dumps([asdict(s) for s in chat_sessions.all()], indent=2)
+    body = json.dumps([_exported_chat(s) for s in chat_sessions.all()], indent=2)
     filename = f"starfire-chats-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.json"
     return StreamingResponse(iter([body.encode()]), media_type="application/json",
                              headers={"Content-Disposition": f'attachment; filename="{filename}"'})
@@ -2605,10 +2810,16 @@ async def update_chat_session(session_id: str, body: UpdateChatSessionBody):
     fields = body.model_dump(exclude_unset=True, exclude={"removed_answers"})
     if fields.get("folder_id") and not chat_folders.get(fields["folder_id"]):
         raise HTTPException(404, "folder not found")
+    if fields.get("messages"):
+        fields["messages"] = _with_hidden_sources_kept(session_id, fields["messages"])
     kept_answers = chat_sessions.update_keeping_answers(session_id, body.removed_answers, **fields)
     if kept_answers is None:
         raise HTTPException(404, "session not found")
-    return {"ok": True, "kept_answers": kept_answers}
+    if not _account_may(user_data.current_user_id.get(), "chats.read"):
+        return {"ok": True, "kept_answers": []}
+    readable = _readable_messages([kept["message"] for kept in kept_answers])
+    return {"ok": True, "kept_answers": [{**kept, "message": message}
+                                         for kept, message in zip(kept_answers, readable)]}
 
 COMPACT_DECLINED = "The summary could not be made because the content checks declined it, so nothing was changed."
 COMPACT_NOT_HERE = "Arty keeps its own memory of this chat, so it cannot be compacted here. Pick another model to compact it."
@@ -2657,9 +2868,9 @@ def _window_and_source(endpoint, model: str, options: dict | None, messages: lis
     reported = _reported_window(messages)
     return (reported, "last reply") if reported else (None, "unknown")
 
-def _offered_tool_schemas(endpoint, model: str, body: ContextBody) -> list[dict]:
+def _offered_tool_schemas(endpoint, model: str, body: ContextBody, project: Project | None) -> list[dict]:
     builtins = set(body.enabled_builtin_tools) - builtin_tools.DESKTOP_TOOLS
-    mcp_ids = set(body.enabled_mcp_servers)
+    mcp_ids = set(_project_mcp_servers(project, body.enabled_mcp_servers))
     provider = endpoint.provider if endpoint else ""
     if not (builtins or mcp_ids) or _brings_own_tools(model) or not model_capabilities.supports_tools(provider, model):
         return []
@@ -2680,10 +2891,11 @@ async def chat_context_breakdown(session_id: str, body: ContextBody):
     options = body.options if body.options is not None else session.params
     window, source = _window_and_source(endpoint, model, options, session.messages)
     fixed = fixed_context_for(endpoint.base_url, model) if endpoint else 0
-    system = body.system if body.system is not None else session.system_prompt
+    project = projects.get(session.project_id) if session.project_id else None
+    system = with_instructions(project, body.system if body.system is not None else session.system_prompt)
     return {"session_id": session.id, "model": model,
             **chat_context.context_breakdown(session.messages, _system_with_private_note(system, model),
-                                             _offered_tool_schemas(endpoint, model, body), window, source,
+                                             _offered_tool_schemas(endpoint, model, body, project), window, source,
                                              chat_context.trim_window(fixed, options), len(session.compactions))}
 
 async def _summary_reply(endpoint, model: str, messages: list[dict]) -> str:
@@ -2699,8 +2911,8 @@ async def _summary_reply(endpoint, model: str, messages: list[dict]) -> str:
     return text
 
 def _require_no_running_reply(session_id: str) -> None:
-    if reply_runs.running_for_session(user_data.current_user_id.get(), session_id):
-        raise HTTPException(409, "a reply is already being written in this chat")
+    if reply_runs.chat_is_busy(user_data.current_user_id.get(), session_id):
+        raise HTTPException(409, CHAT_IS_BUSY)
 
 @router.post("/chat/sessions/{session_id}/compact")
 async def compact_chat_session(session_id: str, body: CompactBody):
@@ -2715,6 +2927,8 @@ async def compact_chat_session(session_id: str, body: CompactBody):
     if _is_the_arty_connection(endpoint) or remote_rules.applies_to(endpoint, _all_endpoints):
         raise HTTPException(400, COMPACT_NOT_HERE)
     _require_model(model, endpoint)
+    if session.project_id:
+        _require_no_own_memory(endpoint, model)
     await _require_connection_up(endpoint)
     await _require_listed_model(endpoint, model)
     _take_generation()
@@ -2742,7 +2956,8 @@ async def undo_chat_compaction(session_id: str):
     restored = chat_sessions.undo_compaction(session_id)
     if not restored:
         raise HTTPException(409, "there is no compaction to undo, or the chat has changed since")
-    return {"ok": True, "restored": restored, "messages": chat_sessions.get(session_id).messages}
+    return {"ok": True, "restored": restored,
+            "messages": _readable_messages(chat_sessions.get(session_id).messages)}
 
 @router.delete("/chat/sessions/{session_id}")
 async def delete_chat_session(session_id: str):
@@ -2751,9 +2966,15 @@ async def delete_chat_session(session_id: str):
     _drop_threads_without_a_chat()
     return {"ok": True}
 
-def _drop_threads_without_a_chat() -> None:
-    for record in thread_tracking.records.keep_chats({session.id for session in chat_sessions.all()}):
+def _stop_dropped_threads(dropped: list) -> None:
+    for record in dropped:
         reply_runs.stop(user_data.current_user_id.get(), record.id)
+
+def _drop_threads_without_a_chat() -> None:
+    _stop_dropped_threads(thread_tracking.records.keep_chats({session.id for session in chat_sessions.all()}))
+
+def _drop_questions_of_project(project_id: str, chat_ids: set[str]) -> None:
+    _stop_dropped_threads(thread_tracking.records.drop_project_questions(project_id, chat_ids))
 
 class FolderBody(BaseModel):
     name: str
@@ -3497,6 +3718,25 @@ def _restored_mcp_servers(zf: zipfile.ZipFile, members: list) -> list | None:
         return None
     return items
 
+ACCOUNTS_FILE = "users.json"
+NO_ADMIN_IN_BACKUP = "refusing to restore: the accounts in that backup have no active admin, so nobody could manage starfire"
+
+def _names_an_active_admin(accounts) -> bool:
+    return isinstance(accounts, list) and any(
+        isinstance(account, dict) and account.get("role") == permissions.ADMIN_ROLE and not account.get("disabled")
+        for account in accounts)
+
+def _require_an_admin_in_restored_accounts(zf: zipfile.ZipFile, members: list) -> None:
+    for info in members:
+        if _extracted_name(info.filename).lower() != ACCOUNTS_FILE:
+            continue
+        try:
+            accounts = json.loads(zf.read(info))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            accounts = None
+        if not _names_an_active_admin(accounts):
+            raise HTTPException(400, NO_ADMIN_IN_BACKUP)
+
 def _add_to_backup(zf: zipfile.ZipFile, full_path: str, relative_path: str) -> None:
     if _holds_credentials(relative_path):
         return
@@ -3553,6 +3793,7 @@ async def restore_data(file: UploadFile):
             skipped = sorted(info.filename for info in zf.infolist() if _holds_credentials(info.filename))
             unpacked = sum(info.file_size for info in kept)
             require_room(data_dir, unpacked, config.min_free_disk_mb, "that backup")
+            _require_an_admin_in_restored_accounts(zf, kept)
             restored_servers = _restored_mcp_servers(zf, kept)
             if restored_servers is not None:
                 kept = [info for info in kept if _extracted_name(info.filename) != MCP_SERVERS_FILE]

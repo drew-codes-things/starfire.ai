@@ -144,7 +144,7 @@ def test_an_impossible_due_date_is_a_clear_bad_request(client, due_date, reason)
     assert client.get(f"/api/notes/{note['id']}").json()["due_date"] == note["due_date"]
 
 
-def test_tasks_pause_and_resume(client):
+def test_tasks_pause_and_resume(client, as_an_ordinary_account):
     task = client.post("/api/tasks", json={
         "name": "Morning", "prompt": "Summarise my notes", "schedule": "daily", "scheduled_time": "08:00",
         "enabled_builtin_tools": ["manage_notes"],
@@ -587,7 +587,7 @@ def test_pending_approvals_are_listed_for_their_owner_only(client):
         file_edit_tool.remove_pending(other_id, "someone-else")
 
 
-def test_a_task_the_model_creates_in_a_chat_runs_on_that_chat_endpoint(client, monkeypatch):
+def test_a_task_the_model_creates_in_a_chat_runs_on_that_chat_endpoint(client, as_an_ordinary_account, monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
@@ -657,7 +657,7 @@ def test_ordinary_messages_reach_the_model_and_are_not_saved(client, model_inbox
     assert routes.memory.list() == []
 
 
-def test_remember_with_a_colon_is_saved_without_calling_the_model(client, model_inbox):
+def test_remember_with_a_colon_is_saved_without_calling_the_model(client, as_an_ordinary_account, model_inbox):
     response = send(client, "Remember:  my dog is Rex ", memory_commands=True)
     assert "Saved to memory" in response.text
     assert model_inbox == []

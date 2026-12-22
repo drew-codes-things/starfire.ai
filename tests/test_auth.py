@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
 import auth
+import permissions
 from auth import SESSION_COOKIE, LoginLimiter, SessionStore, UserStore
 
 PASSWORD = "correct horse battery staple"
@@ -25,6 +26,13 @@ def read_text(path):
 
 def fast_hash(password: str) -> str:
     return bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=4)).decode()
+
+
+@pytest.fixture(autouse=True)
+def secret_route_is_listed(monkeypatch):
+    listed = permissions._ROUTE_INDEX[("GET", 2)]
+    entry = (permissions._path_pattern("/api/secret"), (permissions.SIGNED_IN,))
+    monkeypatch.setitem(permissions._ROUTE_INDEX, ("GET", 2), [*listed, entry])
 
 
 @pytest.fixture

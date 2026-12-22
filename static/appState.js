@@ -36,15 +36,20 @@ let currentUser = null;
 function applyUserScope(user) {
   currentUser = user;
   document.body.classList.toggle('is-admin', user.role === 'admin');
+  document.querySelectorAll('[data-needs]').forEach(element => {
+    element.classList.toggle('admin-only', !holdsAny(user, element.dataset.needs));
+  });
   let previous = null;
   try { previous = localStorage.getItem('sf_user'); } catch (_) {}
   if (previous !== user.id) {
     try {
       localStorage.removeItem('sf_current_session');
       localStorage.removeItem('sf_draft_messages');
+      localStorage.removeItem('sf_chat_project');
       localStorage.setItem('sf_user', user.id);
     } catch (_) {}
     if (typeof currentSessionId !== 'undefined') currentSessionId = null;
+    if (typeof chatProjectId !== 'undefined') chatProjectId = '';
   }
 }
 
@@ -86,7 +91,7 @@ function setUpPasswordChange(user) {
   const form = document.getElementById('passwordForm');
   const status = document.getElementById('passwordStatus');
   const submit = document.getElementById('passwordSubmit');
-  document.getElementById('accountWho').textContent = `Logged in as ${user.email} (${user.role})`;
+  document.getElementById('accountWho').textContent = `Logged in as ${user.email} (${user.role_name || user.role})`;
   card.hidden = false;
   form.addEventListener('submit', async event => {
     event.preventDefault();

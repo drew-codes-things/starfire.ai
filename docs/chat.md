@@ -193,7 +193,10 @@ text (not its attachments, and without tools) and answers. The asked chat is not
 text and joins the asking chat only when you add it; a chat holding quoted text asks before any later change is made by
 a tool. An added answer stays when an older copy of the chat is saved from another page, and can be added again after you
 delete it. The question and the chat's text pass the same checks as a normal message to that model. Turning the account
-off stops a waiting question.
+off, or taking away its right to chat or to read chats, stops a waiting question.
+
+Chats only ask and answer each other inside the same [project](#projects), or when both are outside every project. If
+either chat has moved since the question, its answer cannot be added any more; ask again.
 
 A chat cannot ask itself or a chat that already depends on its answers, answers pass on at most 3 chats deep,
 questions are limited to 4000 characters, answers to 8000, and 6 questions a minute. Models that bring their own tools
@@ -222,3 +225,40 @@ Settings → Usage shows estimated token counts and cost, today and all-time, br
 model. Token counts are estimated (~4 chars/token) and cost is looked up from a small static
 price table for known hosted models - not a substitute for your provider's own billing page,
 but enough to see where usage is trending. Ollama/local models always show $0.
+
+## Projects
+
+Use **+** next to **Projects** in the sidebar (or the command palette) to group chats. A project has instructions
+that are added to every one of its chats, its own files and its own memory. Open a project's options menu to start
+a chat in it, edit those three things or delete it. A chat's options menu moves it in or out, and says first what
+happens to its memory.
+
+What stays inside the project:
+
+- `remember: ...` and the memory tool save to the project. To save to your account from a project chat, type
+  `remember for my account: ...`; if the model asks to do it, you get an approval card.
+- Files you add in the project's panel, and PDFs you attach in one of its chats, are kept with the project. Other
+  chats cannot search or mention them. They count towards the account's document storage limit.
+- A [source number](memory-knowledge-notes.md#source-numbers) for one of those files opens it from the project, also
+  after the chat has moved out, until the file or the project is deleted.
+- Project chats can still read your account memory and Knowledge documents.
+- Scheduled tasks run outside every project.
+
+What is not covered:
+
+- Models that keep their own memory (Arty) are refused in project chats, and the bundled MCP Memory server is
+  left out of them. Auto skips those models too, and says so when no other model is available. Other MCP servers you
+  enable receive whatever the model sends them.
+- Notes, scheduled tasks and generated files that a tool creates from a project chat belong to your account.
+- Other attached files do not become project files. A text file is read into the message it is attached to and stays
+  in that chat only. Images, audio and video are stored with your account and expire after 30 days.
+
+Deleting a project asks whether to keep its chats or delete them too. Its files and memory are removed either way.
+Kept chats keep their messages, including anything they quoted from those files or that memory. Questions between the
+project's chats are stopped and removed from **Threads** in both cases.
+
+A chat cannot be moved, and its project cannot be deleted, while a reply is being checked or written. If a project is
+changed in two tabs, the save based on the older version is refused and nothing is overwritten.
+
+If the project list cannot be read, the damaged file is kept next to it as `projects.json.unreadable-<date>-<time>` and
+the chats in those projects are not answered until an admin puts it back or you move them out from their menu.

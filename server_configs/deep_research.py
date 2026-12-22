@@ -17,7 +17,7 @@ import citations
 import web_search
 from mcp_oauth import is_public_address
 from public_fetch import public_only_client
-from remote_text import ordinary_encoding
+from remote_text import piecewise_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ async def _sent_bytes(client: httpx.AsyncClient, url: str) -> tuple[bytes, bool,
             body += chunk
             if len(body) >= MAX_PAGE_BYTES:
                 break
-        charset = ordinary_encoding(r.charset_encoding)
+        charset = piecewise_encoding(r.charset_encoding)
     return bytes(body[:MAX_PAGE_BYTES]), zipped, charset
 
 def _page_text(sent: bytes, zipped: bool, charset: str, deadline: float) -> tuple[str, bool]:

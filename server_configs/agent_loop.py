@@ -171,7 +171,7 @@ def _mcp_server_id(tool_name: str) -> str:
     return tool_name.split("__", 2)[1] if tool_name.count("__") >= 2 else ""
 
 def _refuse_mcp_call(tool_name: str, ctx: "builtin_tools.ToolContext", usable_server_ids: frozenset[str]) -> str | None:
-    if not ctx.may_use_host_tools:
+    if not ctx.may_use_host_tools or not builtin_tools.role_allows_tool(ctx, tool_name, changes_something=True):
         return "error: only an admin account can use MCP server tools, because they act on the server"
     server_id = _mcp_server_id(tool_name)
     if server_id not in usable_server_ids:

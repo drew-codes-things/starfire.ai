@@ -54,6 +54,10 @@ function deliveryChoices(thread) {
   ].filter(choice => !thread.delivered.includes(choice.chat));
 }
 
+function chatsToAsk(sessions, currentChatId, projectId) {
+  return sessions.filter(session => session.id !== currentChatId && (session.project_id || '') === projectId);
+}
+
 function askProblem({ currentChatId, temporary, askedChatId, question }) {
   if (temporary) return 'Temporary and side chats are not saved, so they cannot ask another chat.';
   if (!currentChatId) return 'Open or start a saved chat first, then ask another chat from it.';
@@ -65,6 +69,6 @@ function askProblem({ currentChatId, temporary, askedChatId, question }) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     threadStatusWords, threadHeading, stepLine, approvalLabel, approvalUrl, stopOutcomeWords, threadAnnouncements,
-    deliveryChoices, askProblem,
+    deliveryChoices, chatsToAsk, askProblem,
   };
 }

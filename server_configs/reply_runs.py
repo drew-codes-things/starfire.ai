@@ -5,6 +5,7 @@ import json
 import logging
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncIterator, Callable
@@ -32,6 +33,18 @@ class TooManyReplies(RuntimeError):
 
 class TurnStopped(RuntimeError):
     pass
+
+
+class ChatIsBusy(RuntimeError):
+    pass
+
+
+@dataclass(eq=False)
+class ChatHold:
+    user_id: str
+    session_id: str
+    turn_id: str = ""
+    outlives_the_request: bool = False
 
 
 @dataclass
@@ -95,6 +108,12 @@ def finished_reply(chunks: list[bytes], model: str, endpoint_id: str = "") -> di
     return {**reply, "content": "".join(parts), "created": datetime.now(timezone.utc).isoformat()}
 
 
+@dataclass
+class PageTurn:
+    scope: work_scope.WorkScope
+    ended_at: float | None = None
+
+
 class ReplyRuns:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic, max_running: int = MAX_RUNNING_PER_ACCOUNT,
@@ -107,7 +126,63 @@ class ReplyRuns:
         self.max_kept_bytes = max_kept_bytes
         self._runs: dict[str, ReplyRun] = {}
         self._stopped_turns: dict[tuple[str, str], float] = {}
+        self._page_turns: dict[tuple[str, str], PageTurn] = {}
         self._settling: set[asyncio.Task] = set()
+        self._holds: dict[tuple[str, str], ChatHold] = {}
+
+    def chat_is_busy(self, user_id: str, session_id: str) -> bool:
+        return (user_id, session_id) in self._holds or self.running_for_session(user_id, session_id) is not None
+
+    def hold_chat(self, user_id: str, session_id: str, turn_id: str = "") -> ChatHold:
+        if self.chat_is_busy(user_id, session_id):
+            raise ChatIsBusy(session_id)
+        hold = ChatHold(user_id, session_id, turn_id)
+        self._holds[(user_id, session_id)] = hold
+        return hold
+
+    def _is_held_by(self, hold: ChatHold) -> bool:
+        return self._holds.get((hold.user_id, hold.session_id)) is hold
+
+    def release_chat(self, hold: ChatHold) -> None:
+        if self._is_held_by(hold):
+            del self._holds[(hold.user_id, hold.session_id)]
+
+    def release_chat_after(self, hold: ChatHold, answering: asyncio.Future) -> None:
+        hold.outlives_the_request = True
+        answering.add_done_callback(lambda _: self.release_chat(hold))
+
+    def _release_chat_of_turn(self, user_id: str, turn_id: str) -> None:
+        for hold in list(self._holds.values()):
+            if (hold.user_id, hold.turn_id) == (user_id, turn_id):
+                self.release_chat(hold)
+
+    @contextmanager
+    def ending_with_its_page(self, user_id: str, turn_id: str):
+        self._forget_ended_page_turns(user_id)
+        turn = PageTurn(work_scope.WorkScope(uuid.uuid4().hex, ends_with_its_reader=True))
+        if self.turn_was_stopped(user_id, turn_id):
+            turn.scope.stop()
+        elif turn_id:
+            self._page_turns[(user_id, turn_id)] = turn
+        try:
+            yield turn.scope
+        finally:
+            turn.ended_at = self.clock()
+
+    def _forget_ended_page_turns(self, user_id: str) -> None:
+        now = self.clock()
+        ended = {key: turn for key, turn in self._page_turns.items() if turn.ended_at is not None}
+        too_old = [key for key, turn in ended.items() if now - turn.ended_at > KEEP_STOPPED_TURNS_SECONDS]
+        own = [key for key in ended if key[0] == user_id]
+        for key in {*too_old, *own[:max(0, len(own) - MAX_STOPPED_TURNS_PER_ACCOUNT)]}:
+            del self._page_turns[key]
+
+    def _stop_page_turn(self, user_id: str, turn_id: str) -> bool:
+        turn = self._page_turns.pop((user_id, turn_id), None)
+        if not turn:
+            return False
+        turn.scope.stop()
+        return turn.ended_at is None
 
     def _forget_old_stopped_turns(self) -> None:
         now = self.clock()
@@ -128,9 +203,10 @@ class ReplyRuns:
         self._forget_old_stopped_turns()
         self._stopped_turns[(user_id, turn_id)] = self.clock()
         self._forget_beyond_the_stopped_turn_cap(user_id)
+        self._release_chat_of_turn(user_id, turn_id)
         run = next((r for r in self._running(user_id) if r.turn_id == turn_id), None)
         if not run or not run.task:
-            return False
+            return self._stop_page_turn(user_id, turn_id)
         _cancel(run)
         return True
 
@@ -154,9 +230,10 @@ class ReplyRuns:
         return [run for run in self._runs.values() if run.user_id == user_id and not run.finished]
 
     def start(self, user_id: str, session_id: str, reply_index: int, chunks: AsyncIterator[bytes],
-              on_finished: Callable[[ReplyRun, bool], None], turn_id: str = "") -> ReplyRun:
+              on_finished: Callable[[ReplyRun, bool], None], turn_id: str = "",
+              hold: ChatHold | None = None) -> ReplyRun:
         self._forget_old()
-        if self.turn_was_stopped(user_id, turn_id):
+        if self.turn_was_stopped(user_id, turn_id) or (hold and not self._is_held_by(hold)):
             raise TurnStopped(turn_id)
         if len(self._running(user_id)) >= self.max_running:
             raise TooManyReplies(f"at most {self.max_running} replies can be written at once; "
@@ -164,6 +241,8 @@ class ReplyRuns:
         run = ReplyRun(id=uuid.uuid4().hex, user_id=user_id, session_id=session_id, reply_index=reply_index,
                        turn_id=turn_id)
         self._runs[run.id] = run
+        if hold:
+            self.release_chat(hold)
         run.scope = work_scope.WorkScope(run.id)
         with work_scope.entered(run.scope):
             run.task = asyncio.create_task(self._drive(run, chunks, on_finished))

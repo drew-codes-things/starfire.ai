@@ -1385,6 +1385,8 @@ button.chip:hover { background: var(--hover); }
 .settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); margin-bottom: var(--s-2); }
 .settings-row > input:not([type="checkbox"], [type="radio"], [type="file"]), .settings-row > select, .settings-row > textarea { flex: 1 1 160px; }
 .settings-row > input[type="file"] { flex: 1 1 200px; }
+.permission-group { margin: 0 0 var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--line-control); }
+.permission-group > legend { padding: 0 var(--s-1); color: var(--muted); font-size: var(--fs-sm); }
 .settings-row > select { max-width: none; }
 .settings-row > .grow { flex: 1; min-width: 0; }
 .settings-hint { min-height: 1.2em; color: var(--muted); font-size: var(--fs-sm); line-height: 1.5; }

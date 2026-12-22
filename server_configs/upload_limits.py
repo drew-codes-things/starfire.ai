@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 
 from fastapi import FastAPI, HTTPException
@@ -15,9 +16,11 @@ CHAT_IMPORT_PATH = "/api/chat/sessions/import"
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 DEFAULT_BODY_BYTES = 32 * MIB
 CHAT_IMPORT_BODY_BYTES = 128 * MIB
+MEMORY_BODY_BYTES = 256 * KIB
+PROJECT_MEMORY_PATH = re.compile(r"/api/projects/[^/]+/memory(/|$)")
 SMALL_BODY_PREFIXES = (
     ("/api/auth/", 64 * KIB),
-    ("/api/memory", 256 * KIB),
+    ("/api/memory", MEMORY_BODY_BYTES),
     ("/api/code-check", 1 * MIB),
     ("/api/notes", 8 * MIB),
     ("/v1/", 4 * MIB),
@@ -50,6 +53,8 @@ def body_caps(settings) -> dict[str, int]:
 def request_body_cap(path: str) -> int:
     if path == CHAT_IMPORT_PATH:
         return CHAT_IMPORT_BODY_BYTES
+    if PROJECT_MEMORY_PATH.match(path):
+        return MEMORY_BODY_BYTES
     return next((cap for prefix, cap in SMALL_BODY_PREFIXES if path.startswith(prefix)), DEFAULT_BODY_BYTES)
 
 

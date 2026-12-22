@@ -27,9 +27,10 @@ def _starts_over(rule: EmailRule, folder: email_client.FolderState) -> bool:
 
 class EmailRuleChecker:
     def __init__(self, rules: EmailRuleStore, accounts: EmailAccountStore, get_password, chat_fn, notes: NoteStore,
-                 user_ids_fn=None, private_hosts_fn=None):
+                 user_ids_fn=None, private_hosts_fn=None, may_run_fn=None):
         self.rules = rules
         self.private_hosts_fn = private_hosts_fn or (lambda: False)
+        self.may_run_fn = may_run_fn or (lambda action: True)
         self.accounts = accounts
         self.get_password = get_password
         self.chat_fn = chat_fn
@@ -71,6 +72,9 @@ class EmailRuleChecker:
         return mail_runner.run(user_data.current_user_id.get() or "", None, action, *args, **kwargs)
 
     async def _check_rule(self, rule: EmailRule):
+        if not self.may_run_fn(rule.action):
+            logger.warning("email rule %s did not run: its account may no longer %s", rule.id, rule.action)
+            return
         account = self.accounts.get(rule.account_id)
         if not account:
             return
@@ -94,10 +98,16 @@ class EmailRuleChecker:
                                                   uid_validity=folder.uid_validity)
             return
 
+        done_up_to = after_uid
         for message in messages:
             uid = _message_uid(message)
             if uid is not None and uid > after_uid and self._matches(rule, message):
+                if not self.may_run_fn(rule.action):
+                    logger.warning("email rule %s stopped: its account may no longer %s", rule.id, rule.action)
+                    self.rules.advance_if_scope_unchanged(rule, last_seen_uid=done_up_to, uid_validity=folder.uid_validity)
+                    return
                 await self._apply_action(rule, account, password, message)
+                done_up_to = max(done_up_to, uid)
 
         self.rules.advance_if_scope_unchanged(rule, last_seen_uid=max(after_uid, folder.checked_up_to),
                                               uid_validity=folder.uid_validity)
@@ -132,6 +142,8 @@ class EmailRuleChecker:
                 prompt = (f"Summarize this email in 2-3 sentences.\n\nFrom: {full['from']}\n"
                           f"Subject: {full['subject']}\n\n{full['body']}")
                 summary = await self.chat_fn(rule.endpoint_id, rule.model, prompt)
+                if not self.may_run_fn(rule.action):
+                    raise PermissionError("the account lost the right to do this while the summary was written")
                 self.notes.add(title=f"Email: {full.get('subject') or '(no subject)'}", content=summary, source="agent")
         except Exception as e:
             logger.warning("email rule %s action %s failed: %s", rule.id, rule.action, e)

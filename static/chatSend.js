@@ -13,7 +13,7 @@ async function persistSession() {
     if (!currentSessionId) {
       const r = await fetch('/api/chat/sessions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: (messages[0]?.content || 'New chat').slice(0, 60) }),
+        body: JSON.stringify({ title: (messages[0]?.content || 'New chat').slice(0, 60), project_id: currentProjectId() }),
       });
       if (!r.ok) return;
       const session = await r.json();
@@ -223,7 +223,9 @@ async function sendWhileBusy(text, model, extra) {
   const sessionId = isTemporaryChat() ? '' : currentSessionId || '';
   const aiIdx = messages.length;
   const giveBack = () => {
-    messages.splice(messages.indexOf(userMessage), 1);
+    const sentAt = messages.indexOf(userMessage);
+    if (sentAt < 0) return;
+    messages.splice(sentAt, 1);
     rerenderAll();
     if (sentFromComposer && !els.input.value) {
       els.input.value = text;
@@ -269,6 +271,7 @@ async function sendWhileBusy(text, model, extra) {
         ...(desktopControl.offered ? { desktop_control: true } : {}),
         ...(desktopControl.off ? { desktop_control_off: desktopControl.off } : {}),
         memory_commands: !isTemporaryChat(),
+        project_id: currentProjectId(),
         ...(sessionId ? { session_id: sessionId, reply_index: aiIdx } : {}),
       }),
     }),
@@ -559,6 +562,7 @@ async function continueResponse(idx) {
           { role: 'user', content: CONTINUE_INSTRUCTION }],
         system: els.sysPrompt.value.trim() || undefined,
         options: chatOptions(),
+        project_id: currentProjectId(),
       }),
     });
     if (!r.ok) {
@@ -617,7 +621,7 @@ function exportChat(format = 'md') {
   const base = 'starfire-' + Date.now();
   if (format === 'json') {
     const model = currentModel();
-    const chat = { title: currentChatTitle(), messages, model: model ? model.id : '' };
+    const chat = { title: currentChatTitle(), messages, model: model ? model.id : '', project_id: currentProjectId() };
     downloadText(base + '.json', JSON.stringify([chat], null, 2), 'application/json');
     return;
   }
@@ -631,6 +635,7 @@ function clearChat() {
   discardSideChat();
   messages = [];
   currentSessionId = null;
+  noteChatProject('');
   showChatControls(defaultChatControls());
   showModelChoice(null);
   try {

@@ -8,9 +8,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 import change_watch
+import permissions
 import routes
 import user_data
-from app_key_api import caller_address, open_account, presented_key
+from app_key_api import caller_address, presented_key
 from auth import LOCKOUT_SECONDS, LoginLimiter
 from generation_quota import GenerationQuota
 
@@ -50,7 +51,7 @@ def _refuse_wrong_secret(request: Request) -> JSONResponse:
 def _hooked_task(user_id: str, task_id: str, secret: str):
     if not secret or not user_data.USER_ID_RE.match(user_id):
         return None
-    if open_account(user_id) is None:
+    if not routes._account_holds(user_id, permissions.needs_of_task((), ())):
         return None
     with user_data.run_as(user_id):
         task = routes.tasks.get(task_id)

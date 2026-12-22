@@ -24,6 +24,8 @@ RELAY_NOTE = ("Another chat belonging to the same person is asking about this co
 ITSELF = "a chat cannot ask itself"
 UNSAVED = "temporary and side chats are not saved, so they cannot ask or be asked"
 GONE = "that chat does not exist or has been deleted"
+OTHER_PROJECT = ("chats can only ask and answer each other inside the same project, or when both are outside every "
+                 "project; after a move, ask again")
 BUSY = "that chat is busy writing a reply, so it cannot be asked right now"
 LOOP = ("that chat already holds or is waiting for an answer that came from this one, so asking it would go in a "
         "circle")

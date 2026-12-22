@@ -18,6 +18,7 @@ from memory_store import MemoryStore
 from model_choice import ModelChoiceStore
 from note_store import DEFAULT_TEMPLATES, NoteStore, NoteTemplateStore
 from preset_store import PresetStore
+from project_store import ProjectStore
 from prompt_store import PromptStore
 from task_store import TaskRunStore, TaskStore
 from thread_store import ThreadStore
@@ -43,6 +44,7 @@ def build_stores(data_dir: str) -> SimpleNamespace:
     return SimpleNamespace(
         chat_sessions=ChatSessionStore(data_dir),
         chat_folders=FolderStore(data_dir),
+        projects=ProjectStore(data_dir),
         memory=MemoryStore(data_dir),
         documents=DocumentStore(data_dir),
         notes=NoteStore(data_dir),

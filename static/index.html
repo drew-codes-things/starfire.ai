@@ -107,6 +107,10 @@
           <ul class="chat-list" id="pinnedList"></ul>
         </section>
         <section class="sidebar-section">
+          <h4 class="sidebar-heading">Projects <button class="icon-btn small" id="newProjectBtn" type="button" title="New project" aria-label="New project"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></h4>
+          <ul class="folder-list" id="projectList"></ul>
+        </section>
+        <section class="sidebar-section">
           <h4 class="sidebar-heading">Folders <button class="icon-btn small" id="newFolderBtn" type="button" title="New folder" aria-label="New folder"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></h4>
           <ul class="folder-list" id="folderList"></ul>
         </section>
@@ -183,6 +187,7 @@
       <div class="capability-warning" id="dataProblemsBanner" role="alert" hidden></div>
       <div class="capability-warning" id="capabilityWarning" role="status" hidden></div>
       <div class="temp-banner" id="tempBanner" hidden>Temporary chat: nothing here is saved to history</div>
+      <div class="temp-banner" id="projectBanner" role="status" hidden></div>
       <div class="capability-warning" id="artyWaitNote" role="status" hidden></div>
       <div class="temp-banner arty-held-bar" id="artyHeldBar" role="status" aria-live="polite" hidden></div>
       <div class="temp-banner side-banner" id="sideBanner" hidden><span>Side chat: it sees the chat so far, and nothing here is saved or added to it</span><button class="btn ghost" id="sideChatCloseBtn" type="button">Back to chat</button></div>
@@ -290,24 +295,25 @@
           <button class="settings-tab active" type="button" data-tab="general" aria-current="page">General</button>
           <button class="settings-tab" type="button" data-tab="appearance">Appearance</button>
           <button class="settings-tab" type="button" data-tab="account">Account</button>
-          <button class="settings-tab" type="button" data-tab="chats">Chats</button>
-          <button class="settings-tab" type="button" data-tab="usage">Usage</button>
+          <button class="settings-tab" type="button" data-tab="chats" data-needs="chats.read">Chats</button>
+          <button class="settings-tab" type="button" data-tab="usage" data-needs="usage.read">Usage</button>
           <div class="settings-group">Workspace</div>
-          <button class="settings-tab" type="button" data-tab="presets">Models</button>
-          <button class="settings-tab" type="button" data-tab="documents">Knowledge</button>
-          <button class="settings-tab" type="button" data-tab="prompts">Prompts</button>
-          <button class="settings-tab" type="button" data-tab="tools">Tools</button>
+          <button class="settings-tab" type="button" data-tab="presets" data-needs="library.read">Models</button>
+          <button class="settings-tab" type="button" data-tab="documents" data-needs="knowledge.read">Knowledge</button>
+          <button class="settings-tab" type="button" data-tab="prompts" data-needs="library.read">Prompts</button>
+          <button class="settings-tab" type="button" data-tab="tools" data-needs="chat.use">Tools</button>
           <div class="settings-group">Personal</div>
-          <button class="settings-tab" type="button" data-tab="memory">Memory</button>
-          <button class="settings-tab" type="button" data-tab="notes">Notes</button>
-          <button class="settings-tab" type="button" data-tab="automations">Automations</button>
-          <button class="settings-tab" type="button" data-tab="email">Email</button>
-          <div class="settings-group admin-only">Admin</div>
-          <button class="settings-tab admin-only" type="button" data-tab="providers">Connections</button>
+          <button class="settings-tab" type="button" data-tab="memory" data-needs="memory.read">Memory</button>
+          <button class="settings-tab" type="button" data-tab="notes" data-needs="notes.read">Notes</button>
+          <button class="settings-tab" type="button" data-tab="automations" data-needs="automations.read">Automations</button>
+          <button class="settings-tab" type="button" data-tab="email" data-needs="email.read">Email</button>
+          <div class="settings-group admin-only" data-needs="connections.manage hardware.manage accounts.manage roles.manage keys.own">Admin</div>
+          <button class="settings-tab admin-only" type="button" data-tab="providers" data-needs="connections.manage">Connections</button>
           <button class="settings-tab admin-only" type="button" data-tab="localgen">Audio &amp; Images</button>
-          <button class="settings-tab admin-only" type="button" data-tab="hardware">Hardware</button>
+          <button class="settings-tab admin-only" type="button" data-tab="hardware" data-needs="hardware.manage">Hardware</button>
           <button class="settings-tab admin-only" type="button" data-tab="data">Data</button>
-          <button class="settings-tab admin-only" type="button" data-tab="accounts">Accounts</button>
+          <button class="settings-tab admin-only" type="button" data-tab="accounts" data-needs="accounts.manage keys.own">Accounts</button>
+          <button class="settings-tab admin-only" type="button" data-tab="roles" data-needs="roles.manage">Roles</button>
           <button class="settings-tab admin-only" type="button" data-tab="artymemory">Arty memory</button>
           <button class="settings-tab admin-only" type="button" data-tab="artylater">Arty later</button>
           <template data-addon-slot="settings-tabs"></template>
@@ -413,7 +419,7 @@
               <ul class="endpoint-list" id="endpointList"></ul>
             </div>
 
-            <div class="settings-card">
+            <div class="settings-card admin-only">
               <h3>Arty Auto</h3>
               <p class="settings-hint">The default model answers everyday messages and is the main model starfire keeps loaded; code goes to the coding model, pictures to the default model when it can see them (otherwise the vision model), and reminders, phone and home tasks to the agent. A role left on automatic only ever uses a model at home, never a remote connection; accounts only ever get models they are allowed to use.</p>
               <div id="autoModelRoles"></div>
@@ -1125,12 +1131,12 @@
           </div>
 
           <div class="settings-panel" data-panel="accounts" hidden>
-            <div class="settings-card">
+            <div class="settings-card admin-only">
               <h3>Arty devices</h3>
               <p class="settings-hint">Approve a computer that asks to join Arty, make a key and QR code for a phone, or turn a device off.</p>
               <a class="btn ghost" href="/arty-devices.html">Open Arty devices</a>
             </div>
-            <div class="settings-card">
+            <div class="settings-card admin-only" data-needs="accounts.manage">
               <h3>Add an account</h3>
               <p class="settings-hint">Each account has its own chats, memory, knowledge, notes, automations, email and prompts. Connections, MCP servers and local generation are shared and managed by admins.</p>
               <form id="accountForm" novalidate>
@@ -1149,25 +1155,28 @@
               </form>
               <p class="settings-hint" id="accountFormResult" role="status"></p>
             </div>
-            <div class="settings-card">
+            <div class="settings-card admin-only" data-needs="accounts.manage">
               <h3>Accounts</h3>
               <p class="settings-hint">Choose which models each account may use with its "models" button. New accounts start with the default below; admins can always use every model.</p>
-              <div class="settings-row"><button class="btn ghost" id="newAccountModelsBtn" type="button">Default models for new accounts</button></div>
+              <div class="settings-row admin-only"><button class="btn ghost" id="newAccountModelsBtn" type="button">Default models for new accounts</button></div>
               <ul class="endpoint-list" id="accountList"></ul>
             </div>
-            <div class="settings-card">
+            <div class="settings-card admin-only" data-needs="keys.own">
               <h3>App keys</h3>
-              <p class="settings-hint">A key lets an app such as Arty or ArtyCode use starfire's models through the OpenAI-compatible API at /v1, acting as the account you pick and under that account's rules. starfire shows the key once and keeps only a hash of it.</p>
+              <p class="settings-hint">A key lets an app such as Arty or ArtyCode use starfire's models through the OpenAI-compatible API at /v1, acting as the account you pick and under that account's rules. A key for your own account can also open the areas you tick, such as notes; it never does more than the account can do at that moment. starfire shows the key once and keeps only a hash of it.</p>
               <form id="appKeyForm" novalidate>
                 <div class="settings-row">
                   <input id="appKeyName" type="text" maxlength="80" aria-label="Key name" placeholder="Name, such as Arty phone" autocomplete="off" spellcheck="false" />
                   <select aria-label="Account the key acts as" id="appKeyAccount"></select>
                 </div>
+                <div id="appKeyAreas" role="group" aria-label="Areas the key may use"></div>
+                <div id="appKeyModelChoice">
                 <p class="settings-hint">Pick the connections or models the key may use. A model id in the API names its connection, so a key never reaches a model with the same name on another connection.</p>
                 <div id="appKeyModels"></div>
                 <div id="appKeyOwnToolsRow" hidden>
                   <div class="settings-row"><label class="theme-toggle"><input type="checkbox" id="appKeyOwnTools" /><span>Let this key use Arty</span></label></div>
                   <p class="settings-hint warning-text">This key can act as you through Arty: memory, mail, files, and approving its own actions. It is worth as much as Arty's own key; leave it off unless the app needs Arty.</p>
+                </div>
                 </div>
                 <div class="settings-row">
                   <input id="appKeyDailyLimit" type="number" min="1" step="1" value="500" aria-label="Replies a day (empty for no daily limit)" placeholder="Replies a day" />
@@ -1181,6 +1190,32 @@
                 <button class="btn ghost" type="button" id="copyAppKeyBtn">Copy</button>
               </div>
               <ul class="endpoint-list" id="appKeyList"></ul>
+            </div>
+          </div>
+
+          <div class="settings-panel" data-panel="roles" hidden>
+            <div class="settings-card" id="rolesProblem" hidden>
+              <h3>Roles cannot be read</h3>
+              <p class="settings-hint error" id="rolesProblemText" role="alert"></p>
+              <div class="settings-row"><button class="btn send" type="button" id="repairRolesBtn">Set the file aside and start again</button></div>
+            </div>
+            <div class="settings-card">
+              <h3 id="roleFormHeading">Make a role</h3>
+              <p class="settings-hint">A role is a list of what its accounts may do. You can only give what you hold yourself. Server tools, backups, model limits and Arty stay with the built-in admin role.</p>
+              <form id="roleForm" novalidate>
+                <div class="settings-row"><input id="roleName" type="text" maxlength="80" aria-label="Role name" placeholder="Name, such as Reader" autocomplete="off" spellcheck="false" /></div>
+                <div id="rolePermissions"></div>
+                <div class="settings-row">
+                  <button class="btn send" type="submit" id="saveRoleBtn">Make role</button>
+                  <button class="btn ghost" type="button" id="cancelRoleBtn" hidden>Cancel</button>
+                </div>
+              </form>
+              <p class="settings-hint" id="roleResult" role="status"></p>
+            </div>
+            <div class="settings-card">
+              <h3>Roles</h3>
+              <p class="settings-hint">Give a role to an account under Accounts. A change reaches its accounts and their app keys at once.</p>
+              <ul class="endpoint-list" id="roleList"></ul>
             </div>
           </div>
         </div>
@@ -1329,8 +1364,10 @@
   <script src="streamingRenderer.js"></script>
   <script src="providers.js"></script>
   <script src="uiLogic.js"></script>
+  <script src="permissionLogic.js"></script>
   <script src="chatStatsLogic.js"></script>
   <script src="chatContextLogic.js"></script>
+  <script src="projectsLogic.js"></script>
   <script src="mcpSignInLogic.js"></script>
   <script src="answerGuard.js"></script>
   <script src="desktopUpdateLogic.js"></script>
@@ -1360,6 +1397,7 @@
   <script src="settingsArtyMemory.js"></script>
   <script src="settingsArtyLater.js"></script>
   <template data-addon-slot="scripts"></template>
+  <script src="settingsRoles.js"></script>
   <script src="settingsAppKeys.js"></script>
   <script src="settingsEmail.js"></script>
   <script src="settingsNotes.js"></script>
@@ -1373,6 +1411,7 @@
   <script src="workspaceCore.js"></script>
   <script src="sidebar.js"></script>
   <script src="sidebarMenus.js"></script>
+  <script src="projects.js"></script>
   <script src="chatManagement.js"></script>
   <script src="prompts.js"></script>
   <script src="modelPicker.js"></script>

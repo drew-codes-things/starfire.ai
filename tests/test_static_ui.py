@@ -10,15 +10,16 @@ STATIC = os.path.join(ROOT, "static")
 PAGES = ["index.html", "login.html", "setup.html"]
 APP_JS_PARTS = ["appState.js", "artyLiveLogic.js", "artyLive.js", "chatMessages.js", "codeBlocks.js", "chatCards.js", "desktopFilesLogic.js",
                 "desktopFiles.js", "chatSend.js", "helperTasks.js",
-                "settings.js", "settingsMemoryTasks.js", "taskWatch.js", "settingsArtyMemory.js", "settingsArtyLater.js", "settingsAppKeys.js",
+                "settings.js", "settingsMemoryTasks.js", "taskWatch.js", "settingsArtyMemory.js", "settingsArtyLater.js",
+                "settingsRoles.js", "settingsAppKeys.js",
                 "settingsEmail.js", "settingsNotes.js", "settingsModelAccess.js",
                 "settingsSystem.js", "compare.js", "palette.js",
                 "threadsLogic.js", "threads.js", "app.js"]
-WORKSPACE_JS_PARTS = ["workspaceCore.js", "sidebar.js", "sidebarMenus.js", "chatManagement.js", "prompts.js",
+WORKSPACE_JS_PARTS = ["workspaceCore.js", "sidebar.js", "sidebarMenus.js", "projects.js", "chatManagement.js", "prompts.js",
                       "modelPicker.js", "chatControls.js", "composerTools.js", "attachments.js", "composerPopup.js",
                       "voiceCall.js", "workspace.js"]
 APP_SCRIPTS = [*APP_JS_PARTS, *WORKSPACE_JS_PARTS, "uiLogic.js", "login.js", "setup.js"]
-IDS_BUILT_BY_SCRIPTS = {"emailAiResult", "emailReplyBox", "ollamaStartBtn", "ollamaStartMsg", "welcomeConnectBtn"}
+IDS_BUILT_BY_SCRIPTS = {"projectModalTitle", "emailAiResult", "emailReplyBox", "ollamaStartBtn", "ollamaStartMsg", "welcomeConnectBtn"}
 UNLABELLED_TYPES = {"hidden"}
 HEX_COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 TOKEN_BLOCK = re.compile(r"^(?::root|html\.light) \{.*?^\}", re.S | re.M)

@@ -11,11 +11,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import access
 import agent_loop
 import auth
 import auth_routes
 import chat_questions
 import file_edit_tool
+import permissions
+import project_routes
 import remote_rules
 import routes
 import shell_tool
@@ -72,6 +75,7 @@ def app(tmp_path, monkeypatch):
     application.include_router(auth_routes.router)
     application.include_router(routes.router)
     application.include_router(thread_routes.router)
+    application.include_router(project_routes.router)
     return application
 
 
@@ -997,3 +1001,257 @@ def test_only_the_newest_threads_are_kept_but_running_ones_always_are(tmp_path):
     kept = [record.id for record in store.list()]
     assert len(kept) == thread_store.MAX_KEPT_THREADS
     assert kept[0] == "running" and kept[1] == "6" and kept[-1] == str(thread_store.MAX_KEPT_THREADS + 4)
+
+
+def project(client, name, instructions=""):
+    return client.post("/api/projects", json={"name": name, "instructions": instructions}).json()["id"]
+
+
+def move(client, session_id, project_id):
+    assert client.put(f"/api/chat/sessions/{session_id}/project", json={"project_id": project_id}).status_code == 200
+
+
+def deliver(client, found, chat="asking"):
+    return client.post(f"/api/threads/{found['id']}/deliver", json={"chat": chat})
+
+
+def give_role(email, held):
+    role_id = access.custom_roles().add(f"Role of {email}", sorted(held)).id
+    auth_routes.users.update(account(email), role=role_id)
+    return role_id
+
+
+@pytest.mark.parametrize("asking_in, asked_in", [("P", ""), ("", "P"), ("P", "Q")])
+def test_a_chat_cannot_ask_a_chat_of_another_project(clients, endpoint, answers, asking_in, asked_in):
+    sam, _ = clients
+    ids = {"": "", "P": project(sam, "P"), "Q": project(sam, "Q")}
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "the project secret")
+    for session_id, name in ((here, asking_in), (there, asked_in)):
+        if name:
+            move(sam, session_id, ids[name])
+    refused = ask(sam, endpoint, here, there)
+    assert (refused.status_code, refused.json()["detail"]) == (409, chat_questions.OTHER_PROJECT)
+    assert answers[0] == [] and threads(sam) == []
+
+
+@pytest.mark.parametrize("moved", ["asking", "asked", "both"])
+@pytest.mark.parametrize("target", ["asking", "asked"])
+def test_an_answer_from_inside_a_project_does_not_follow_a_chat_out_of_it(clients, endpoint, answers, moved, target):
+    sam, _ = clients
+    inside = project(sam, "P")
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "y")
+    move(sam, here, inside)
+    move(sam, there, inside)
+    found = answered(sam, endpoint, here, there)
+    for name, session_id in (("asking", here), ("asked", there)):
+        if moved in (name, "both"):
+            move(sam, session_id, "")
+    refused = deliver(sam, found, target)
+    assert (refused.status_code, refused.json()["detail"]) == (409, chat_questions.OTHER_PROJECT)
+    assert len(saved(sam, here)["messages"]) == len(saved(sam, there)["messages"]) == 1
+    for session_id in (here, there):
+        move(sam, session_id, inside)
+    assert deliver(sam, found, target).json()["added"] is True
+
+
+def test_a_chat_that_moves_while_its_question_is_being_prepared_is_not_asked(clients, endpoint, answers, monkeypatch):
+    sam, _ = clients
+    inside = project(sam, "P")
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "y")
+
+    async def moved_meanwhile(checked_endpoint):
+        with user_data.run_as(account(SAM)):
+            routes.chat_sessions.update(there, project_id=inside)
+
+    monkeypatch.setattr(routes, "_require_connection_up", moved_meanwhile)
+    assert ask(sam, endpoint, here, there).json()["detail"] == chat_questions.OTHER_PROJECT
+    assert answers[0] == []
+
+
+def test_a_question_carries_the_projects_instructions_through_the_content_check(clients, endpoint, monkeypatch):
+    sam, _ = clients
+    inside = project(sam, "P", "Always answer in Dutch.")
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "y")
+    move(sam, here, inside)
+    move(sam, there, inside)
+    checked, sent = [], []
+
+    async def declined_request(model, messages, **named):
+        checked.append(messages[0]["content"])
+
+    async def collected(base_url, api_key, model, messages, system=None, **kwargs):
+        sent.append(system)
+        return "ja"
+
+    monkeypatch.setattr(routes.screen_checks, "declined_request", declined_request)
+    monkeypatch.setattr(thread_routes, "run_chat_collected", collected)
+    answered(sam, endpoint, here, there)
+    assert "Always answer in Dutch." in checked[0] and chat_questions.RELAY_NOTE in checked[0]
+    assert sent[0].startswith("Always answer in Dutch.")
+
+
+@pytest.mark.parametrize("chats", ["keep", "delete"])
+def test_deleting_a_project_ends_and_removes_the_questions_of_its_chats(clients, endpoint, slow_answer, tmp_path, chats):
+    sam, _ = clients
+    inside = project(sam, "P")
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "y")
+    move(sam, here, inside)
+    move(sam, there, inside)
+    outside_question = ask(sam, endpoint, chat(sam, "c", "x"), chat(sam, "d", "y"), "an outside question").json()["id"]
+    wait_for(lambda: "finished" in slow_answer)
+    settled(sam, outside_question)
+    ask(sam, endpoint, here, there, "the private question")
+    wait_for(lambda: slow_answer.count("started") == 2)
+    assert "the private question" in stored_threads(tmp_path, SAM)
+    assert sam.delete(f"/api/projects/{inside}?chats={chats}").status_code == 200
+    wait_for(lambda: "cancelled" in slow_answer)
+    assert [t["id"] for t in threads(sam)] == [outside_question]
+    assert "the private question" not in stored_threads(tmp_path, SAM)
+
+
+@pytest.mark.parametrize("asked_in, deleted_in", [(True, False), (False, True)])
+def test_deleting_a_project_removes_the_questions_of_chats_moved_out_of_it_or_into_it(
+        clients, endpoint, answers, tmp_path, asked_in, deleted_in):
+    sam, _ = clients
+    inside = project(sam, "P")
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "y")
+    for is_inside, question in ((asked_in, "the private question"), (deleted_in, "")):
+        for session_id in (here, there):
+            move(sam, session_id, inside if is_inside else "")
+        if question:
+            answered(sam, endpoint, here, there, question)
+    outside_question = answered(sam, endpoint, chat(sam, "c", "x"), chat(sam, "d", "y"))["id"]
+    assert sam.delete(f"/api/projects/{inside}?chats=keep").status_code == 200
+    assert [t["id"] for t in threads(sam)] == [outside_question]
+    assert "the private question" not in stored_threads(tmp_path, SAM)
+
+
+@pytest.mark.parametrize("in_a_project, picked", [(True, MODEL), (False, "")])
+def test_auto_leaves_models_with_their_own_memory_out_of_a_question_in_a_project(
+        clients, endpoint, sent, monkeypatch, in_a_project, picked):
+    sam, _ = clients
+
+    async def usable():
+        return [{"id": name, "endpoint_id": endpoint.id} for name in ("Arty", MODEL)]
+
+    monkeypatch.setattr(routes, "_usable_models", usable)
+    monkeypatch.setattr(routes, "_is_outside", lambda model: False)
+    monkeypatch.setattr(config, "task_model", "")
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "y")
+    assert sam.put(f"/api/chat/sessions/{there}", json={"endpoint_id": "auto", "model": "auto"}).status_code == 200
+    if in_a_project:
+        inside = project(sam, "P")
+        move(sam, here, inside)
+        move(sam, there, inside)
+    response = sam.post("/api/threads/questions", json={"from_chat": here, "to_chat": there, "question": "what is the weather"})
+    if picked:
+        assert settled(sam, response.json()["id"])["status"] == "finished"
+    else:
+        assert (response.status_code, response.json()["detail"]) == (400, thread_routes.NO_ANSWERING_MODEL)
+    assert [call["model"] for call in sent] == [picked] * bool(picked)
+
+
+def test_a_chat_held_for_a_reply_that_is_being_checked_neither_answers_nor_takes_an_answer(clients, endpoint, answers):
+    sam, _ = clients
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "y")
+    found = answered(sam, endpoint, here, there)
+    holds = [routes.reply_runs.hold_chat(account(SAM), session_id) for session_id in (here, there)]
+    for refused in (ask(sam, endpoint, here, there), deliver(sam, found), deliver(sam, found, "asked")):
+        assert (refused.status_code, refused.json()["detail"]) == (409, chat_questions.BUSY)
+    for hold in holds:
+        routes.reply_runs.release_chat(hold)
+    assert deliver(sam, found).json()["added"] is True
+
+
+def test_an_answer_added_in_a_project_chat_survives_a_save_from_an_older_page(clients, endpoint, answers):
+    sam, _ = clients
+    inside = project(sam, "P")
+    here, there = chat(sam, "a", "x"), chat(sam, "b", "y")
+    move(sam, here, inside)
+    move(sam, there, inside)
+    older = saved(sam, here)
+    found = answered(sam, endpoint, here, there)
+    assert deliver(sam, found).json()["added"] is True
+    assert saved(sam, here)["updated"] > older["updated"]
+    kept = sam.put(f"/api/chat/sessions/{here}", json={"messages": older["messages"]}).json()["kept_answers"]
+    assert [k["message"]["answerId"] for k in kept] == [found["id"]]
+    assert len(saved(sam, here)["messages"]) == 2 and saved(sam, here)["project_id"] == inside
+
+
+@pytest.mark.parametrize("left", [["chats.read", "chats.write"], ["chats.write", "chat.use"]])
+def test_losing_a_right_a_question_needs_stops_it(clients, endpoint, slow_answer, monkeypatch, left):
+    _, kim = clients
+    monkeypatch.setattr(routes, "ACCOUNT_RECHECK_SECONDS", POLL_SECONDS)
+    role_id = give_role(KIM, {"chats.read", "chats.write", "chat.use"})
+    ask(kim, endpoint, chat(kim, "a", "x"), chat(kim, "b", "y"))
+    wait_for(lambda: slow_answer)
+    access.custom_roles().change(role_id, None, left)
+    wait_for(lambda: slow_answer[1:])
+    assert slow_answer == ["started", "cancelled"]
+
+
+def test_an_answer_that_arrives_just_after_a_right_was_lost_is_not_saved(clients, endpoint, slow_answer, monkeypatch):
+    _, kim = clients
+    monkeypatch.setattr(routes, "ACCOUNT_RECHECK_SECONDS", WAIT_SECONDS)
+    role_id = give_role(KIM, {"chats.read", "chats.write", "chat.use"})
+    ask(kim, endpoint, chat(kim, "a", "x"), chat(kim, "b", "y"))
+    wait_for(lambda: slow_answer)
+    access.custom_roles().change(role_id, None, ["chats.write", "chat.use"])
+    wait_for(lambda: "finished" in slow_answer)
+
+    def ended():
+        with user_data.run_as(account(KIM)):
+            [record] = thread_tracking.records.list()
+            return record.status != "running" and record
+    record = wait_for(ended)
+    assert (record.status, record.answer) == ("stopped", "")
+
+
+@pytest.mark.parametrize("may_change, kept", [(True, [{"content": "half", "stopped": True}]), (False, [])])
+def test_a_stopped_reply_is_marked_and_only_saved_for_an_account_that_may_change_chats(clients, may_change, kept):
+    _, kim = clients
+    session_id = chat(kim, "a", "x")
+    give_role(KIM, {"chats.read", "chat.use"} | ({"chats.write"} if may_change else set()))
+
+    async def scenario():
+        async def half_a_reply():
+            yield thread_routes._sse_line({"delta": "half"})
+            await asyncio.sleep(WAIT_SECONDS)
+
+        run = routes.reply_runs.start(account(KIM), session_id, 1, half_a_reply(), routes._save_finished_reply(MODEL))
+        while not run.chunks:
+            await asyncio.sleep(0)
+        routes.reply_runs.stop(account(KIM), run.id)
+        await asyncio.wait({run.task})
+
+    asyncio.run(scenario())
+    placed = saved(kim, session_id)["messages"][1:]
+    assert [{key: message[key] for key in ("content", "stopped")} for message in placed] == kept
+
+
+def test_an_account_without_automations_neither_sees_nor_stops_its_task_runs(clients):
+    _, kim = clients
+    with user_data.run_as(account(KIM)):
+        task = routes.tasks.add(ScheduledTask(id="", name="nightly secret", prompt="p", schedule="daily"))
+        run = routes.task_runs.add(TaskRun(id="", task_id=task.id, started=thread_store.now_text(), status="ok"))
+    assert [t["title"] for t in threads(kim)] == ["nightly secret"]
+    role_id = give_role(KIM, {"chats.read", "chat.use"})
+    assert threads(kim) == []
+    assert kim.post(f"/api/threads/{run.id}/stop").status_code == 403
+    access.custom_roles().change(role_id, None, ["automations.read", "chat.use", "chats.read"])
+    assert [t["title"] for t in threads(kim)] == ["nightly secret"]
+    assert kim.post(f"/api/threads/{run.id}/stop").status_code == 403
+
+
+def test_thread_addresses_need_the_areas_they_show_or_change(clients):
+    _, kim = clients
+    needed = {("GET", "/api/threads"): {"chats.read", "chat.use"},
+              ("POST", "/api/threads/questions"): {"chats.read", "chat.use"},
+              ("POST", "/api/threads/x/deliver"): {"chats.read", "chats.write", "chat.use"},
+              ("POST", "/api/threads/x/stop"): {"chat.use"}}
+    role_id = give_role(KIM, {"usage.read"})
+    for (method, path), needs in needed.items():
+        for missing in needs:
+            access.custom_roles().change(role_id, None, sorted(permissions.FOR_ROLES - {missing}))
+            assert kim.request(method, path, json={}).status_code == 403, (path, missing)
+        assert not permissions.allows(permissions.FOR_KEYS, method, path, signed_in=False)

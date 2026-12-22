@@ -149,3 +149,14 @@ def test_a_backup_is_a_zip_of_the_data_folder(admin, tmp_path):
 def test_a_backup_is_refused_when_the_disk_cannot_hold_it(admin, monkeypatch):
     disk_nearly_full(monkeypatch)
     assert admin.get("/api/backup").status_code == 507
+
+
+@pytest.mark.parametrize("path", ["/api/memory", "/api/projects/0123456789ab/memory",
+                                  "/api/projects/0123456789ab/memory/abcdefabcdef"])
+def test_project_memory_takes_no_more_than_account_memory(path):
+    assert upload_limits.request_body_cap(path) == 256 * upload_limits.KIB
+
+
+@pytest.mark.parametrize("path", ["/api/projects/0123456789ab/documents", "/api/projects/0123456789ab/memorygame"])
+def test_other_project_requests_keep_the_usual_limit(path):
+    assert upload_limits.request_body_cap(path) == upload_limits.DEFAULT_BODY_BYTES

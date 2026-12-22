@@ -14,6 +14,7 @@ const SETTINGS_TAB_LISTS = {
   prompts: ['promptList'],
   localgen: ['workflowList'],
   accounts: ['accountList', 'appKeyList'],
+  roles: ['roleList'],
 };
 
 const SETTINGS_TAB_LOADERS = {
@@ -29,10 +30,11 @@ const SETTINGS_TAB_LOADERS = {
   notes: () => { refreshNoteList(); refreshNoteTemplateList(); },
   automations: () => { refreshTaskEndpointOptions(); refreshTaskList(); refreshTaskRunList(); },
   email: () => { refreshEmailAccountList(); refreshEmailRules(); },
-  providers: () => { refreshEndpointList(); refreshAutoModelSettings(); },
+  providers: () => { refreshEndpointList(); if (currentUser.role === 'admin') refreshAutoModelSettings(); },
   localgen: () => { refreshLocalGen(); },
   hardware: () => { refreshHardware(); refreshOllamaStatus(); },
   accounts: () => { refreshAccounts(); refreshAppKeys(); },
+  roles: () => { refreshRoles(); },
 };
 
 function showSettingsTab(tab) {

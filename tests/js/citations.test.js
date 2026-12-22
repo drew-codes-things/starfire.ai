@@ -89,6 +89,7 @@ function freshPage(answers = {}) {
     createElement: tag => new Node(tag),
     createTextNode: text => new Node('', text),
   };
+  global.documentsUrl = require(path.join(STATIC, 'projectsLogic.js')).documentsUrl;
   global.fetch = async (url, init) => {
     calls.push({ url, init });
     const answer = typeof answers === 'function' ? answers(url) : answers;
@@ -156,6 +157,14 @@ test('a PDF source is highlighted and opened at its page', async () => {
   assert.match(statusOf(overlay), /highlighted below, from page 2/);
   assert.equal(overlay.all('iframe')[0].src, '/api/documents/abc123/file#page=2');
   assert.equal(overlay.all('a')[0].href, '/api/documents/abc123/file#page=2');
+});
+
+test('a source from a project is read and opened inside that project', async () => {
+  const { overlay, calls } = await opened({ ...DOCUMENT, project_id: 'f00d00000001' }, held());
+  const address = '/api/projects/f00d00000001/documents/abc123';
+  assert.equal(calls[0].url, `${address}/passage?start=10&end=30`);
+  assert.equal(overlay.all('iframe')[0].src, `${address}/file#page=2`);
+  assert.equal(overlay.all('a')[0].href, `${address}/file#page=2`);
 });
 
 test('a deleted or changed document says so and keeps the passage that was used', async () => {
@@ -256,6 +265,7 @@ test('a late answer about a web page does not land in the panel opened after it'
 test('the chat page loads citations and links them wherever a reply is drawn', () => {
   const html = read('index.html');
   assert.ok(html.indexOf('<script src="citations.js"></script>') < html.indexOf('<script src="chatMessages.js"></script>'));
+  assert.ok(html.indexOf('<script src="projectsLogic.js"></script>') < html.indexOf('<script src="citations.js"></script>'));
   assert.ok(html.includes('<link rel="stylesheet" href="citations.css" />'));
   assert.match(read('chatMessages.js'), /renderAiContent\(content, text, msg\.code_checks, msg\.sources\)/);
   assert.match(read('codeBlocks.js'), /renderAiContent\(container, msg\.content, checks, msg\.sources\)/);

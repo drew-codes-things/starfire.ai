@@ -6,10 +6,12 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server_configs"))
 
 import arty_devices
+import auth
 import auth_routes
 import auto_model
 import connection_health
 import routes
+import user_data
 from api_key_manager import APIKeyManager
 from auth import LOGIN_ATTEMPT_WINDOW_SECONDS, LOGIN_ATTEMPTS_PER_ADDRESS, LoginLimiter
 from config import config
@@ -44,3 +46,12 @@ def unreadable_model_lists(monkeypatch):
 
     monkeypatch.setattr(connection_health, "models_or_failure", unreadable)
     monkeypatch.setattr(routes, "connection_health", ConnectionHealth(lambda: routes.endpoints.list(), lambda e: None))
+
+
+@pytest.fixture
+def as_an_ordinary_account(tmp_path, monkeypatch):
+    accounts = auth_routes.UserStore(str(tmp_path))
+    monkeypatch.setattr(auth_routes, "users", accounts)
+    account = accounts.upsert("sam@example.com", "Sam", "user", auth.UNUSED_HASH)
+    with user_data.run_as(account.id):
+        yield

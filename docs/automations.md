@@ -50,3 +50,10 @@ value changes again, and a page that differs at every check goes back to its nor
 end of a run can make the model answer the same change twice.
 
 There is no script check: starfire has no sandbox that would be safe for running a script unattended.
+
+### Going back to a version without watches
+
+An older version leaves webhook automations alone, also one that waits for its retry. It does not know watches, so it
+runs a page or JSON automation on its schedule and asks the model every time; pause those first. The first time it
+saves any automation it also drops every watch, and updating again does not bring them back: make those automations
+again.

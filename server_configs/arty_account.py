@@ -1,6 +1,7 @@
 import fnmatch
 from urllib.parse import urlsplit
 
+import access
 import arty_devices
 import auth_routes
 import connection_health
@@ -10,7 +11,6 @@ from config import config
 
 OTHER_ACCOUNT_HEADER = "X-Arty-Other-Account"
 OTHER_ACCOUNT_MARK = "1"
-ADMIN_ROLE = "admin"
 DEFAULT_PORTS = {"http": 80, "https": 443}
 OWNER_ONLY = ("Arty is the owner's own assistant, with their memory, email and past chats, so only an active admin "
               "account can use it. Pick another model, or ask an admin.")
@@ -54,7 +54,7 @@ def is_another_account(user_id: str | None) -> bool:
     if not user_id:
         return False
     account = auth_routes.users.find_by_id(user_id)
-    return account is None or account.disabled or account.role != ADMIN_ROLE
+    return not access.is_full_admin(account)
 
 
 def is_refused(base_url: str, model: str = "") -> bool:

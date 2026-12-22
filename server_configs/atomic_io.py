@@ -13,7 +13,8 @@ _locks_by_path: dict[str, threading.RLock] = {}
 _locks_by_path_guard = threading.Lock()
 _unopenable_stores: dict[str, str] = {}
 _unopenable_stores_guard = threading.Lock()
-SET_ASIDE_PATTERNS = ("*.unreadable-*", os.path.join("users", "*", "*.unreadable-*"))
+SET_ASIDE_PATTERNS = ("*.unreadable-*", os.path.join("users", "*", "*.unreadable-*"),
+                      os.path.join("users", "*", "projects", "*", "*.unreadable-*"))
 SET_ASIDE_MARK = ".unreadable-"
 
 def lock_for(path: str) -> threading.RLock:

@@ -12,6 +12,7 @@ import builtin_tools
 import chat_context
 import chat_questions
 import file_edit_tool
+import permissions
 import remote_rules
 import routes
 import screen_checks
@@ -24,6 +25,7 @@ from agent_loop import run_chat_collected
 from atomic_io import set_aside_copies_of
 from chat_stream import _sse_line, fixed_context_for
 from context_budget import trim_to_budget
+from project_store import Project, with_instructions
 from reply_runs import TooManyReplies
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,8 @@ DELETED_CHAT = "deleted chat"
 NO_ANSWERING_MODEL = ("no model can answer for that chat: pick a model for it that is not Arty, which keeps its own "
                       "memory and tools")
 TASK_STATUS = {"ok": thread_store.FINISHED, "error": thread_store.FAILED}
+
+QUESTION_NEEDS = frozenset({"chats.read", permissions.CHAT})
 
 question_limit = chat_questions.QuestionLimit()
 
@@ -56,6 +60,10 @@ class DeliverBody(BaseModel):
 
 def _account() -> str:
     return user_data.current_user_id.get()
+
+
+def _may_still_ask(user_id: str) -> bool:
+    return routes._account_holds(user_id, QUESTION_NEEDS)
 
 
 def _settle_lost_records() -> None:
@@ -138,7 +146,8 @@ async def list_threads():
     approvals = _approvals_by_thread()
     chats = {session.id: session for session in routes.chat_sessions.all()}
     views = [_record_view(record, chats, approvals.get(record.id, [])) for record in thread_tracking.records.list()]
-    views += _task_views(approvals)
+    if routes._account_may(_account(), "automations.read"):
+        views += _task_views(approvals)
     return {"threads": sorted(views, key=lambda view: view["started"], reverse=True)}
 
 
@@ -166,6 +175,7 @@ async def stop_thread(thread_id: str):
     if thread_tracking.records.get(thread_id):
         run = routes.reply_runs.get(_account(), thread_id)
         return await _stop_reply_run(run) if run and not run.finished else nothing_to_stop
+    routes._require_rights_for_later(frozenset({permissions.AUTOMATE}))
     if not any(run.id == thread_id for run in routes.task_runs.recent(LISTED_TASK_RUNS)):
         raise HTTPException(404, UNKNOWN_THREAD)
     live = task_scheduler.live_runs.get(thread_id)
@@ -177,6 +187,11 @@ def _chat_or_refused(chat_id: str):
     if not session:
         raise HTTPException(404, chat_questions.GONE)
     return session
+
+
+def _require_one_project(asking, asked, project_id: str) -> None:
+    if not asking.project_id == asked.project_id == project_id:
+        raise HTTPException(409, chat_questions.OTHER_PROJECT)
 
 
 def _refused_question(body: QuestionBody, question: str) -> str:
@@ -195,7 +210,7 @@ async def _answering_model(asked, body: QuestionBody, question: str):
     for endpoint_id, model, is_the_chats_own in ((asked.endpoint_id, asked.model, True),
                                                  (body.endpoint_id, body.model, False)):
         if model == auto_model.AUTO:
-            pick = await routes._auto_pick([{"role": "user", "content": question}])
+            pick = await routes._auto_pick([{"role": "user", "content": question}], bool(asked.project_id))
             endpoint_id, model = pick.endpoint_id, pick.model
         elif endpoint_id and model:
             endpoint_id, model = routes._renamed_or_refused(endpoint_id, model)
@@ -208,15 +223,16 @@ async def _answering_model(asked, body: QuestionBody, question: str):
     raise HTTPException(400, NO_ANSWERING_MODEL)
 
 
-async def _answer(endpoint, model: str, asked, messages: list[dict]) -> str:
-    system = "\n\n".join(part for part in (asked.system_prompt, chat_questions.RELAY_NOTE) if part)
+async def _answer(endpoint, model: str, asked, project: Project | None, messages: list[dict]) -> str:
+    instructions = with_instructions(project, asked.system_prompt)
+    system = "\n\n".join(part for part in (instructions, chat_questions.RELAY_NOTE) if part)
     leaving = await routes._what_may_leave(endpoint, model, system, messages, asked.id,
                                            remote_rules.applies_to(endpoint, routes._all_endpoints))
     if leaving.declined:
         return leaving.declined
     api_key = routes._api_key_for(endpoint.id, endpoint.provider)
     text = await run_chat_collected(endpoint.base_url, api_key, model, leaving.messages, system=leaving.system)
-    if not routes._account_is_open(_account()):
+    if not _may_still_ask(_account()):
         raise RuntimeError(routes.CLOSED_ACCOUNT_STOPPED_REPLY)
     routes.usage.record(endpoint.provider, model, "\n".join(m["content"] for m in leaving.messages), text)
     if leaving.ruled:
@@ -224,9 +240,9 @@ async def _answer(endpoint, model: str, asked, messages: list[dict]) -> str:
     return await asyncio.to_thread(screen_checks.checked_text, text, messages)
 
 
-async def _answer_stream(endpoint, model: str, asked, messages: list[dict]):
+async def _answer_stream(endpoint, model: str, asked, project: Project | None, messages: list[dict]):
     try:
-        text = await _answer(endpoint, model, asked, messages)
+        text = await _answer(endpoint, model, asked, project, messages)
     except (RuntimeError, HTTPException) as failure:
         reason = failure.detail if isinstance(failure, HTTPException) else failure
         logger.warning("a question between chats was not answered: %s", reason)
@@ -237,9 +253,9 @@ async def _answer_stream(endpoint, model: str, asked, messages: list[dict]):
 
 
 def _checked_chain(body: QuestionBody) -> tuple[list[str], int]:
-    _chat_or_refused(body.from_chat)
-    asked = _chat_or_refused(body.to_chat)
-    if routes.reply_runs.running_for_session(_account(), asked.id):
+    asking, asked = _chat_or_refused(body.from_chat), _chat_or_refused(body.to_chat)
+    _require_one_project(asking, asked, asking.project_id)
+    if routes.reply_runs.chat_is_busy(_account(), asked.id):
         raise HTTPException(409, chat_questions.BUSY)
     held, depth = chat_questions.held_by(asked, thread_tracking.records.list())
     if body.from_chat in held:
@@ -268,12 +284,13 @@ async def ask_a_chat(body: QuestionBody):
     try:
         chain, depth = _checked_chain(body)
         asked = _chat_or_refused(body.to_chat)
+        project = routes._project_of_chat(asked)
         window = chat_context.trim_window(fixed_context_for(endpoint.base_url, model), asked.params)
         messages = trim_to_budget(chat_questions.transcript_for(asked.messages, question), window)
         run = routes.reply_runs.start(
             _account(), f"question:{body.from_chat}:{body.to_chat}", -1,
-            _answer_stream(endpoint, model, asked, messages),
-            thread_tracking.tracking(account_is_open=routes._account_is_open))
+            _answer_stream(endpoint, model, asked, project, messages),
+            thread_tracking.tracking(account_is_open=_may_still_ask))
     except TooManyReplies as error:
         routes._give_back_generation()
         raise HTTPException(429, str(error)) from error
@@ -282,8 +299,8 @@ async def ask_a_chat(body: QuestionBody):
         raise
     thread_tracking.started(run, thread_store.ThreadRecord(
         id=run.id, kind=thread_store.QUESTION, chat_id=body.from_chat, asked_chat_id=body.to_chat,
-        question=question, chain=chain, depth=depth))
-    watch = asyncio.create_task(routes._stop_when_the_account_closes(run))
+        question=question, chain=chain, depth=depth, project_id=asked.project_id))
+    watch = asyncio.create_task(routes._stop_when_the_account_closes(run, QUESTION_NEEDS))
     run.task.add_done_callback(lambda _: watch.cancel())
     return {"id": run.id}
 
@@ -296,10 +313,11 @@ async def deliver_answer(thread_id: str, body: DeliverBody):
     if record.status != thread_store.FINISHED:
         raise HTTPException(409, "there is no answer to add yet")
     asking, asked = _chat_or_refused(record.chat_id), _chat_or_refused(record.asked_chat_id)
+    _require_one_project(asking, asked, record.project_id)
     target, other = (asking, asked) if body.chat == "asking" else (asked, asking)
     if chat_questions.holds_answer(target, record.id):
         return {"added": False, "chat_id": target.id}
-    if routes.reply_runs.running_for_session(_account(), target.id):
+    if routes.reply_runs.chat_is_busy(_account(), target.id):
         raise HTTPException(409, chat_questions.BUSY)
     if body.chat == "asking":
         heading = chat_questions.ANSWER_HEADING

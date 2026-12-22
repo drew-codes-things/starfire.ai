@@ -8,11 +8,14 @@ limits.
 
 ## Making a key
 
-**Settings → Accounts → App keys** (admins only). Give the key:
+**Settings → Accounts → App keys** (admins, and accounts whose role holds "Make app keys for their own
+account", who see and make only their own). Give the key:
 
 - a **name** (shown in the list and in starfire's log, so name it after the app or device),
 - the **account** it acts as,
-- what it may use: **every model of a connection**, or single **models on a connection**, picked
+- the **areas** it may open (see [Keys for other areas](#keys-for-other-areas)); models only, unless you
+  tick more,
+- for the models area, what it may use: **every model of a connection**, or single **models on a connection**, picked
   from what that account may use. A key is bound to connections: it never reaches a model of the
   same name on a connection it was not given. A single model is matched by its exact name (case and
   spaces count), and `*` means every model of the connection only as that choice, never as the name of
@@ -44,6 +47,30 @@ account stops being an admin. For every model of an Arty connection starfire pas
 in each message `role`, `content`, `name`, `tool_calls`, `tool_call_id`) and drops everything else,
 such as Arty's own `arty_*`, `client` and `features` switches. Apps of your own that need Arty are
 better off with a device key from Arty itself.
+
+### Keys for other areas
+
+A key for your own account can also open areas of starfire's own API under `/api`, such as notes or
+usage, with the same `Authorization: Bearer sf_...` header. Requests that change something also need
+the header `X-Starfire-Client: 1`. For example, a key with only "read notes" can
+`GET /api/notes` and nothing else, `/v1` included.
+
+- A key never does more than its account can do at that moment. Lowering the account's role lowers the
+  key on its next request.
+- You can only give a key areas you hold yourself. A key for somebody else's account can only use
+  models, also when an admin makes it.
+- No key can manage accounts, roles or keys, chat as you, change automations or email rules, or use
+  anything kept for admins, model connections and hardware included. A request outside the key's areas gets 403 with `{"detail": "..."}`.
+- "Read knowledge documents" covers the files of your projects and the passages replies cite, and reading a
+  project's memory needs it as well as "Read memory". Without it, a key that reads saved chats gets them
+  without the document passages saved under the replies (text a reply or message quotes itself stays).
+  Saving such a chat back with that key keeps those passages on every message the key left as it was.
+- Deleting a project needs the change areas of chats, documents and memory.
+- A key can never write a project's instructions, because they steer every chat in it.
+- **areas** next to one of your keys changes what it may open without making a new key.
+- Keys made before areas existed keep working as they did: models only.
+- A version of starfire from before areas refuses keys with chosen areas; see
+  [Going back to a version without roles](accounts.md#going-back-to-a-version-without-roles).
 
 ### When keys stop working
 
@@ -111,6 +138,7 @@ shown.
 | 400 | `invalid_request_error` | The body is not a JSON object or is nested more than 64 levels deep, `model` or `messages` is missing or wrong, a message has no role or a `tool_calls` that is not a list of `{function: {name, arguments}}`, `tools` is not a list of objects, `stream` is not true or false, or `n` is not 1 |
 | 400, 404, 409, 413, 422, 429 | `upstream_refused` | The model server refused the request with that status |
 | 401 | `invalid_api_key` | No key, a wrong key, a revoked or expired key, or the key's account is disabled |
+| 403 | `permission_denied` | The key was made without the models area, or its account's role does not hold it |
 | 403 | `model_not_allowed` | The key, the account's model rules or the Arty rule above do not allow that model |
 | 404 | `model_not_found` | The id is not `<connection>/<model>`, there is no such connection, or the connection does not offer that model |
 | 404 | `not_found` | Any other path under `/v1/` |

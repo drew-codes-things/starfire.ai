@@ -16,7 +16,11 @@ from datetime import datetime, timezone
 import bcrypt
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from starlette.routing import Match, Mount
+from starlette.websockets import WebSocketClose
 
+import access
+import permissions
 import user_data
 from atomic_io import atomic_write_json, json_kept_in_place
 from config import config
@@ -51,8 +55,11 @@ SETUP_CODE_BYTES = 12
 PUBLIC_PREFIXES = ("/assets/", "/vendor/fonts/")
 APP_KEY_PREFIX = "/v1/"
 HOOK_PREFIX = "/hooks/"
+HOOK_NEEDS = frozenset({permissions.ANYONE})
 APP_KEY_PATHS = frozenset({"/v1/models", "/v1/chat/completions"})
-ROLES = ("admin", "user")
+ROLES = permissions.BUILT_IN_ROLES
+SIGNS_IN_MARK = "+active"
+ROLE_REFUSAL = "your account's role does not allow that"
 UNUSED_HASH = bcrypt.hashpw(b"starfire-timing-equaliser", bcrypt.gensalt()).decode()
 
 
@@ -109,19 +116,12 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-ADMIN_ONLY_PREFIXES = ("/api/model-endpoints", "/api/mcp/servers", "/api/comfyui", "/api/piper",
-                       "/api/custom-workflows", "/api/hardware", "/api/restore", "/api/auth/users")
-ADMIN_ONLY_PATHS = frozenset({"/api/backup"})
-ADMIN_ONLY_FOR_EVERY_METHOD = ("/api/app-keys", "/api/arty-devices", "/api/arty-cli", "/api/arty-memory", "/api/arty-live", "/api/browse-dir", "/api/discover",
-                               "/api/hardware", "/api/model-endpoints", "/api/comfyui/config", "/api/piper/config")
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-admin_only_addon_prefixes: list[str] = []
+admin_only_addon_prefixes = permissions.full_admin_prefixes
 
 
 def is_admin_only(method: str, path: str) -> bool:
-    if path in ADMIN_ONLY_PATHS or path.startswith(("/api/auth/users", *ADMIN_ONLY_FOR_EVERY_METHOD, *admin_only_addon_prefixes)):
-        return True
-    return method not in READ_METHODS and path.startswith(ADMIN_ONLY_PREFIXES)
+    return not permissions.allows(permissions.EVERYONE, method, path)
 
 
 @dataclass
@@ -143,6 +143,23 @@ def _read_json(path: str, expected_type: type):
     if not os.path.exists(path):
         return expected_type()
     return json_kept_in_place(path, expected_type)
+
+
+def _account_for_file(user: User) -> dict:
+    stored = asdict(user)
+    if user.role not in ROLES and not user.disabled:
+        stored["role"] = f"{user.role}{SIGNS_IN_MARK}"
+    if user.role not in ROLES:
+        stored["disabled"] = True
+    return stored
+
+
+def _account_from_file(item: dict) -> User:
+    user = User(**item)
+    if isinstance(user.role, str) and user.role.endswith(SIGNS_IN_MARK):
+        user.role = user.role.removesuffix(SIGNS_IN_MARK)
+        user.disabled = False
+    return user
 
 
 def _deletable_among(users: list[User], user_id: str) -> User | None:
@@ -173,7 +190,7 @@ class UserStore:
         return os.path.exists(self.setup_marker)
 
     def list(self) -> list[User]:
-        return [User(**item) for item in _read_json(self.path, list)]
+        return [_account_from_file(item) for item in _read_json(self.path, list)]
 
     def has_users(self) -> bool:
         return bool(self.list())
@@ -199,8 +216,13 @@ class UserStore:
         return sum(1 for u in self.list() if u.role == "admin" and not u.disabled)
 
     def _write(self, users: list[User]) -> None:
-        atomic_write_json(self.path, [asdict(u) for u in users])
+        atomic_write_json(self.path, [_account_for_file(u) for u in users])
         os.chmod(self.path, 0o600)
+
+    def _require_known_role(self, role: str) -> None:
+        problem = access.role_problem(role)
+        if problem:
+            raise AccountError(problem)
 
     def create(self, email: str, name: str, password: str, role: str = "user") -> User:
         email = normalise_email(email)
@@ -208,8 +230,7 @@ class UserStore:
             raise AccountError("enter a valid email address")
         if len(name) > MAX_FIELD_CHARS:
             raise AccountError("that name is too long")
-        if role not in ROLES:
-            raise AccountError(f"role must be one of {', '.join(ROLES)}")
+        self._require_known_role(role)
         check_new_password(password, password)
         with self._lock:
             users = self.list()
@@ -223,8 +244,8 @@ class UserStore:
 
     def update(self, user_id: str, name: str | None = None, role: str | None = None,
                disabled: bool | None = None) -> User:
-        if role is not None and role not in ROLES:
-            raise AccountError(f"role must be one of {', '.join(ROLES)}")
+        if role is not None:
+            self._require_known_role(role)
         if name is not None and len(name) > MAX_FIELD_CHARS:
             raise AccountError("that name is too long")
         with self._lock:
@@ -273,8 +294,7 @@ class UserStore:
                 raise AccountError("an account already exists - log in instead")
             user = User(id=uuid.uuid4().hex, email=email, name=name.strip() or email, role="admin",
                         password_hash=hash_password(password), created=_now_iso())
-            atomic_write_json(self.path, [asdict(user)])
-            os.chmod(self.path, 0o600)
+            self._write([user])
             self.mark_set_up()
         return user
 
@@ -288,8 +308,7 @@ class UserStore:
             for stored in users:
                 if stored.id == user_id:
                     stored.password_hash = hash_password(password)
-            atomic_write_json(self.path, [asdict(u) for u in users])
-            os.chmod(self.path, 0o600)
+            self._write(users)
 
     def set_password(self, user_id: str, password: str, confirm: str) -> None:
         check_new_password(password, confirm)
@@ -300,8 +319,7 @@ class UserStore:
             for stored in users:
                 if stored.id == user_id:
                     stored.password_hash = hash_password(password)
-            atomic_write_json(self.path, [asdict(u) for u in users])
-            os.chmod(self.path, 0o600)
+            self._write(users)
 
     def upsert(self, email: str, name: str, role: str, password_hash: str) -> User:
         if role not in ROLES:
@@ -318,8 +336,7 @@ class UserStore:
                         name=name.strip() or email, role=role, password_hash=password_hash,
                         disabled=bool(existing and existing.disabled))
             users = [u for u in users if u.email != email] + [user]
-            atomic_write_json(self.path, [asdict(u) for u in users])
-            os.chmod(self.path, 0o600)
+            self._write(users)
         return user
 
 
@@ -593,15 +610,6 @@ def current_user(request: Request, users: UserStore, sessions: SessionStore) -> 
     return user if user and not user.disabled else None
 
 
-def require_admin(request: Request) -> User:
-    user = getattr(request.state, "user", None)
-    if not user:
-        raise AccountError("not logged in")
-    if user.role != "admin":
-        raise AccountError("admin only")
-    return user
-
-
 def login_redirect(request: Request) -> str:
     path = request.url.path
     if request.method not in READ_METHODS or path in HOME_PATHS:
@@ -614,17 +622,69 @@ MISSING_ACCOUNTS_DETAIL = ("the accounts file data/users.json is missing althoug
                            "from a backup, or delete data/.setup-done to set up again")
 
 
-def install(app: FastAPI, users: UserStore, sessions: SessionStore) -> None:
+STATIC_MOUNT = "static"
+FRAMEWORK_PAGES = frozenset({"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"})
+POLICY_VIOLATION = 1008
+OPEN_WITHOUT_LOGIN = (None, frozenset({permissions.ANYONE}))
+
+
+class WebSocketsRefused:
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "websocket":
+            await WebSocketClose(POLICY_VIOLATION, "starfire has no websockets")(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _is_a_page(route) -> bool:
+    is_static_files = isinstance(route, Mount) and route.path == "" and route.name == STATIC_MOUNT
+    return is_static_files or getattr(route, "path", None) in FRAMEWORK_PAGES
+
+
+def reaches_an_unlisted_route(request: Request) -> bool:
+    if permissions.needs_of(request.method, request.url.path) is not None:
+        return False
+    answering = next((route for route in request.app.routes if route.matches(dict(request.scope))[0] == Match.FULL), None)
+    return answering is not None and not _is_a_page(answering)
+
+
+def refuse_unlisted_routes(app: FastAPI) -> None:
+    @app.middleware("http")
+    async def require_an_entry(request: Request, call_next):
+        if not request.url.path.startswith("/api/") and reaches_an_unlisted_route(request):
+            return not_found()
+        return await call_next(request)
+
+
+def not_found() -> JSONResponse:
+    return JSONResponse({"detail": "Not Found"}, status_code=404)
+
+
+def role_refusal(user: User, held: frozenset[str], method: str, path: str) -> JSONResponse:
+    if permissions.needs_of(method, path) is None and not permissions.is_under_a_closed_route(held, method, path):
+        return not_found()
+    detail = "only an admin can do that" if user.role in ROLES else ROLE_REFUSAL
+    return JSONResponse({"detail": detail}, status_code=403)
+
+
+def install(app: FastAPI, users: UserStore, sessions: SessionStore, answer_for_key=None) -> None:
     if users.has_users():
         users.mark_set_up()
+    app.add_middleware(WebSocketsRefused)
 
     @app.middleware("http")
     async def require_login(request: Request, call_next):
         path = request.url.path
+        needs = permissions.needs_of(request.method, path)
+        opens_without_login = is_public(path) and needs in OPEN_WITHOUT_LOGIN
         if not users.has_users():
             if users.was_set_up():
                 return JSONResponse({"detail": MISSING_ACCOUNTS_DETAIL}, status_code=503)
-            if path in SETUP_PATHS or (is_public(path) and path != LOGIN_PAGE):
+            if path in SETUP_PATHS or (opens_without_login and path != LOGIN_PAGE):
                 return await call_next(request)
             if path.startswith("/api/"):
                 return JSONResponse({"detail": "set up an account first", "setup": True}, status_code=401)
@@ -638,14 +698,20 @@ def install(app: FastAPI, users: UserStore, sessions: SessionStore) -> None:
                 return await call_next(request)
             return JSONResponse({"error": {"message": "starfire offers GET /v1/models and POST /v1/chat/completions",
                                            "type": "not_found", "code": "not_found"}}, status_code=404)
-        if is_public(path):
+        if opens_without_login:
             return await call_next(request)
-        if request.method == "POST" and path.startswith(HOOK_PREFIX) and not has_dot_segment(path):
+        if path.startswith(HOOK_PREFIX) and needs == HOOK_NEEDS and not has_dot_segment(path):
             return await call_next(request)
+        if answer_for_key is not None and path.startswith("/api/"):
+            answer = await answer_for_key(request, call_next)
+            if answer is not None:
+                return answer
         user = current_user(request, users, sessions)
         if user:
-            if user.role != "admin" and is_admin_only(request.method, path):
-                return JSONResponse({"detail": "only an admin can do that"}, status_code=403)
+            held = access.held_by(user)
+            has_an_entry = path.startswith("/api/") or needs is not None
+            if has_an_entry and not permissions.allows(held, request.method, path):
+                return role_refusal(user, held, request.method, path)
             request.state.user = user
             token = user_data.current_user_id.set(user.id)
             try:

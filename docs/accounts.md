@@ -60,6 +60,57 @@ backup. Only admins can change those; everyone can use them. Non-admins don't se
 Connections, Audio & Images, Hardware, Data and Accounts tabs, and the tools menu hides the
 MCP server management for them.
 
+## Roles
+
+Every account has one role. **admin** holds everything and **user** holds what each account always
+had; neither can be changed. Under **Settings → Roles** you can make others from a list of
+permissions, such as "read notes" or "manage accounts", and give them to accounts under
+**Settings → Accounts**. An account can open only what its role holds, in the pages, the API, its
+chat tools and its automations, and a change counts from the next request.
+
+- Nobody can give more than they hold: not by making or editing a role (their own included), not by
+  giving an account a role, and not by adding an account. A role or account that holds more than you
+  do cannot be edited, disabled, deleted or given a new password by you.
+- Anyone with "manage accounts" can reset the password of an account that holds no more than they do,
+  and so sign in as it. Give that permission only to people you trust with those accounts.
+- Server tools and MCP servers, model limits, backups and Arty stay with the built-in admin role and
+  cannot be put in another role.
+- The last active admin cannot be demoted, disabled or deleted, and a backup without an active admin
+  is not restored.
+- A role that accounts still have cannot be deleted. If `data/roles.json` cannot be read, accounts
+  with a made role can do nothing until it can; admin and user accounts are not affected. The
+  Accounts and Roles pages then say so, and an admin can press **Set the file aside and start again**
+  under **Settings → Roles**: the old file stays in the data folder as `roles.json.unreadable-<time>`.
+- If only one entry of that file is damaged, accounts with that role can do nothing, and only an admin
+  can change them or their password. Saving another role keeps the damaged entry as it is.
+- The files and memory of a project need the same permissions as an account's own documents and memory. Its
+  memory list needs "read knowledge documents" too, and deleting a project needs the right to change chats,
+  documents and memory.
+- An email rule or automation needs the permissions for what it does (a rule that deletes mail needs
+  read and send email, one that writes a note needs read email and change notes, every automation
+  needs chat). They are checked when it is saved and again each time it runs. A webhook call to an
+  account that may no longer run automations is refused like one with a wrong secret.
+- **Threads** needs the rights to read chats and to chat, and lists task runs only with "read automations".
+  Adding an answer to a chat also needs the right to change chats, and stopping a task run needs the right to run
+  automations.
+
+Changes to accounts' roles, to roles and to app keys are written to starfire's log in lines starting
+with `audit:`, with the id of the account that made them.
+
+The list of permissions, and which one each address needs, is in `server_configs/permissions.py`. An
+address that is not listed there answers 404 to everyone, admins included, and never runs. How to add
+one is in [Development](development.md#adding-a-route).
+
+### Going back to a version without roles
+
+A version from before roles does not know them, so starfire stores accounts and keys in a way it
+refuses: an account with a made role shows there as disabled and cannot sign in, and a key with chosen
+areas is never accepted. Both work again as before once you upgrade. While on the older version:
+
+- Leave accounts with a made role disabled. Enabling one there gives it everything a normal account has.
+- Any change to such an account there also deletes its app keys, as for every disabled account.
+- To lock such an account out for good, delete it or give it the role user there and leave it disabled.
+
 Upgrading from a single-user install: on the first start your existing data moves into the
 first admin's folder automatically. The Open WebUI import script now takes `--user EMAIL`
 (default: the first admin).

@@ -126,7 +126,7 @@ def test_a_temporary_chat_ends_its_tool_when_its_page_stops_reading(monkeypatch)
 
     monkeypatch.setattr(agent_loop, "_call_tool", slow)
     monkeypatch.setattr(routes, "stream_chat", fake_chat)
-    monkeypatch.setattr(routes, "_account_is_open", lambda user_id: True)
+    monkeypatch.setattr(routes, "_account_may", lambda user_id, permission: True)
     endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
     body = routes.ChatBody(endpoint_id=endpoint.id, model="general:14b", messages=[{"role": "user", "content": "hi"}])
 

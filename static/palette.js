@@ -15,6 +15,7 @@ function buildPaletteActions() {
     { label: 'Toggle side chat', run: toggleSideChat },
     { label: 'Archived chats', run: openArchived },
     { label: 'New folder', run: createFolder },
+    { label: 'New project', run: createProject },
     { label: 'Open settings', run: openSettings },
     { label: 'Compare models', run: openCompare },
     { label: 'Toggle light/dark theme', run: toggleLightDark },

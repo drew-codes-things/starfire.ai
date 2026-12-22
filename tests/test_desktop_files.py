@@ -5,7 +5,9 @@ import sys
 import httpx
 import pytest
 
+import access
 import app_key_api
+import auth_routes
 import desktop_files
 import remote_rules
 import routes
@@ -149,3 +151,21 @@ def test_an_ordinary_app_key_never_gets_the_file_tools_through_a_ruled_connectio
 
 def test_the_request_size_is_capped():
     assert upload_limits.request_body_cap(COMPLETIONS) == 4 * upload_limits.MIB
+
+
+def test_folder_work_goes_on_while_its_account_may_chat_and_a_key_while_it_may_use_models(desktop_app, admin):
+    sam = auth_routes.users.find_by_email("sam@example.com")
+    role_id = access.custom_roles().add("Chatter", ["chat.use"]).id
+    auth_routes.users.update(sam.id, role=role_id)
+    caller = desktop_files.DesktopCaller(id="desktop-files-sam", name="d", user_id=sam.id, digest="", grants=[])
+    key, _ = auth_routes.app_keys.create("Key", sam.id, [{"endpoint_id": "any", "model": "*"}])
+    works = lambda: (app_key_api.key_still_works(caller), app_key_api.key_still_works(key))
+    assert works() == (True, False)
+    access.custom_roles().change(role_id, None, ["models.api"])
+    assert works() == (False, True)
+    access.custom_roles().change(role_id, None, ["chat.use", "models.api"])
+    assert works() == (True, True)
+    auth_routes.app_keys.revoke(key.id)
+    assert works() == (True, False)
+    auth_routes.users.update(sam.id, disabled=True)
+    assert works() == (False, False)

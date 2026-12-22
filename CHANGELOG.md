@@ -22,7 +22,22 @@
   chat only when you add it. Deleting either chat deletes the question and the answer.
 - **Change-only automations**: an automation can first check a web page, one JSON field or a webhook body field and ask
   the model only when the value changed. A run woken that way gets either your own data or the internet tools, never
-  both. See [Automations](docs/automations.md#only-when-something-changes).
+  both. See [Automations](docs/automations.md#only-when-something-changes). Going back to an older version
+  [loses the watches](docs/automations.md#going-back-to-a-version-without-watches).
+- **Projects**: group chats under shared instructions, files and memory. What a project chat remembers, the
+  files added to the project and the PDFs attached in its chats stay in that project, account memory is only written
+  from one when you say so, and deleting a project removes its files and memory after asking whether to keep its
+  chats. See [chat](docs/chat.md#projects). **Going back to an older version loses the project grouping**: the
+  first time the older version saves any chat, every project chat becomes an ordinary one, and updating again does not
+  group them back. The projects themselves, with their files and memory, stay on disk.
+- **Roles**: **Settings > Roles** makes roles from a list of permissions, and an account can be given one instead of
+  admin or user. Nobody can give more than they hold, and the last active admin cannot be removed. Existing accounts
+  keep admin or user, which hold what they did before.
+- **App keys for chosen areas**: a key can open areas such as notes or usage instead of, or as well as, models, and
+  never does more than its account can do at that moment. Existing keys stay models only.
+- Changes to roles, accounts' roles and app keys are written to the log in lines starting with `audit:`.
+- An older version refuses accounts with a made role and keys with chosen areas, and nothing is lost when you
+  upgrade again. If the roles file cannot be read, an admin can start again from **Settings > Roles**.
 - **Context view and Compact**: **Chat controls** shows how full a saved chat's context is (instructions, tools and
   messages, estimated at about 4 characters per token) against the budget each prompt is really cut to (the model's own
   window is named separately when known), the point where

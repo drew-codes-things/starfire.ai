@@ -13,7 +13,8 @@ from host_sandbox import HostLimits
 
 
 def context(require_approval: bool, events=None):
-    ctx = SimpleNamespace(require_shell_approval=require_approval, events=events, host_limits=HostLimits())
+    ctx = SimpleNamespace(require_shell_approval=require_approval, events=events, host_limits=HostLimits(),
+                          may_use_host_tools=True)
 
     async def emit(event):
         if events is not None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 from collections.abc import Callable
 from encodings import normalize_encoding
 from encodings.aliases import aliases
@@ -31,12 +32,63 @@ def ordinary_encoding(name: str | None) -> str:
     return encoding if encoding in ORDINARY_ENCODINGS else UTF_8
 
 
+class _Utf16Reader(codecs.BufferedIncrementalDecoder):
+    mark_bytes = 2
+    little_endian = staticmethod(codecs.utf_16_le_decode)
+    by_mark = {codecs.BOM_UTF16_LE: codecs.utf_16_le_decode, codecs.BOM_UTF16_BE: codecs.utf_16_be_decode}
+
+    def __init__(self, errors: str = "strict"):
+        super().__init__(errors)
+        self._decode = None
+
+    def _buffer_decode(self, data: bytes, errors: str, final: bool) -> tuple[str, int]:
+        if self._decode:
+            return self._decode(data, errors, final)
+        if len(data) < self.mark_bytes and not final:
+            return "", 0
+        mark = bytes(data[:self.mark_bytes])
+        self._decode = self.by_mark.get(mark, self.little_endian)
+        skipped = self.mark_bytes if mark in self.by_mark else 0
+        text, used = self._decode(data[skipped:], errors, final)
+        return text, used + skipped
+
+    def reset(self) -> None:
+        super().reset()
+        self._decode = None
+
+
+class _Utf32Reader(_Utf16Reader):
+    mark_bytes = 4
+    little_endian = staticmethod(codecs.utf_32_le_decode)
+    by_mark = {codecs.BOM_UTF32_LE: codecs.utf_32_le_decode, codecs.BOM_UTF32_BE: codecs.utf_32_be_decode}
+
+
+READERS_WITHOUT_A_MARK = {"utf_16": ("starfire_utf_16", _Utf16Reader), "utf_32": ("starfire_utf_32", _Utf32Reader)}
+
+
+def _reader_codec(name: str) -> codecs.CodecInfo | None:
+    for encoding, (codec_name, reader) in READERS_WITHOUT_A_MARK.items():
+        if name == codec_name:
+            return codecs.CodecInfo(codecs.getencoder(encoding), codecs.getdecoder(encoding), name=codec_name,
+                                    incrementaldecoder=reader)
+    return None
+
+
+codecs.register(_reader_codec)
+
+
+def piecewise_encoding(name: str | None) -> str:
+    encoding = ordinary_encoding(name)
+    codec_name, _ = READERS_WITHOUT_A_MARK.get(encoding, (encoding, None))
+    return codec_name
+
+
 def decoded_text(body: bytes, charset: str | None) -> str:
     return body.decode(ordinary_encoding(charset), errors="replace")
 
 
 def with_ordinary_encoding(response: httpx.Response) -> httpx.Response:
-    response.encoding = ordinary_encoding(response.charset_encoding)
+    response.encoding = piecewise_encoding(response.charset_encoding)
     return response
 
 

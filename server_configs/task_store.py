@@ -8,6 +8,7 @@ from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 from watch_state import WatchStateStore
 
 VALID_SCHEDULES = {"once", "daily", "weekly", "cron"}
+WEBHOOK_SCHEDULE = "webhook"
 
 @dataclass
 class ScheduledTask:
@@ -40,6 +41,11 @@ class TaskRun:
     note: str = ""
     parent_id: str = ""
 
+def _as_older_versions_can_read(task: ScheduledTask) -> dict:
+    if task.schedule == WEBHOOK_SCHEDULE:
+        return {**asdict(task), "next_run": "", "webhook_retry": task.next_run}
+    return asdict(task)
+
 class TaskStore:
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "tasks.json")
@@ -62,14 +68,14 @@ class TaskStore:
                 endpoint_id=item.get("endpoint_id", ""), model=item.get("model", ""),
                 enabled_mcp_servers=item.get("enabled_mcp_servers", []),
                 enabled_builtin_tools=item.get("enabled_builtin_tools", []),
-                next_run=item.get("next_run", ""), last_run=item.get("last_run", ""),
+                next_run=item.get("webhook_retry") or item.get("next_run", ""), last_run=item.get("last_run", ""),
                 run_count=item.get("run_count", 0),
                 watch=item.get("watch") or {},
             ))
         return tasks
 
     def _save(self, tasks: list[ScheduledTask]) -> None:
-        atomic_write_json(self.path, [asdict(t) for t in tasks])
+        atomic_write_json(self.path, [_as_older_versions_can_read(t) for t in tasks])
 
     def list(self) -> list[ScheduledTask]:
         return self._load()

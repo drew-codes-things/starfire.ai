@@ -11,6 +11,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 
+import permissions
 from atomic_io import atomic_write_json, holds_file_lock, json_from_store, lock_for, set_aside_unreadable
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,10 @@ MAX_DAILY_REPLIES = 1_000_000
 MAX_EXPIRY_DAYS = 3650
 DAY_SECONDS = 24 * 3600
 PRIVATE_FILE_MODE = 0o600
+MARK_USED_EVERY_SECONDS = 60
+NARROWED_MARK = "areas:"
+AREA_SEPARATOR = ","
+DIGEST_SEPARATOR = ":"
 
 
 class AppKeyError(ValueError):
@@ -49,6 +54,7 @@ class AppKey:
     used_day: str = ""
     used_today: int = 0
     shown_start: str = ""
+    scopes: list[str] | None = None
 
     def is_expired(self, now: float) -> bool:
         return self.expires is not None and now >= self.expires
@@ -116,6 +122,28 @@ def cleaned_grants(grants) -> list[dict]:
     return [{"endpoint_id": endpoint_id, "model": model} for endpoint_id, model in kept]
 
 
+def cleaned_scopes(scopes) -> list[str] | None:
+    if scopes is None:
+        return None
+    if not isinstance(scopes, list) or not all(isinstance(name, str) for name in scopes) or not scopes:
+        raise AppKeyError("pick at least one area for the key")
+    unknown = sorted(set(scopes) - permissions.EVERYTHING)
+    if unknown:
+        raise AppKeyError(f"there is no area called {', '.join(unknown)}")
+    reserved = set(scopes) - permissions.FOR_KEYS
+    if reserved:
+        raise AppKeyError(f"a key can never hold: {permissions.labels(reserved)}")
+    return sorted(set(scopes))
+
+
+def grants_for_scopes(grants, scopes: list[str] | None) -> list[dict]:
+    if scopes is None or permissions.MODELS_API in scopes:
+        return cleaned_grants(grants)
+    if grants:
+        raise AppKeyError("models can only be picked for a key that may use models")
+    return []
+
+
 def cleaned_daily_limit(limit) -> int | None:
     if limit is None:
         return None
@@ -135,11 +163,28 @@ def expiry_after(days, now: float) -> float | None:
 KNOWN_FIELDS = frozenset(stored.name for stored in fields(AppKey))
 
 
+def _key_for_file(key: AppKey) -> dict:
+    stored = asdict(key)
+    scopes = stored.pop("scopes")
+    if scopes is not None:
+        listed = scopes if isinstance(scopes, list) else []
+        names = [name for name in listed if isinstance(name, str) and AREA_SEPARATOR not in name]
+        stored["digest"] = f"{NARROWED_MARK}{AREA_SEPARATOR.join(names)}{DIGEST_SEPARATOR}{key.digest}"
+    return stored
+
+
+def _with_areas_from_digest(key: AppKey) -> AppKey:
+    if isinstance(key.digest, str) and key.digest.startswith(NARROWED_MARK):
+        names, _, key.digest = key.digest.removeprefix(NARROWED_MARK).rpartition(DIGEST_SEPARATOR)
+        key.scopes = [name for name in names.split(AREA_SEPARATOR) if name]
+    return key
+
+
 def _stored_key(item) -> AppKey | None:
     if not isinstance(item, dict):
         return None
     try:
-        return AppKey(**{name: value for name, value in item.items() if name in KNOWN_FIELDS})
+        return _with_areas_from_digest(AppKey(**{name: value for name, value in item.items() if name in KNOWN_FIELDS}))
     except TypeError:
         return None
 
@@ -182,7 +227,7 @@ class AppKeyStore:
         return keys
 
     def _save(self, keys: list[AppKey]) -> None:
-        atomic_write_json(self.path, [asdict(key) for key in keys])
+        atomic_write_json(self.path, [_key_for_file(key) for key in keys])
         os.chmod(self.path, PRIVATE_FILE_MODE)
 
     def list(self) -> list[AppKey]:
@@ -190,18 +235,34 @@ class AppKeyStore:
 
     @holds_file_lock()
     def create(self, name: str, user_id: str, grants, daily_limit=None, expires_in_days=None,
-               allow_own_tools: bool = False) -> tuple[AppKey, str]:
+               allow_own_tools: bool = False, scopes=None) -> tuple[AppKey, str]:
         now = self.clock()
+        scopes = cleaned_scopes(scopes)
         secret = make_key()
         key = AppKey(id=uuid.uuid4().hex[:12], name=cleaned_name(name), user_id=user_id, digest=key_digest(secret),
-                     grants=cleaned_grants(grants), allow_own_tools=allow_own_tools is True,
+                     grants=grants_for_scopes(grants, scopes), allow_own_tools=allow_own_tools is True,
                      daily_limit=cleaned_daily_limit(daily_limit),
                      expires=expiry_after(expires_in_days, now), created=now,
-                     shown_start=secret[:len(KEY_PREFIX) + 4])
+                     shown_start=secret[:len(KEY_PREFIX) + 4], scopes=scopes)
         keys = self._load()
         keys.append(key)
         self._save(keys)
         return key, secret
+
+    @holds_file_lock()
+    def change(self, key_id: str, name: str | None, scopes) -> AppKey | None:
+        keys = self._load()
+        key = next((key for key in keys if key.id == key_id), None)
+        if key is None:
+            return None
+        if name is not None:
+            key.name = cleaned_name(name)
+        if scopes is not None:
+            key.scopes = cleaned_scopes(scopes)
+            if permissions.MODELS_API in key.scopes and not key.grants:
+                raise AppKeyError("this key was made without any models; make a new key to use models")
+        self._save(keys)
+        return key
 
     @holds_file_lock()
     def revoke(self, key_id: str) -> AppKey | None:
@@ -230,9 +291,19 @@ class AppKeyStore:
             return None
         return found
 
-    def is_live(self, key_id: str) -> bool:
+    def get_live(self, key_id: str) -> AppKey | None:
         now = self.clock()
-        return any(key.id == key_id and not key.is_expired(now) for key in self._load())
+        return next((key for key in self._load() if key.id == key_id and not key.is_expired(now)), None)
+
+    @holds_file_lock()
+    def mark_used(self, key_id: str) -> None:
+        now = self.clock()
+        keys = self._load()
+        key = next((key for key in keys if key.id == key_id), None)
+        if key is None or now - (key.last_used or 0) < MARK_USED_EVERY_SECONDS:
+            return
+        key.last_used = now
+        self._save(keys)
 
     @holds_file_lock()
     def take_reply(self, key_id: str) -> DailyLimitReached | None:

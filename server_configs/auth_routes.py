@@ -7,8 +7,10 @@ from auth import (ACCOUNT_LOCKOUT_SECONDS, ACCOUNT_MAX_FAILED_LOGINS, LOGIN_ATTE
                   LOGIN_ATTEMPTS_PER_ADDRESS, MAX_FIELD_CHARS, SESSION_COOKIE, WRONG_CURRENT_PASSWORD,
                   AccountError, KnownAddresses, LoginLimiter, SessionStore, SetupCode, User, UserStore, client_address,
                   current_user, forget_legacy_cookie, normalise_email, parse_networks, request_host,
-                  require_admin, all_session_tokens, set_session_cookie)
+                  all_session_tokens, set_session_cookie)
+import access
 import account_creation
+import permissions
 from app_keys import AppKeyStore
 from config import config
 
@@ -71,11 +73,23 @@ class ResetPasswordRequest(BaseModel):
     password: str
 
 
-def _admin(request: Request):
-    try:
-        return require_admin(request)
-    except AccountError as error:
-        raise HTTPException(status_code=403 if "admin" in str(error) else 401, detail=str(error))
+def _managing(request: Request):
+    return access.acting(users, request, permissions.MANAGE_ACCOUNTS)
+
+
+HOLDS_MORE = "that account holds"
+GIVES_MORE = "that would give"
+
+
+def _reachable(actor: access.Actor, user_id: str) -> User | None:
+    target = users.find_by_id(user_id)
+    if target:
+        actor.require_role(target.role, HOLDS_MORE)
+    return target
+
+
+def _account_view(user: User) -> dict:
+    return {**user.public(), "role_name": access.role_name(user.role)}
 
 
 def _registry():
@@ -167,17 +181,25 @@ def setup(body: SetupRequest, request: Request, response: Response):
 
 @router.get("/users")
 def list_users(request: Request):
-    _admin(request)
-    return {"users": [u.public() for u in users.list()]}
+    with _managing(request) as actor:
+        problem = access.roles_file_problem()
+        made = [] if problem else [role.id for role in access.custom_roles().list()]
+        offered = [*permissions.BUILT_IN_ROLES, *made]
+        roles = [{"id": role_id, "name": access.role_name(role_id)} for role_id in offered
+                 if access.reach_of_role(role_id) <= actor.held]
+        listed = [{**_account_view(u), "may_change": access.reach_of_role(u.role) <= actor.held} for u in users.list()]
+    return {"users": listed, "roles": roles, "roles_problem": problem}
 
 
 @router.post("/users")
 def create_user(body: NewUserRequest, request: Request):
-    _admin(request)
     if len(body.email) > MAX_FIELD_LENGTH or len(body.password) > MAX_FIELD_LENGTH:
         raise HTTPException(status_code=400, detail="email or password is too long")
     try:
-        user = account_creation.create_account(users, config.data_dir, body.email, body.name, body.password, body.role)
+        with _managing(request) as actor:
+            actor.require_role(body.role, GIVES_MORE)
+            user = account_creation.create_account(users, config.data_dir, body.email, body.name, body.password, body.role)
+            actor.record("made account %s with role %s", user.id, user.role)
     except AccountError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except OSError as error:
@@ -189,38 +211,49 @@ def create_user(body: NewUserRequest, request: Request):
 
 @router.patch("/users/{user_id}")
 def update_user(user_id: str, body: UpdateUserRequest, request: Request):
-    admin = _admin(request)
-    if user_id == admin.id and (body.role not in (None, "admin") or body.disabled):
-        raise HTTPException(status_code=400, detail="you can't demote or disable your own account")
-    try:
-        user = users.update(user_id, name=body.name, role=body.role, disabled=body.disabled)
-    except AccountError as error:
-        raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
-    if user.disabled:
-        sessions.revoke_all_for(user.id)
-        app_keys.revoke_all_for(user.id)
+    with _managing(request) as actor:
+        if user_id == actor.user.id and (body.role not in (None, actor.user.role) or body.disabled):
+            raise HTTPException(status_code=400, detail="you can't demote or disable your own account")
+        before = _reachable(actor, user_id)
+        if body.role is not None:
+            actor.require_role(body.role, GIVES_MORE)
+        try:
+            user = users.update(user_id, name=body.name, role=body.role, disabled=body.disabled)
+        except AccountError as error:
+            raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
+        if user.disabled:
+            sessions.revoke_all_for(user.id)
+            app_keys.revoke_all_for(user.id)
+        if user.role != before.role:
+            actor.record("changed account %s from role %s to %s", user.id, before.role, user.role)
     return user.public()
 
 
 @router.post("/users/{user_id}/password")
 def reset_user_password(user_id: str, body: ResetPasswordRequest, request: Request):
-    _admin(request)
     if len(body.password) > MAX_FIELD_LENGTH:
         raise HTTPException(status_code=400, detail="that password is too long")
-    try:
-        users.set_password(user_id, body.password, body.password)
-    except AccountError as error:
-        raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
-    sessions.revoke_all_for(user_id)
-    app_keys.revoke_all_for(user_id)
+    with _managing(request) as actor:
+        _reachable(actor, user_id)
+        try:
+            users.set_password(user_id, body.password, body.password)
+        except AccountError as error:
+            raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
+        sessions.revoke_all_for(user_id)
+        app_keys.revoke_all_for(user_id)
     return {"ok": True}
 
 
 @router.delete("/users/{user_id}")
 def delete_user(user_id: str, request: Request):
-    admin = _admin(request)
-    if user_id == admin.id:
-        raise HTTPException(status_code=400, detail="you can't delete your own account")
+    with _managing(request) as actor:
+        if user_id == actor.user.id:
+            raise HTTPException(status_code=400, detail="you can't delete your own account")
+        _reachable(actor, user_id)
+        return _delete_account(user_id)
+
+
+def _delete_account(user_id: str) -> dict:
     try:
         target = users.deletable(user_id)
     except AccountError as error:
@@ -284,4 +317,4 @@ def me(request: Request):
     user = current_user(request, users, sessions)
     if not user:
         raise HTTPException(status_code=401, detail="not logged in")
-    return user.public()
+    return {**_account_view(user), "permissions": sorted(access.held_by(user))}

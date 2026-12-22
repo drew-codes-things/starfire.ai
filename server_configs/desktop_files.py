@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 import app_key_api
+import permissions
 import routes
 from app_key_api import ApiRefusal
 from app_keys import EVERY_MODEL, MAX_ENDPOINT_ID_CHARS, MAX_MODEL_NAME_CHARS, AppKey
@@ -26,8 +27,8 @@ OWN_WORDS = {
 
 class SignedInLedger:
 
-    def is_live(self, key_id: str) -> bool:
-        return True
+    def still_allows(self, caller: AppKey) -> bool:
+        return routes._account_may(caller.user_id, permissions.CHAT)
 
     def take_reply(self, key_id: str) -> None:
         return None

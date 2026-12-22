@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from atomic_io import atomic_write_json, holds_file_lock, read_json_store
@@ -73,6 +73,10 @@ class RoleSources:
 
     def main(self) -> str:
         return self.configured.get(CHAT) or self.task_model
+
+    def without(self, is_left_out: Callable[[str], bool]) -> RoleSources:
+        return replace(self, configured={role: name for role, name in self.configured.items() if not is_left_out(name)},
+                       task_model="" if is_left_out(self.task_model) else self.task_model)
 
 
 @dataclass(frozen=True)

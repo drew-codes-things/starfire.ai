@@ -37,6 +37,7 @@ class ThreadRecord:
     answer: str = ""
     chain: list[str] = field(default_factory=list)
     depth: int = 0
+    project_id: str = ""
 
 
 FIELD_NAMES = frozenset(f.name for f in fields(ThreadRecord))
@@ -70,7 +71,15 @@ class ThreadStore:
     @holds_file_lock()
     def keep_chats(self, chat_ids: set[str]) -> list[ThreadRecord]:
         records = self.list()
-        dropped = [r for r in records if not {r.chat_id, r.asked_chat_id or r.chat_id} <= chat_ids]
+        return self._drop([r for r in records if not {r.chat_id, r.asked_chat_id or r.chat_id} <= chat_ids], records)
+
+    @holds_file_lock()
+    def drop_project_questions(self, project_id: str, chat_ids: set[str]) -> list[ThreadRecord]:
+        records = self.list()
+        return self._drop([r for r in records if r.kind == QUESTION
+                           and (r.project_id == project_id or chat_ids & {r.chat_id, r.asked_chat_id})], records)
+
+    def _drop(self, dropped: list[ThreadRecord], records: list[ThreadRecord]) -> list[ThreadRecord]:
         if dropped:
             self._save([r for r in records if r not in dropped])
         return dropped

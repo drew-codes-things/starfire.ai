@@ -55,7 +55,10 @@ import caller_watch
 import change_hooks
 import desktop_files
 import desktop_updates
+import key_access
+import project_routes
 import remote_rules
+import role_routes
 import routes
 import security_headers
 import static_files
@@ -162,7 +165,8 @@ async def revalidate_app_files(request: Request, call_next):
     return response
 
 upload_limits.install(app, config)
-auth.install(app, auth_routes.users, auth_routes.sessions)
+auth.install(app, auth_routes.users, auth_routes.sessions, key_access.answer_for_key)
+auth.refuse_unlisted_routes(app)
 security_headers.install(app, os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"))
 caller_watch.install(app)
 
@@ -174,6 +178,7 @@ app.include_router(auth_routes.router)
 app.include_router(routes.router)
 app.include_router(thread_routes.router)
 app.include_router(change_hooks.router)
+app.include_router(project_routes.router)
 app.include_router(arty_devices.router)
 app.include_router(arty_cli_remote.router)
 app.include_router(arty_memory.router)
@@ -184,6 +189,7 @@ app.include_router(desktop_files.router)
 addons.install(app)
 app.include_router(app_key_api.admin_router)
 app.include_router(app_key_api.openai_router)
+app.include_router(role_routes.router)
 app.mount("/", static_files.compressed_static("static"), name="static")
 
 if __name__ == "__main__":

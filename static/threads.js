@@ -230,7 +230,7 @@ async function listChatsToAsk() {
   try {
     const { sessions } = await apiJson('/api/chat/sessions');
     select.replaceChildren(new Option('Choose a chat to ask', ''));
-    sessions.filter(session => session.id !== currentSessionId)
+    chatsToAsk(sessions, currentSessionId, currentProjectId())
       .forEach(session => select.append(new Option(session.title, session.id)));
   } catch (failure) {
     showThreadsText('askProblem', `Could not load your chats: ${failure.message}`);

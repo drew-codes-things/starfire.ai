@@ -55,6 +55,7 @@ function showChatControls(controls) {
 }
 
 function showSessionControls(session) {
+  noteChatProject(session.project_id);
   showChatControls(resolveChatControls(session, defaultChatControls()));
 }
 

@@ -12,13 +12,15 @@ from dataclasses import dataclass, field, replace
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt, model_validator
 
+import access
 import arty_account
 import auth_routes
 import caller_watch
 import screen_checks
 import content_screen
+import permissions
 import remote_rules
 import routes
 import user_data
@@ -57,7 +59,6 @@ UPSTREAM_KEY_REFUSED = {401, 403}
 PASSED_ON_STATUSES = {400, 404, 409, 413, 422, 429}
 OPENAI_PROVIDER = "openai"
 ANTHROPIC_PROVIDER = "anthropic"
-ADMIN_ROLE = "admin"
 MAX_USER_ID_CHARS = 64
 ID_SEPARATOR = "/"
 OPTION_NAMES = {"temperature": "temperature", "top_p": "top_p", "top_k": "top_k", "seed": "seed",
@@ -66,6 +67,7 @@ OPENAI_FIELDS = frozenset({"model", "messages", "stream", "temperature", "top_p"
                            "stop"})
 OPENAI_MESSAGE_FIELDS = frozenset({"role", "content", "name", "tool_calls", "tool_call_id"})
 NOT_VALID = "this app key is not valid: it is wrong, revoked or expired, or its account is closed"
+NO_MODELS_AREA = "this app key may not use models: that area was not chosen for it, or its account does not hold it"
 NO_KEY = "send an app key as 'Authorization: Bearer sf_...'"
 STOPPED = "the app key was revoked or its account was closed, so the reply was stopped"
 UPSTREAM_FAILED = "the model server could not answer this request"
@@ -153,8 +155,7 @@ def open_account(user_id: str):
 
 
 def is_admin_account(user_id: str) -> bool:
-    account = open_account(user_id)
-    return account is not None and account.role == ADMIN_ROLE
+    return access.is_full_admin(auth_routes.users.find_by_id(user_id))
 
 
 def caller_address(request: Request) -> str:
@@ -188,6 +189,18 @@ def authenticate(request: Request) -> AppKey:
     if key is None or open_account(key.user_id) is None:
         raise refuse_wrong_key(request)
     take_a_minute_slot(key)
+    return key
+
+
+def may_use_models(key: AppKey | None) -> bool:
+    return key is not None and permissions.MODELS_API in access.permissions_of_key(
+        key, auth_routes.users.find_by_id(key.user_id))
+
+
+def authenticate_for_models(request: Request) -> AppKey:
+    key = authenticate(request)
+    if not may_use_models(key):
+        raise ApiRefusal(403, NO_MODELS_AREA, "permission_denied")
     return key
 
 
@@ -259,7 +272,7 @@ def log_outcome(key: AppKey, path: str, model: str, status: int) -> None:
 @openai_router.get("/models")
 async def list_models(request: Request):
     try:
-        key = authenticate(request)
+        key = authenticate_for_models(request)
     except ApiRefusal as refusal:
         return refusal_response(refusal)
     offered = [{"id": public_id(endpoint.id, name), "object": "model", "created": 0, "owned_by": "starfire",
@@ -406,7 +419,10 @@ async def owning_connection(key: AppKey, model_id: str):
 
 
 def key_still_works(key: AppKey) -> bool:
-    return ledger_of(key).is_live(key.id) and open_account(key.user_id) is not None
+    ledger = ledger_of(key)
+    if ledger is auth_routes.app_keys:
+        return may_use_models(ledger.get_live(key.id))
+    return ledger.still_allows(key)
 
 
 class ReplyWatch:
@@ -952,7 +968,7 @@ async def keep_alives_until(answering: asyncio.Future):
 async def chat_completions(request: Request):
     model_id = ""
     try:
-        key = authenticate(request)
+        key = authenticate_for_models(request)
     except ApiRefusal as refusal:
         return refusal_response(refusal)
     try:
@@ -975,26 +991,52 @@ class GrantBody(BaseModel):
 class NewKeyBody(BaseModel):
     name: str = Field(min_length=1, max_length=MAX_KEY_NAME_CHARS)
     user_id: str = Field(min_length=1, max_length=MAX_USER_ID_CHARS)
-    grants: list[GrantBody] = Field(min_length=1)
+    grants: list[GrantBody] = Field(default_factory=list)
+    scopes: list[str] | None = None
     allow_own_tools: StrictBool = False
     daily_limit: StrictInt | None = None
     expires_in_days: StrictInt | None = None
 
+    @model_validator(mode="after")
+    def models_are_picked(self):
+        if not self.grants and (self.scopes is None or permissions.MODELS_API in self.scopes):
+            raise ValueError("pick at least one model or connection")
+        return self
 
-def require_admin(request: Request) -> None:
-    user = getattr(request.state, "user", None)
-    if user is None or user.role != ADMIN_ROLE or user.disabled:
-        raise HTTPException(403, "only an admin can manage app keys")
+
+class KeyChangeBody(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=MAX_KEY_NAME_CHARS)
+    scopes: list[str] | None = None
+
+
+def acting(request: Request):
+    return access.acting(auth_routes.users, request, permissions.OWN_KEYS)
+
+
+def may_manage_key(actor: access.Actor, owner_id: str) -> bool:
+    return owner_id == actor.user.id or access.is_full_admin(actor.user)
+
+
+def require_may_make(actor: access.Actor, owner_id: str, scopes: list[str] | None) -> None:
+    if not may_manage_key(actor, owner_id):
+        raise HTTPException(403, "you can only make app keys for your own account")
+    require_open_account(owner_id)
+    areas = frozenset({permissions.MODELS_API} if scopes is None else scopes) & permissions.EVERYTHING
+    if owner_id != actor.user.id and areas - {permissions.MODELS_API}:
+        raise HTTPException(403, "a key for another account can only use models")
+    actor.require(areas, "that would give the key")
+    access.Actor(actor.user, access.permissions_of(auth_routes.users.find_by_id(owner_id))).require(
+        areas, "that account may not do")
 
 
 def connection_label(endpoint_id: str) -> str:
-    return routes._connection_labels(for_admin=True).get(endpoint_id, "")
+    return routes._connection_labels().get(endpoint_id, "")
 
 
 def key_view(key: AppKey) -> dict:
     account = auth_routes.users.find_by_id(key.user_id)
     grants = [{**grant, "connection": connection_label(grant["endpoint_id"])} for grant in key.grants]
-    return {**key.public(), "grants": grants, "account": account.email if account else "",
+    return {**key.public(), "scopes": sorted(access.areas_of_key(key)), "grants": grants, "account": account.email if account else "",
             "account_open": bool(account) and not account.disabled}
 
 
@@ -1020,14 +1062,23 @@ def connection_choices(user_id: str, endpoint, state) -> dict:
 
 
 @admin_router.get("")
-async def list_keys(request: Request):
-    require_admin(request)
-    return {"keys": [key_view(key) for key in auth_routes.app_keys.list()]}
+def list_keys(request: Request):
+    with acting(request) as actor:
+        areas = [permissions.PERMISSIONS[name].public() for name in permissions.PERMISSIONS
+                 if name in actor.held & permissions.FOR_KEYS]
+        shown = [key for key in auth_routes.app_keys.list() if may_manage_key(actor, key.user_id)]
+        return {"keys": [key_view(key) for key in shown], "areas": areas}
+
+
+def require_may_pick_models(request: Request, user_id: str) -> None:
+    with acting(request) as actor:
+        if not may_manage_key(actor, user_id):
+            raise HTTPException(403, "you can only pick models for your own account")
 
 
 @admin_router.get("/models/{user_id}")
 async def account_models(request: Request, user_id: str):
-    require_admin(request)
+    await asyncio.to_thread(require_may_pick_models, request, user_id)
     require_open_account(user_id)
     connections = [connection_choices(user_id, endpoint, state) for endpoint, state in await checked_connections()]
     return {"admin": is_admin_account(user_id), "connections": connections}
@@ -1049,10 +1100,24 @@ def grant_problem(grant: GrantBody, body: NewKeyBody) -> str:
     return ""
 
 
+def check_may_make(request: Request, body: NewKeyBody) -> None:
+    with acting(request) as actor:
+        require_may_make(actor, body.user_id, body.scopes)
+
+
+def make_key_now(request: Request, body: NewKeyBody) -> tuple[AppKey, str]:
+    with acting(request) as actor:
+        require_may_make(actor, body.user_id, body.scopes)
+        key, secret = auth_routes.app_keys.create(body.name, body.user_id, [grant.model_dump() for grant in body.grants],
+                                                  body.daily_limit, body.expires_in_days, body.allow_own_tools, body.scopes)
+        logger.info("app key %r made for account %s", key.name, key.user_id)
+        actor.record("made app key %s %r for %s with %s", key.id, key.name, key.user_id, sorted(access.areas_of_key(key)))
+        return key, secret
+
+
 @admin_router.post("")
 async def make_key(request: Request, body: NewKeyBody, response: Response):
-    require_admin(request)
-    require_open_account(body.user_id)
+    await asyncio.to_thread(check_may_make, request, body)
     if body.allow_own_tools and not is_admin_account(body.user_id):
         raise HTTPException(400, "only a key for an admin account may use models that bring their own tools")
     await checked_connections({grant.endpoint_id for grant in body.grants})
@@ -1060,20 +1125,45 @@ async def make_key(request: Request, body: NewKeyBody, response: Response):
     if problems:
         raise HTTPException(400, "; ".join(problems))
     try:
-        key, secret = auth_routes.app_keys.create(body.name, body.user_id, [grant.model_dump() for grant in body.grants],
-                                                  body.daily_limit, body.expires_in_days, body.allow_own_tools)
+        key, secret = await asyncio.to_thread(make_key_now, request, body)
     except AppKeyError as error:
         raise HTTPException(400, str(error)) from error
-    logger.info("app key %r made for account %s", key.name, key.user_id)
     response.headers["Cache-Control"] = "no-store"
     return {**key_view(key), "key": secret}
 
 
-@admin_router.delete("/{key_id}")
-async def revoke_key(request: Request, key_id: str):
-    require_admin(request)
-    gone = auth_routes.app_keys.revoke(key_id)
-    if gone is None:
+def managed_key(actor: access.Actor, key_id: str) -> AppKey:
+    key = next((key for key in auth_routes.app_keys.list() if key.id == key_id), None)
+    if key is None or not may_manage_key(actor, key.user_id):
         raise HTTPException(404, "no app key with that id")
-    logger.info("app key %r revoked", gone.name)
+    return key
+
+
+@admin_router.patch("/{key_id}")
+def change_key(request: Request, key_id: str, body: KeyChangeBody):
+    with acting(request) as actor:
+        key = managed_key(actor, key_id)
+        if key.user_id != actor.user.id:
+            raise HTTPException(403, "only the key's own account can change it; you can revoke it")
+        if body.scopes is not None:
+            require_may_make(actor, key.user_id, body.scopes)
+        try:
+            changed = auth_routes.app_keys.change(key_id, body.name, body.scopes)
+        except AppKeyError as error:
+            raise HTTPException(400, str(error)) from error
+        if changed is None:
+            raise HTTPException(404, "no app key with that id")
+        actor.record("changed app key %s to %r with %s", key_id, changed.name, sorted(access.areas_of_key(changed)))
+        return key_view(changed)
+
+
+@admin_router.delete("/{key_id}")
+def revoke_key(request: Request, key_id: str):
+    with acting(request) as actor:
+        managed_key(actor, key_id)
+        gone = auth_routes.app_keys.revoke(key_id)
+        if gone is None:
+            raise HTTPException(404, "no app key with that id")
+        logger.info("app key %r revoked", gone.name)
+        actor.record("revoked app key %s %r of %s", gone.id, gone.name, gone.user_id)
     return {"ok": True}

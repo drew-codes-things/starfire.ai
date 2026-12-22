@@ -6,6 +6,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, StrictBool
 
+import access
 from api_key_manager import APIKeyManager
 from config import config
 from logging_setup import logged_address, with_logged_addresses
@@ -76,7 +77,7 @@ def brain_key() -> str:
 
 def require_admin(request: Request, action: str = "manage Arty's devices") -> None:
     user = getattr(request.state, "user", None)
-    if user is None or user.role != "admin":
+    if not access.is_full_admin(user):
         raise HTTPException(403, f"only an admin can {action}")
 
 

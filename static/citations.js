@@ -86,7 +86,7 @@ function linkCitations(container, sources) {
 let citationPanel = null;
 let citationRequest = 0;
 
-function element(tag, className, text) {
+function citationElement(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
@@ -100,22 +100,22 @@ function closeCitation() {
 }
 
 function buildCitationPanel() {
-  const overlay = element('div', 'modal-overlay');
+  const overlay = citationElement('div', 'modal-overlay');
   overlay.id = 'citationModal';
   overlay.hidden = true;
-  const modal = element('div', 'modal cite-modal');
+  const modal = citationElement('div', 'modal cite-modal');
   modal.tabIndex = -1;
   modal.setAttribute('role', 'dialog');
   modal.setAttribute('aria-modal', 'true');
   modal.setAttribute('aria-labelledby', 'citationTitle');
-  const header = element('div', 'modal-header');
-  const title = element('span');
+  const header = citationElement('div', 'modal-header');
+  const title = citationElement('span');
   title.id = 'citationTitle';
-  const close = element('button', 'btn ghost', 'close');
+  const close = citationElement('button', 'btn ghost', 'close');
   close.type = 'button';
   close.onclick = closeCitation;
   header.append(title, close);
-  const body = element('div', 'modal-body');
+  const body = citationElement('div', 'modal-body');
   modal.append(header, body);
   overlay.append(modal);
   overlay.onclick = event => { if (event.target === overlay) closeCitation(); };
@@ -129,7 +129,7 @@ function buildCitationPanel() {
 }
 
 function externalLink(href, text) {
-  const link = element('a', 'cite-link', text);
+  const link = citationElement('a', 'cite-link', text);
   link.href = href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
@@ -137,8 +137,8 @@ function externalLink(href, text) {
 }
 
 function passageView(text, before = '', after = '') {
-  const view = element('div', 'cite-passage');
-  view.append(element('span', 'cite-around', before), element('mark', '', text), element('span', 'cite-around', after));
+  const view = citationElement('div', 'cite-passage');
+  view.append(citationElement('span', 'cite-around', before), citationElement('mark', '', text), citationElement('span', 'cite-around', after));
   return view;
 }
 
@@ -149,9 +149,13 @@ function showPassage(status, message, text, before, after) {
   view.querySelector('mark').scrollIntoView({ block: 'center' });
 }
 
+function documentAddress(source) {
+  return `${documentsUrl(source.project_id)}/${encodeURIComponent(source.document_id)}`;
+}
+
 function showPdf(source, page) {
-  const address = `/api/documents/${encodeURIComponent(source.document_id)}/file#page=${page}`;
-  const frame = element('iframe', 'cite-pdf');
+  const address = `${documentAddress(source)}/file#page=${page}`;
+  const frame = citationElement('iframe', 'cite-pdf');
   frame.title = `${source.title}, page ${page}`;
   frame.src = address;
   citationPanel.body.append(externalLink(address, `Open PDF at page ${page}`), frame);
@@ -160,7 +164,7 @@ function showPdf(source, page) {
 async function fetchPassage(source) {
   const range = Number.isInteger(source.start) && Number.isInteger(source.end)
     ? `?start=${source.start}&end=${source.end}` : '';
-  const response = await fetch(`/api/documents/${encodeURIComponent(source.document_id)}/passage${range}`);
+  const response = await fetch(`${documentAddress(source)}/passage${range}`);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('server error ' + response.status);
   return response.json();
@@ -194,7 +198,7 @@ async function showWebSource(source, status, request) {
 async function openCitation(source, opener) {
   if (!citationPanel) citationPanel = buildCitationPanel();
   const request = ++citationRequest;
-  const status = element('p', 'cite-status', 'Checking the source…');
+  const status = citationElement('p', 'cite-status', 'Checking the source…');
   status.setAttribute('role', 'status');
   citationPanel.title.textContent = sourceLabel(source);
   citationPanel.body.replaceChildren(status);

@@ -24,6 +24,10 @@ function currentTrigger() {
   return null;
 }
 
+function chatOfTheComposer() {
+  return `${currentSessionId || ''}/${currentProjectId()}`;
+}
+
 async function updateComposerPopup() {
   const trigger = currentTrigger();
   if (!trigger) { closeComposerPopup(); return; }
@@ -40,14 +44,17 @@ async function updateComposerPopup() {
     if (!promptCache.length) promptItems.push({ key: 'no prompts yet', sub: 'add some in workspace → prompts', pick: () => openSettings('prompts') });
     items = trigger.query ? [...sideChatItems, ...promptItems] : [...promptItems, ...sideChatItems];
   } else if (trigger.char === '#') {
-    if (!documentCache) {
-      try { ({ documents: documentCache = [] } = await apiJson('/api/documents')); } catch (_) { documentCache = []; }
+    const chat = chatOfTheComposer();
+    if (documentCache?.chat !== chat) {
+      const documents = await knowledgeDocuments().catch(() => []);
+      if (chat !== chatOfTheComposer()) return;
+      documentCache = { chat, documents };
     }
     popupEls.title.textContent = 'knowledge';
-    items = documentCache
+    items = documentCache.documents
       .filter(d => d.filename.toLowerCase().includes(trigger.query))
-      .map(d => ({ key: '#' + d.filename, sub: d.chunk_count + ' chunk(s)', pick: () => pickDocument(d) }));
-    if (!documentCache.length) items = [{ key: 'no documents yet', sub: 'upload some in workspace → knowledge', pick: () => openSettings('documents') }];
+      .map(d => ({ key: '#' + d.filename, sub: (d.projectId ? 'project, ' : '') + d.chunk_count + ' chunk(s)', pick: () => pickDocument(d) }));
+    if (!documentCache.documents.length) items = [{ key: 'no documents yet', sub: 'upload some in workspace → knowledge', pick: () => openSettings('documents') }];
   } else {
     popupEls.title.textContent = 'models';
     items = onlineModels()

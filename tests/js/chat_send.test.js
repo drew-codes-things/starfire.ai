@@ -101,3 +101,36 @@ test('deleting an added answer remembers that it was removed on purpose', () => 
     assert.deepEqual(plain(page.messages), [QUESTION]);
   });
 });
+
+function failingSend(messages, whileSending = () => {}) {
+  const page = chatPage(messages);
+  const nothing = () => {};
+  Object.assign(page, {
+    COMPOSER_MAX_HEIGHT_PX: 200, sideChat: null, crypto: {}, newTurnId: () => 't1',
+    beginTurn: () => ({ turnId: 't1', stopped: false }), clearFollowUps: nothing, showArtyWait: nothing, saveDraft: nothing,
+    isFolderOpenHere: () => false, desktopScreenOffered: async () => false, desktopBrowserOffered: async () => false,
+    desktopControlForThisChat: async () => ({}),
+    els: { sendBtn: {}, stopBtn: {}, input: { value: 'typed', style: {}, scrollHeight: 20 }, output: {} },
+    streamReply: async ({ giveBack }) => { whileSending(page); giveBack(); },
+  });
+  vm.runInContext(functionSource('sendWhileBusy'), page);
+  return page;
+}
+
+const EARLIER = [QUESTION, { role: 'assistant', content: 'hi' }];
+
+test('a failed send takes its own message back and saves the chat without it', async () => {
+  const page = failingSend([...EARLIER]);
+  await page.sendWhileBusy('typed', { id: 'm', endpoint_id: 'e' }, {});
+  assert.deepEqual(plain(page.messages), EARLIER);
+  assert.deepEqual(page.puts.map(put => put.messages.length), [3, 2]);
+  assert.equal(page.els.input.value, 'typed');
+});
+
+test('a failed send leaves another chat that opened meanwhile as it is', async () => {
+  const other = [{ role: 'user', content: 'other chat' }, { role: 'assistant', content: 'its last answer' }];
+  const page = failingSend([...EARLIER], shown => { shown.messages = [...other]; shown.currentSessionId = 'c2'; });
+  await page.sendWhileBusy('typed', { id: 'm', endpoint_id: 'e' }, {});
+  assert.deepEqual(plain(page.messages), other);
+  assert.equal(page.puts.length, 1);
+});

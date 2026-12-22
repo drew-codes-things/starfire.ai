@@ -12,6 +12,9 @@ tempChatToggle.addEventListener('change', () => {
 const sidebarState = {
   sessions: [],
   folders: [],
+  projects: [],
+  projectsLoaded: false,
+  projectListWasDamaged: false,
   query: '',
   expandedFolders: new Set(),
 };
@@ -69,12 +72,16 @@ $('sidebarSearch').addEventListener('input', () => {
 async function refreshSidebar() {
   try {
     const q = sidebarState.query ? '?q=' + encodeURIComponent(sidebarState.query) : '';
-    const [{ sessions = [] }, { folders = [] }] = await Promise.all([
+    const [{ sessions = [] }, { folders = [] }, { projects = [], list_was_damaged: listWasDamaged = false }] = await Promise.all([
       apiJson('/api/chat/sessions' + q),
       apiJson('/api/folders'),
+      apiJson('/api/projects'),
     ]);
     sidebarState.sessions = sessions;
     sidebarState.folders = folders;
+    sidebarState.projects = projects;
+    sidebarState.projectsLoaded = true;
+    sidebarState.projectListWasDamaged = listWasDamaged;
     renderSidebar();
   } catch (e) {
     $('chatGroups').innerHTML = `<p class="settings-hint error">failed to load chats: ${escapeHtml(e.message)}</p>`;
@@ -121,7 +128,8 @@ function makeDropTarget(el, folderId) {
 }
 
 function renderSidebar() {
-  const { sessions, folders, query } = sidebarState;
+  const { sessions, folders, projects, query } = sidebarState;
+  const { inProject, rest } = chatsByProject(sessions, projects);
   const pinned = sessions.filter(s => s.pinned);
   const folderIds = new Set(folders.map(f => f.id));
   const inFolder = s => s.folder_id && folderIds.has(s.folder_id);
@@ -135,7 +143,7 @@ function renderSidebar() {
   folderList.innerHTML = '';
   if (!folders.length) folderList.innerHTML = '<li class="folder-empty">No folders yet</li>';
   for (const folder of folders) {
-    const chats = sessions.filter(s => s.folder_id === folder.id && !s.pinned);
+    const chats = rest.filter(s => s.folder_id === folder.id && !s.pinned);
     const open = sidebarState.expandedFolders.has(folder.id) || (query && chats.length);
     const li = document.createElement('li');
     const row = document.createElement('div');
@@ -165,9 +173,11 @@ function renderSidebar() {
     folderList.appendChild(li);
   }
 
+  renderProjects(inProject);
+
   const groupsEl = $('chatGroups');
   groupsEl.innerHTML = '';
-  const loose = sessions.filter(s => !s.pinned && !inFolder(s));
+  const loose = rest.filter(s => !s.pinned && !inFolder(s));
   if (!sessions.length) {
     groupsEl.innerHTML = `<p class="folder-empty">${query ? 'No chats match that search' : 'No chats yet. Send a message to start one.'}</p>`;
   }

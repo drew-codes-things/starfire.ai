@@ -123,7 +123,7 @@ class MemoryStore:
             self._save(entries)
         return found
 
-    async def relevant(self, query: str, max_items: int = 8) -> list[MemoryEntry]:
+    async def relevant(self, query: str, max_items: int = 8, count_use: bool = True) -> list[MemoryEntry]:
         entries = self._load()
         pinned = [e for e in entries if e.pinned]
         unpinned = [e for e in entries if not e.pinned]
@@ -145,7 +145,7 @@ class MemoryStore:
         picked = [by_id[i] for i in ordered_ids if i in by_id][:remaining_slots]
 
         used_ids = {e.id for e in pinned + picked}
-        if used_ids:
+        if used_ids and count_use:
             self._touch(used_ids)
         return pinned + picked
 

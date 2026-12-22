@@ -501,10 +501,13 @@ if ($('newAccountModelsBtn')) {
 }
 
 async function refreshAccounts() {
-  if (!currentUser || currentUser.role !== 'admin' || !accountEls.list) return;
+  if (!holdsAny(currentUser, 'accounts.manage') || !accountEls.list) return;
   try {
-    const { users } = await accountRequest('GET', '/api/auth/users');
-    accountEls.list.innerHTML = '';
+    const { users, roles, roles_problem: rolesProblem } = await accountRequest('GET', '/api/auth/users');
+    const chosenRole = accountEls.role.value;
+    accountEls.role.replaceChildren(...roles.map(role => new Option(role.name, role.id)));
+    accountEls.role.value = roles.some(role => role.id === chosenRole) ? chosenRole : (roles.find(role => role.id === 'user') || roles[0] || {}).id;
+    accountEls.list.innerHTML = rolesProblem ? `<li class="settings-hint error">${escapeHtml(rolesProblem)}</li>` : '';
     for (const user of users) {
       const li = document.createElement('li');
       li.className = 'endpoint-row';
@@ -512,22 +515,25 @@ async function refreshAccounts() {
       const when = user.created ? new Date(user.created).toLocaleDateString() : '';
       li.innerHTML =
         `<span class="endpoint-label">${escapeHtml(user.name)} <span class="endpoint-meta">${escapeHtml(user.email)}${isSelf ? ' · you' : ''}${user.disabled ? ' · disabled' : ''}${when ? ' · since ' + escapeHtml(when) : ''}</span></span>` +
-        `<select class="account-role"><option value="user">user</option><option value="admin">admin</option></select>` +
+        `<select class="account-role" aria-label="${escapeHtml(`Role of ${user.email}`)}"></select>` +
         `<button class="btn ghost account-models" type="button">models</button>` +
         `<button class="btn ghost account-reset" type="button">reset password</button>` +
         `<button class="btn ghost account-toggle" type="button">${user.disabled ? 'enable' : 'disable'}</button>` +
         `<button class="endpoint-remove" type="button" title="Delete this account and its data" aria-label="Delete this account and its data">×</button>`;
       const role = li.querySelector('.account-role');
+      role.append(...roles.map(offered => new Option(offered.name, offered.id)));
+      if (!roles.some(offered => offered.id === user.role)) role.append(new Option(user.role_name, user.role));
       role.value = user.role;
-      role.disabled = isSelf;
+      role.disabled = isSelf || !user.may_change;
       role.onchange = async () => {
-        try { await accountRequest('PATCH', `/api/auth/users/${user.id}`, { role: role.value }); setAccountResult(`${user.email} is now ${role.value}`, 'ok'); }
+        try { await accountRequest('PATCH', `/api/auth/users/${user.id}`, { role: role.value }); setAccountResult(`${user.email} is now ${role.selectedOptions[0].text}`, 'ok'); }
         catch (e) { setAccountResult(e.message, 'error'); }
         refreshAccounts();
       };
       const models = li.querySelector('.account-models');
-      models.hidden = user.role === 'admin';
+      models.hidden = user.role === 'admin' || currentUser.role !== 'admin';
       models.onclick = () => chooseAccountModels(user);
+      li.querySelector('.account-reset').disabled = !user.may_change;
       li.querySelector('.account-reset').onclick = async () => {
         const password = await showDialog({ title: `new password for ${user.email}`, text: 'At least 10 characters. Every browser signed in to this account will be logged out.', input: '', inputType: 'password', placeholder: 'new password', okLabel: 'set password' });
         if (!password) return;
@@ -535,14 +541,14 @@ async function refreshAccounts() {
         catch (e) { setAccountResult(e.message, 'error'); }
       };
       const toggle = li.querySelector('.account-toggle');
-      toggle.disabled = isSelf;
+      toggle.disabled = isSelf || !user.may_change;
       toggle.onclick = async () => {
         try { await accountRequest('PATCH', `/api/auth/users/${user.id}`, { disabled: !user.disabled }); setAccountResult(`${user.email} ${user.disabled ? 'enabled' : 'disabled'}`, 'ok'); }
         catch (e) { setAccountResult(e.message, 'error'); }
         refreshAccounts();
       };
       const remove = li.querySelector('.endpoint-remove');
-      remove.disabled = isSelf;
+      remove.disabled = isSelf || !user.may_change;
       remove.onclick = async () => {
         const ok = await showDialog({ title: `delete ${user.email}?`, text: 'Their chats, memory, knowledge, notes, automations, email accounts and prompts are deleted with the account. This cannot be undone.', okLabel: 'delete account', danger: true });
         if (!ok) return;
@@ -565,12 +571,13 @@ if (accountEls.form) {
       password: accountEls.password.value, role: accountEls.role.value,
     };
     if (!body.email || !body.password) { setAccountResult('email and password are required', 'error'); return; }
+    const roleText = accountEls.role.selectedOptions[0] ? accountEls.role.selectedOptions[0].text : body.role;
     accountEls.submit.disabled = true;
     setAccountResult('adding…');
     try {
       const user = await accountRequest('POST', '/api/auth/users', body);
       accountEls.form.reset();
-      setAccountResult(`added ${user.email} (${user.role}) - send them the password; they can change it under Settings → Account`, 'ok');
+      setAccountResult(`added ${user.email} (${roleText}) - send them the password; they can change it under Settings → Account`, 'ok');
       refreshAccounts();
     } catch (e) {
       setAccountResult(e.message, 'error');

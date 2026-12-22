@@ -263,6 +263,7 @@ async function forkSession(uptoIdx, textBeingSent) {
         messages: forkedMessages,
         parent_session_id: parentId || '',
         branch_point: uptoIdx,
+        project_id: currentProjectId(),
       }),
     });
     if (r.ok) {

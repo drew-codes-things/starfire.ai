@@ -235,12 +235,15 @@ def document_passages(results: list[dict], read, ledger: Ledger) -> list[dict]:
                 continue
             seen.add((document_id, s, text))
             page = page if held and held["pdf"] else None
-            passage = {"document_id": document_id, "filename": without_source_numbers(filename[:MAX_TITLE_CHARS]),
+            scope = {"scope": result["scope"]} if "scope" in result else {}
+            passage = {"document_id": document_id, **scope,
+                       "filename": without_source_numbers(filename[:MAX_TITLE_CHARS]),
                        **({"page": page} if page else {}), "text": without_source_numbers(text)}
             shown += len(json.dumps(passage, ensure_ascii=False)) + SOURCE_FIELD_CHARS
             escaped += len(json.dumps(passage)) + SOURCE_FIELD_CHARS
             if shown > MAX_RESULT_CHARS or escaped > MAX_ESCAPED_RESULT_CHARS:
                 return passages
-            number = ledger.add("document", text, filename, document_id=document_id, start=s, end=e, page=page)
+            number = ledger.add("document", text, filename, document_id=document_id, start=s, end=e, page=page,
+                                project_id=result.get("project_id"))
             passages.append(numbered(passage, number))
     return passages

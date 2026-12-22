@@ -7,15 +7,17 @@
 - `data/mcp_servers.json` - configured MCP servers; env and header values (tokens), arguments,
   URLs and browser sign-in tokens are encrypted with the same key as `api_keys.json`.
 - `data/users.json` / `data/sessions.json` - accounts (bcrypt hashes) and login sessions.
+- `data/roles.json` - roles made under Settings → Roles (`chmod 600`); made when the first role is.
 - `data/users/<id>/` - one folder per account holding that person's `memory.json`,
   `documents.json`, `tasks.json` / `task_runs.json`, `email_accounts.json` / `email_rules.json`
   (host/port/username, match/action config - all non-secret; the app password itself is
   encrypted in `data/api_keys.json` alongside provider API keys), `notes.json` /
   `note_templates.json`, `chat_sessions.json`, `chat_folders.json`, `presets.json`,
-  `prompts.json`, `usage.json`, `generated_files.json` + `generated/`, `attachments/`, and `document_files/`
-  (the extracted text of each knowledge document and the original of each PDF, removed with the document).
-  The passages a reply cited are kept in `chat_sessions.json` and stay there after the document is deleted,
-  until the chat is deleted.
+  `prompts.json`, `usage.json`, `generated_files.json` + `generated/`, `attachments/`, `document_files/`
+  (the extracted text of each knowledge document and the original of each PDF, removed with the document),
+  `projects.json` and `projects/<id>/` (each project's own `memory.json`, `documents.json` and `document_files/`,
+  removed with the project). The passages a reply cited are kept in `chat_sessions.json` and stay there after the
+  document or its project is deleted, until the chat is deleted.
 - `data/comfyui_config.json` / `data/piper_config.json` / `data/custom_workflows.json` - local
   image/audio/video generation config (see [local generation](media-generation.md)); non-secret, no API keys
   involved.

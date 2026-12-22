@@ -36,6 +36,7 @@ class ChatSession:
     parent_session_id: str = ""
     branch_point: int = -1
     folder_id: str = ""
+    project_id: str = ""
     archived: bool = False
     tags: list[str] = field(default_factory=list)
     system_prompt: str | None = None
@@ -64,7 +65,8 @@ class ChatSessionStore:
                 model=item.get("model", ""), pinned=item.get("pinned", False),
                 parent_session_id=item.get("parent_session_id", ""),
                 branch_point=item.get("branch_point", -1),
-                folder_id=item.get("folder_id", ""), archived=item.get("archived", False),
+                folder_id=item.get("folder_id", ""), project_id=item.get("project_id") or "",
+                archived=item.get("archived", False),
                 tags=item.get("tags") or [],
                 system_prompt=item.get("system_prompt"), params=item.get("params"),
                 untrusted_content=item.get("untrusted_content") is True,
@@ -138,7 +140,7 @@ class ChatSessionStore:
             return None
         return self.add(title=f"Clone of {source.title}", messages=copy.deepcopy(source.messages),
                         endpoint_id=source.endpoint_id, model=source.model, folder_id=source.folder_id,
-                        tags=list(source.tags), system_prompt=source.system_prompt,
+                        project_id=source.project_id, tags=list(source.tags), system_prompt=source.system_prompt,
                         params=copy.deepcopy(source.params), untrusted_content=source.untrusted_content)
 
     @holds_file_lock()
@@ -257,6 +259,27 @@ class ChatSessionStore:
         count = len(self._load())
         self._save([])
         return count
+
+    def in_project(self, project_id: str) -> list[ChatSession]:
+        return [s for s in self._load() if s.project_id == project_id]
+
+    @holds_file_lock()
+    def release_project(self, project_id: str) -> int:
+        sessions = self._load()
+        released = [s for s in sessions if s.project_id == project_id]
+        for s in released:
+            s.project_id = ""
+        if released:
+            self._save(sessions)
+        return len(released)
+
+    @holds_file_lock()
+    def delete_project_chats(self, project_id: str) -> int:
+        sessions = self._load()
+        remaining = [s for s in sessions if s.project_id != project_id]
+        if len(remaining) != len(sessions):
+            self._save(remaining)
+        return len(sessions) - len(remaining)
 
     @holds_file_lock()
     def clear_folder(self, folder_id: str) -> None:

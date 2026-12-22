@@ -7,23 +7,31 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import httpcore
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import access
 import agent_loop
+import app_key_api
 import auth
 import auth_routes
 import builtin_tools
 import change_hooks
 import change_watch
+import key_access
+import project_routes
 import public_fetch
 import remote_text
 import routes
 import task_scheduler
+import task_store
+import thread_routes
 import upload_limits
 import user_data
 from api_key_manager import APIKeyManager
+from app_keys import AppKeyStore
 from auth import LoginLimiter, SessionStore, UserStore
 from config import config
 from generation_quota import GenerationQuota
@@ -82,6 +90,7 @@ def model(monkeypatch):
             self.prompts = []
             self.untrusted = []
             self.tools = []
+            self.contexts = []
             self.fails = False
             self.while_running = None
 
@@ -91,6 +100,7 @@ def model(monkeypatch):
         heard.prompts.append(messages[-1]["content"])
         heard.untrusted.append(settings["ctx"].untrusted_read)
         heard.tools.append(settings["enabled_builtin_tools"])
+        heard.contexts.append(settings["ctx"])
         await asyncio.sleep(0.05)
         if heard.while_running:
             await heard.while_running()
@@ -109,6 +119,8 @@ def app(tmp_path, monkeypatch, unreadable_model_lists):
     monkeypatch.setattr(config, "data_dir", data_dir)
     monkeypatch.setattr(auth_routes, "users", users)
     monkeypatch.setattr(auth_routes, "sessions", sessions)
+    monkeypatch.setattr(auth_routes, "app_keys", AppKeyStore(data_dir))
+    monkeypatch.setattr(app_key_api, "key_minutes", GenerationQuota())
     monkeypatch.setattr(auth_routes, "known_addresses", auth.KnownAddresses(data_dir))
     monkeypatch.setattr(routes, "registry", user_data.configure(data_dir))
     monkeypatch.setattr(routes, "api_keys", APIKeyManager(data_dir))
@@ -122,10 +134,11 @@ def app(tmp_path, monkeypatch, unreadable_model_lists):
     users.upsert("sam@example.com", "Sam", "admin", hashed)
     application = FastAPI()
     upload_limits.install(application, config)
-    auth.install(application, users, sessions)
+    auth.install(application, users, sessions, key_access.answer_for_key)
     application.include_router(auth_routes.router)
     application.include_router(routes.router)
     application.include_router(change_hooks.router)
+    application.include_router(project_routes.router)
     return application
 
 
@@ -846,8 +859,9 @@ class SlowRuns:
 
 async def until(condition):
     async with asyncio.timeout(20):
-        while not condition():
+        while not (found := condition()):
             await asyncio.sleep(0.01)
+        return found
 
 
 def test_hanging_watches_of_one_account_do_not_hold_up_another(tmp_path, monkeypatch):
@@ -1176,3 +1190,371 @@ def test_a_webhook_run_cut_off_by_a_restart_is_due_again(hook, model):
     hook.send("red")
     [(wait, state)] = seen
     assert 0 < wait <= 5 and state["value"] == '"green"' and state["pending"]["value"] == '"red"'
+
+
+def give_role(user_id, held):
+    role_id = access.custom_roles().add("Made", sorted(held)).id
+    auth_routes.users.update(user_id, role=role_id)
+    return role_id
+
+
+def test_the_webhook_address_asks_for_its_own_secret_whatever_else_is_sent(app, hook, model):
+    _, key = auth_routes.app_keys.create("Key", hook.owner.user_id, [], scopes=["automations.read"])
+    assert hook.sender.get("/api/tasks", headers={**HEADERS, "Authorization": f"Bearer {key}"}).status_code == 200
+    assert hook.send("a", secret=key).status_code == 401
+    assert hook.owner.post(hook.path, json={"build": {"status": "a"}}).status_code == 401
+    bearer = {**HEADERS, "Authorization": f"Bearer {hook.secret}"}
+    assert hook.sender.get("/api/tasks", headers=bearer).status_code == 401
+    assert hook.sender.post(f"{hook.path}/more", headers=bearer, follow_redirects=False).status_code == 303
+    assert hook.send("a").status_code == 200 and model.prompts == []
+
+
+@pytest.mark.parametrize("held", [["automations.read", "chat.use"], ["automations.read", "automations.write"], ["notes.read"]])
+def test_a_webhook_wakes_nothing_once_its_account_may_not_run_automations(hook, model, held):
+    assert hook.send("green").status_code == 200
+    give_role(hook.owner.user_id, held)
+    assert hook.send("red").status_code == 401 and model.prompts == []
+
+
+def test_a_role_without_automations_neither_makes_wakes_nor_sees_one(hook, endpoint, model):
+    client, task = hook.owner, f"/api/tasks/{hook.task_id}"
+    role_id = give_role(client.user_id, ["chat.use", "chats.read"])
+    body = {"prompt": "p", "schedule": "webhook", "endpoint_id": endpoint.id, "watch": {"kind": "webhook", "field": "a"}}
+    asked = [client.post("/api/tasks", json=body), client.post(f"{task}/run"), client.post(f"{task}/webhook-secret"),
+             client.get("/api/tasks"), client.get(f"{task}/runs")]
+    assert [answer.status_code for answer in asked] == [403] * 5
+    access.custom_roles().change(role_id, None, ["automations.read", "chat.use"])
+    assert client.post(f"{task}/webhook-secret").status_code == 403
+    access.custom_roles().change(role_id, None, ["automations.read", "automations.write", "chat.use"])
+    assert client.post(f"{task}/webhook-secret").status_code == 200
+
+
+def test_renewing_a_webhook_secret_needs_the_right_to_chat(hook):
+    task = f"/api/tasks/{hook.task_id}"
+    role_id = give_role(hook.owner.user_id, ["automations.read", "automations.write"])
+    refused = hook.owner.post(f"{task}/webhook-secret")
+    assert refused.status_code == 403 and "webhook" not in refused.json()
+    assert hook.owner.post(f"{task}/pause").status_code == 200
+    access.custom_roles().change(role_id, None, ["automations.read", "automations.write", "chat.use"])
+    assert hook.owner.post(f"{task}/webhook-secret").status_code == 200
+
+
+def test_only_the_owner_of_an_automation_renews_its_secret(app, hook):
+    assert login(app, "sam@example.com").post(f"/api/tasks/{hook.task_id}/webhook-secret").status_code == 404
+    assert hook.send("a").status_code == 200
+
+
+def test_a_woken_run_that_lost_its_rights_does_not_reach_the_model(app, endpoint, web, model):
+    client = login(app)
+    task_id = page_task(client, endpoint)
+    check(client, task_id)
+    web.answer = reply("12")
+    give_role(client.user_id, ["automations.read", "automations.write"])
+    with user_data.run_as(client.user_id):
+        asyncio.run(routes.scheduler.run_now(routes.tasks.get(task_id)))
+        [run] = routes.task_runs.for_task(task_id)
+    assert model.prompts == [] and run.status == "error" and "role does not allow" in run.output
+
+
+def test_a_woken_run_keeps_its_limits_and_reaches_no_projects_data(app, endpoint, web, model):
+    client = login(app)
+    inside = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    client.post(f"/api/projects/{inside}/memory", json={"text": "the project secret"})
+    client.post("/api/memory", json={"text": "an account fact"})
+    made = client.post("/api/tasks", json={
+        "prompt": "tell me", "schedule": "daily", "endpoint_id": endpoint.id, "model": "gpt-4o",
+        "watch": {"kind": "page", "url": PAGE_URL}, "enabled_builtin_tools": ["manage_memory", "search_web", "manage_notes"]})
+    check(client, made.json()["id"])
+    web.answer = reply("12")
+    check(client, made.json()["id"])
+    [ctx], [tools] = model.contexts, model.tools
+    assert ctx.untrusted_read and tools == {"manage_memory", "manage_notes"} and ctx.account_memory is None
+    give_role(client.user_id, ["automations.write", "chat.use", "memory.read"])
+    with user_data.run_as(client.user_id):
+        listed = asyncio.run(builtin_tools.call_builtin_tool("manage_memory", {"action": "list"}, ctx))
+        assert "an account fact" in listed and "the project secret" not in listed
+        assert "role does not allow" in asyncio.run(builtin_tools.call_builtin_tool("manage_notes", {"action": "list"}, ctx))
+
+
+CHAT_TURN = "turn-1"
+LONG_RUN_SECONDS = 20
+
+
+@pytest.fixture
+def chat_app(app, monkeypatch):
+    app.include_router(thread_routes.router)
+    monkeypatch.setattr(routes, "reply_runs", routes.ReplyRuns())
+    monkeypatch.setattr(task_scheduler, "live_runs", {})
+    return app
+
+
+class ChatWithARun:
+    def __init__(self, client, page, session_id):
+        self.client, self.page, self.session_id = client, page, session_id
+        self.reading = None
+
+    async def reply_id(self):
+        return (await until(lambda: routes.reply_runs.running_for_session(self.client.user_id, self.session_id))).id
+
+    async def post(self, path):
+        answer = await self.page.post(path)
+        assert answer.status_code == 200, answer.text
+
+    async def leave(self):
+        self.reading.cancel()
+        await asyncio.wait({self.reading})
+
+    async def stop_the_reply(self):
+        await self.post(f"/api/chat/replies/{await self.reply_id()}/stop")
+
+    async def stop_the_turn(self):
+        await self.post(f"/api/chat/turns/{CHAT_TURN}/stop")
+
+    async def stop_the_chat_thread(self):
+        await self.post(f"/api/threads/{await self.reply_id()}/stop")
+
+    async def stop_the_task_thread(self):
+        [run_id] = task_scheduler.live_runs
+        await self.post(f"/api/threads/{run_id}/stop")
+
+    async def delete_the_chat(self):
+        assert (await self.page.delete(f"/api/chat/sessions/{self.session_id}")).status_code == 200
+
+    async def delete_all_chats(self):
+        assert (await self.page.delete("/api/chat/sessions?confirm=delete-all")).status_code == 200
+
+    async def stop_the_turn_then_leave(self):
+        await self.stop_the_turn()
+        await self.leave()
+
+    async def leave_then_stop_the_turn(self):
+        await self.leave()
+        await until(lambda: not task_scheduler.live_runs)
+        await self.stop_the_turn()
+
+    async def shut_the_server_down(self):
+        everything = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in everything:
+            task.cancel()
+        await asyncio.wait(everything, timeout=5)
+
+    async def lose_the_engine(self):
+        raise RuntimeError("model down")
+
+    async def close_the_account(self):
+        auth_routes.users.update(self.client.user_id, disabled=True)
+        raise RuntimeError("this account was closed")
+
+
+def a_model_that_runs(monkeypatch, task_id):
+    async def stream(base_url, api_key, name, messages, system, options, tools=None, **kwargs):
+        if messages[-1]["role"] == "tool":
+            yield "delta", "all done"
+        else:
+            yield "tool_calls", [{"id": "c1", "name": "manage_tasks",
+                                  "arguments": {"action": "run_now", "task_id": task_id}}]
+
+    monkeypatch.setattr(agent_loop, "stream_chat_once", stream)
+
+
+def run_from_a_chat(monkeypatch, client, endpoint, model, task_id, end, saved_chat=True):
+    a_model_that_runs(monkeypatch, task_id)
+    question = [{"role": "user", "content": "run it"}]
+    session_id = client.post("/api/chat/sessions", json={"title": "work"}).json()["id"] if saved_chat else ""
+    if saved_chat:
+        client.put(f"/api/chat/sessions/{session_id}", json={"messages": question})
+
+    async def go():
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="https://testserver", headers=HEADERS,
+                                     cookies=dict(client.cookies)) as page:
+            chat = ChatWithARun(client, page, session_id)
+            started = asyncio.Event()
+            ends_inside_the_run = end in (ChatWithARun.lose_the_engine, ChatWithARun.close_the_account)
+
+            async def running():
+                started.set()
+                if ends_inside_the_run:
+                    await end(chat)
+                await asyncio.sleep(LONG_RUN_SECONDS)
+
+            model.while_running = running
+            chat.reading = asyncio.ensure_future(page.post("/api/chat_stream", json={
+                "endpoint_id": endpoint.id, "model": "gpt-4o", "messages": question, "session_id": session_id,
+                "turn_id": CHAT_TURN, "reply_index": 1, "enabled_builtin_tools": ["manage_tasks"]}))
+            await asyncio.wait_for(started.wait(), timeout=5)
+            if not ends_inside_the_run:
+                await end(chat)
+            await until(lambda: not task_scheduler.live_runs)
+            await asyncio.wait({chat.reading}, timeout=5)
+
+    asyncio.run(go())
+    model.while_running = None
+
+
+def changed_weekly_task(client, endpoint, web):
+    task_id = create(client, endpoint, {"kind": "page", "url": PAGE_URL}, "weekly")["id"]
+    check(client, task_id)
+    web.answer = reply("12")
+    return task_id
+
+
+def let_the_retry_fall_due(client, task_id):
+    make_due(client, task_id)
+    asyncio.run(routes.scheduler._tick())
+
+
+def assert_settled(client, model, task_id):
+    stored = stores_of(client).tasks.get(task_id)
+    assert not state_of(client, task_id)["pending"] and state_of(client, task_id)["value"] == "12"
+    assert stored.next_run == routes.scheduler._next_scheduled_run(stored) and stored.run_count == 1
+    let_the_retry_fall_due(client, task_id)
+    assert len(model.prompts) == 1
+
+
+@pytest.mark.parametrize("end", [
+    ChatWithARun.stop_the_reply, ChatWithARun.stop_the_turn, ChatWithARun.stop_the_chat_thread,
+    ChatWithARun.stop_the_task_thread, ChatWithARun.delete_the_chat, ChatWithARun.delete_all_chats])
+def test_a_watched_run_its_owner_ended_from_a_chat_is_not_started_again(
+        chat_app, endpoint, web, model, monkeypatch, end):
+    client = login(chat_app)
+    task_id = changed_weekly_task(client, endpoint, web)
+    run_from_a_chat(monkeypatch, client, endpoint, model, task_id, end)
+    assert [run.status for run in stores_of(client).task_runs.recent()] == ["stopped"]
+    assert_settled(client, model, task_id)
+
+
+@pytest.mark.parametrize("end", [ChatWithARun.stop_the_turn_then_leave, ChatWithARun.leave_then_stop_the_turn])
+def test_the_stop_of_a_temporary_chat_settles_its_watched_run_in_either_order(
+        chat_app, endpoint, web, model, monkeypatch, end):
+    client = login(chat_app)
+    task_id = changed_weekly_task(client, endpoint, web)
+    run_from_a_chat(monkeypatch, client, endpoint, model, task_id, end, saved_chat=False)
+    assert_settled(client, model, task_id)
+
+
+@pytest.mark.parametrize("end, saved_chat", [
+    (ChatWithARun.shut_the_server_down, True), (ChatWithARun.lose_the_engine, True),
+    (ChatWithARun.close_the_account, True), (ChatWithARun.leave, False)])
+def test_a_watched_run_nobody_stopped_keeps_its_retry(
+        chat_app, endpoint, web, model, monkeypatch, end, saved_chat):
+    client = login(chat_app)
+    task_id = changed_weekly_task(client, endpoint, web)
+    run_from_a_chat(monkeypatch, client, endpoint, model, task_id, end, saved_chat)
+    auth_routes.users.update(client.user_id, disabled=False)
+    assert state_of(client, task_id)["pending"]["value"] == "12" and state_of(client, task_id)["value"] == "10"
+    due = datetime.fromisoformat(stores_of(client).tasks.get(task_id).next_run)
+    assert 0 < (due - datetime.now(timezone.utc)).total_seconds() <= 300
+    let_the_retry_fall_due(client, task_id)
+    assert len(model.prompts) == 2 and state_of(client, task_id)["value"] == "12"
+
+
+def test_stopping_a_temporary_chat_during_the_checks_ends_the_work_its_reply_would_start(
+        chat_app, endpoint, web, model, monkeypatch):
+    client = login(chat_app)
+    task_id = changed_weekly_task(client, endpoint, web)
+
+    stopped = []
+
+    async def stop_during_the_checks(*_args, **_named):
+        if not stopped:
+            stopped.append(client.post(f"/api/chat/turns/{CHAT_TURN}/stop").json())
+
+    monkeypatch.setattr(routes.screen_checks, "declined_request", stop_during_the_checks)
+    a_model_that_runs(monkeypatch, task_id)
+    answer = client.post("/api/chat_stream", json={
+        "endpoint_id": endpoint.id, "model": "gpt-4o", "messages": [{"role": "user", "content": "run it"}],
+        "turn_id": CHAT_TURN, "enabled_builtin_tools": ["manage_tasks"]})
+    assert stopped == [{"stopped": False}] and "tool_start" in answer.text and model.prompts == []
+    assert [run.status for run in stores_of(client).task_runs.recent()] == ["stopped"]
+
+
+def test_a_late_stop_of_a_temporary_chat_leaves_a_retry_that_already_began_alone(
+        chat_app, endpoint, web, model, monkeypatch):
+    client = login(chat_app)
+    task_id = changed_weekly_task(client, endpoint, web)
+    run_from_a_chat(monkeypatch, client, endpoint, model, task_id, ChatWithARun.leave, saved_chat=False)
+    model.fails = True
+    let_the_retry_fall_due(client, task_id)
+    client.post(f"/api/chat/turns/{CHAT_TURN}/stop")
+    assert state_of(client, task_id)["pending"]["attempts"] == 2 and state_of(client, task_id)["value"] == "10"
+
+
+def test_another_account_cannot_stop_a_temporary_chat_with_a_guessed_turn(
+        chat_app, endpoint, web, model, monkeypatch):
+    client, other = login(chat_app), login(chat_app, "sam@example.com")
+    task_id = changed_weekly_task(client, endpoint, web)
+
+    async def guess(chat):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=chat_app), base_url="https://testserver",
+                                     headers=HEADERS, cookies=dict(other.cookies)) as their_page:
+            answer = await their_page.post(f"/api/chat/turns/{CHAT_TURN}/stop")
+        assert answer.json() == {"stopped": False}
+        [live] = task_scheduler.live_runs.values()
+        assert not live.scope.stop_requested
+        await chat.leave()
+
+    run_from_a_chat(monkeypatch, client, endpoint, model, task_id, guess, saved_chat=False)
+    assert state_of(client, task_id)["pending"]["value"] == "12"
+
+
+def test_a_stopped_run_that_breaks_while_it_ends_counts_as_stopped(chat_app, endpoint, web, model):
+    client = login(chat_app)
+    task_id = changed_weekly_task(client, endpoint, web)
+
+    async def break_when_stopped():
+        [live] = task_scheduler.live_runs.values()
+        asyncio.get_running_loop().call_soon(live.stop)
+        try:
+            await asyncio.sleep(LONG_RUN_SECONDS)
+        except asyncio.CancelledError as stopped:
+            raise RuntimeError("the connection was cut") from stopped
+
+    model.while_running = break_when_stopped
+    let_the_retry_fall_due(client, task_id)
+    model.while_running = None
+    assert [run.status for run in stores_of(client).task_runs.recent()] == ["stopped"]
+    assert_settled(client, model, task_id)
+
+
+def test_a_task_that_runs_once_is_done_when_its_owner_stops_the_chat_that_ran_it(
+        chat_app, endpoint, model, monkeypatch):
+    client = login(chat_app)
+    task_id = create(client, endpoint, None, "once")["id"]
+    run_from_a_chat(monkeypatch, client, endpoint, model, task_id, ChatWithARun.stop_the_reply)
+    stored = stores_of(client).tasks.get(task_id)
+    assert (stored.status, stored.run_count) == ("paused", 1)
+    let_the_retry_fall_due(client, task_id)
+    assert len(model.prompts) == 1
+
+
+def test_a_webhook_run_waiting_for_its_retry_looks_idle_to_a_version_without_webhooks(hook, model):
+    hook.send("green")
+    model.fails = True
+    hook.send("red")
+    assert 4 < minutes_until_next_run(hook.owner, hook.task_id) <= 5
+    with open(stores_of(hook.owner).tasks.path, encoding="utf-8") as file:
+        [stored] = json.load(file)
+    assert stored["next_run"] == "" and stored["schedule"] == "webhook"
+    model.fails = False
+    make_due(hook.owner, hook.task_id)
+    asyncio.run(routes.scheduler._tick())
+    assert len(model.prompts) == 2 and shown(hook.owner, hook.task_id)["next_run"] == ""
+
+
+def test_other_automations_keep_their_next_run_where_every_version_reads_it(app, endpoint):
+    client = login(app)
+    page_task(client, endpoint)
+    with open(stores_of(client).tasks.path, encoding="utf-8") as file:
+        [stored] = json.load(file)
+    assert stored["next_run"] and "webhook_retry" not in stored
+
+
+def test_a_webhook_retry_stored_in_the_ordinary_field_is_still_read(tmp_path):
+    due = "2026-12-22T10:00:00+00:00"
+    task = {"id": "t", "prompt": "p", "schedule": "webhook", "next_run": due, "watch": {"kind": "webhook"}}
+    (tmp_path / "tasks.json").write_text(json.dumps([task]), encoding="utf-8")
+    store = task_store.TaskStore(str(tmp_path))
+    assert store.get("t").next_run == due
+    store.update("t", next_run="")
+    assert store.get("t").next_run == ""

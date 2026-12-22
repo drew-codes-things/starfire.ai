@@ -60,12 +60,14 @@ function openChatMenu(session, anchor) {
     .filter(f => f.id !== session.folder_id)
     .map(f => ({ label: '→ ' + f.name, run: () => moveChatToFolder(session.id, f.id) }));
   if (session.folder_id) folderItems.push({ label: '→ (no folder)', run: () => moveChatToFolder(session.id, '') });
+  if (session.project_id) folderItems.length = 0;
   showContextMenu(anchor, [
     { label: session.pinned ? 'unpin' : 'pin', run: () => updateChat(session.id, { pinned: !session.pinned }) },
     { label: 'rename', run: () => renameChat(session) },
     { label: 'clone', run: () => cloneChat(session) },
     { label: 'tags…', run: () => editChatTags(session) },
     ...(folderItems.length ? [{ heading: 'move to folder' }, ...folderItems] : []),
+    ...projectMenuEntries(session),
     { separator: true },
     { label: 'download .json', run: () => downloadChat(session, 'json') },
     { label: 'download .md', run: () => downloadChat(session, 'md') },

@@ -22,6 +22,7 @@ import host_sandbox
 import image_search
 import image_service
 import media_generation
+import permissions
 import piper_tts
 import remote_rules
 import screen_look
@@ -43,6 +44,7 @@ from local_gen_store import (
 )
 from model_endpoints import ModelEndpointStore
 from memory_store import VALID_CATEGORIES, MemoryStore
+from project_store import ACCOUNT_SCOPE, PROJECT_SCOPE
 from note_store import VALID_NOTE_TYPES, VALID_REPEATS, NoteStore
 from task_store import ScheduledTask, TaskRunStore, TaskStore
 
@@ -60,6 +62,10 @@ TOOL_SCHEMAS = [
                     "memory_id": {"type": "string", "description": "target id, for edit/delete"},
                     "category": {"type": "string", "enum": sorted(VALID_CATEGORIES)},
                     "query": {"type": "string", "description": "search query, for action=search"},
+                    "scope": {"type": "string", "enum": [PROJECT_SCOPE, ACCOUNT_SCOPE],
+                              "description": "project chats only: add, edit and delete stay in the project unless "
+                                             "this is account, which the user has to approve. Use account only when "
+                                             "the user asks for it."},
                 },
                 "required": ["action"],
             },
@@ -412,7 +418,7 @@ IMAGE_TOOL = "generate_image"
 VIDEO_TOOL = "generate_video"
 PICTURES_NOT_ALLOWED = "error: this account is not allowed to make pictures, so generate_image was not run"
 VIDEOS_ARE_FOR_ADMINS = "error: only an admin account can use generate_video, because it runs on this server's ComfyUI"
-MCP_TOOL_PREFIX = "mcp__"
+MCP_TOOL_PREFIX = permissions.MCP_TOOL_PREFIX
 SCREEN_TOOL = "look_at_screen"
 BROWSER_TOOL = "open_in_browser"
 CONTROL_TOOL = "control_my_pc"
@@ -460,6 +466,7 @@ class ToolContext:
     require_edit_approval: bool = True
     require_shell_approval: bool = True
     may_use_host_tools: bool = False
+    tool_permission: Callable[[str], bool] | None = None
     picture_permission: Callable[[], bool] | None = None
     image_service: image_service.ImageService | None = None
     untrusted_read: bool = False
@@ -474,6 +481,7 @@ class ToolContext:
     plan_screen_viewing: Callable[[], Awaitable[screen_look.Viewing]] | None = None
     run_task_now: Callable[[ScheduledTask], Awaitable[str | None]] | None = None
     sources: citations.Ledger = field(default_factory=citations.Ledger)
+    account_memory: MemoryStore | None = None
 
     async def emit(self, event: dict) -> None:
         if self.events is not None:
@@ -545,7 +553,7 @@ async def wait_for_approval(ctx: ToolContext, tool: str, shown: str, what: str, 
                 f"{shell_tool.APPROVAL_TIMEOUT_SECONDS // 60} minutes, so it was not run")
     if not decision:
         return f"error: the user rejected {what}, so it was not run"
-    return None
+    return refusal_by_rights(tool, True, ctx)
 
 async def approve_after_untrusted_content(name: str, arguments: dict, ctx: ToolContext) -> str | None:
     if not has_read_untrusted_content(ctx) or not changes_state(name, arguments):
@@ -554,6 +562,17 @@ async def approve_after_untrusted_content(name: str, arguments: dict, ctx: ToolC
     if shown is None:
         return _too_long_for_a_card(name)
     return await wait_for_approval(ctx, name, shown, f"this {name} call")
+
+def _writes_account_memory_from_a_project(name: str, arguments: dict, ctx: ToolContext) -> bool:
+    return (name == "manage_memory" and getattr(ctx, "account_memory", None) is not None
+            and arguments.get("scope") == ACCOUNT_SCOPE and changes_state(name, arguments))
+
+
+async def _approve_account_memory(name: str, arguments: dict, ctx: ToolContext) -> str | None:
+    shown = _approval_summary(name, arguments)
+    if shown is None:
+        return _too_long_for_a_card(name)
+    return await wait_for_approval(ctx, name, shown, "changing your account memory from a project chat")
 
 def schemas_for(enabled: set[str]) -> list[dict]:
     return [t for t in TOOL_SCHEMAS if t["function"]["name"] in enabled]
@@ -565,8 +584,23 @@ def may_make_pictures(ctx: ToolContext) -> bool:
 def may_make_videos(ctx: ToolContext) -> bool:
     return bool(getattr(ctx, "may_use_host_tools", False))
 
+def role_allows_tool(ctx: ToolContext, name: str, changes_something: bool = False) -> bool:
+    permission = getattr(ctx, "tool_permission", None)
+    return permission is None or permission(permissions.need_of_tool(name, changes_something))
+
+def refusal_by_rights(name: str, changes_something: bool, ctx: ToolContext) -> str | None:
+    if name in HOST_TOOLS and not ctx.may_use_host_tools:
+        return f"error: only an admin account can use {name}, because it acts directly on the server"
+    if name == IMAGE_TOOL and not may_make_pictures(ctx):
+        return PICTURES_NOT_ALLOWED
+    if name == VIDEO_TOOL and not may_make_videos(ctx):
+        return VIDEOS_ARE_FOR_ADMINS
+    if not role_allows_tool(ctx, name, changes_something):
+        return f"error: this account's role does not allow this use of {name}, so it was not run"
+    return None
+
 def tools_for_account(enabled: set[str], ctx: ToolContext) -> set[str]:
-    usable = set(enabled)
+    usable = {name for name in enabled if role_allows_tool(ctx, name)}
     if IMAGE_TOOL in usable and not may_make_pictures(ctx):
         usable.discard(IMAGE_TOOL)
     if not may_make_videos(ctx):
@@ -593,17 +627,16 @@ async def call_builtin_tool(name: str, arguments: dict, ctx: ToolContext) -> str
     malformed = _malformed_arguments(arguments)
     if malformed:
         return malformed
-    if name in HOST_TOOLS and not ctx.may_use_host_tools:
-        return f"error: only an admin account can use {name}, because it acts directly on the server"
-    if name == IMAGE_TOOL and not may_make_pictures(ctx):
-        return PICTURES_NOT_ALLOWED
-    if name == VIDEO_TOOL and not may_make_videos(ctx):
-        return VIDEOS_ARE_FOR_ADMINS
-    if name not in TOOLS_THAT_ASK_FOR_THEMSELVES:
-        refusal = await approve_after_untrusted_content(name, arguments, ctx)
-        if refusal:
-            return refusal
+    refusal = refusal_by_rights(name, changes_state(name, arguments), ctx)
+    if refusal is None and name not in TOOLS_THAT_ASK_FOR_THEMSELVES:
+        approve = _approve_account_memory if _writes_account_memory_from_a_project(name, arguments, ctx) \
+            else approve_after_untrusted_content
+        refusal = await approve(name, arguments, ctx)
+    if refusal:
+        return refusal
     if name == "manage_memory":
+        if ctx.account_memory is not None:
+            return await _manage_project_memory(arguments, ctx)
         return await _manage_memory(arguments, ctx.memory)
     if name == "search_documents":
         return await _search_documents(arguments, ctx.documents, ctx.sources)
@@ -1146,6 +1179,24 @@ async def _manage_memory(args: dict, memory: MemoryStore) -> str:
         results = await memory.relevant(query)
         return json.dumps([{"id": e.id, "text": e.text, "category": e.category} for e in results])
     return f"error: unknown action '{action}'"
+
+async def _manage_project_memory(args: dict, ctx: ToolContext) -> str:
+    action = args.get("action")
+    scopes = ((PROJECT_SCOPE, ctx.memory), (ACCOUNT_SCOPE, ctx.account_memory))
+    if action in ("list", "search"):
+        found = []
+        for scope, store in scopes:
+            entries = store.list() if action == "list" else await store.relevant(
+                args.get("query", ""), count_use=scope == PROJECT_SCOPE)
+            found += [{"id": e.id, "text": e.text, "category": e.category, "scope": scope} for e in entries]
+        return json.dumps(found)
+    if args.get("scope") == ACCOUNT_SCOPE:
+        return await _manage_memory(args, ctx.account_memory)
+    memory_id = args.get("memory_id")
+    if action in ("edit", "delete") and memory_id and ctx.account_memory.get(memory_id):
+        return ("error: that is account memory, which a project chat only changes with scope=account and the "
+                "user's approval")
+    return await _manage_memory(args, ctx.memory)
 
 async def _search_documents(args: dict, documents: DocumentStore, ledger: citations.Ledger | None = None) -> str:
     query = args.get("query", "")

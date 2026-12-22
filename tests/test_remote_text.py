@@ -22,8 +22,10 @@ REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
 def answering(monkeypatch, body, charset, status=200):
+    sent = body if isinstance(body, bytes) else body.encode()
+
     def answer(request):
-        return httpx.Response(status, content=body.encode(), headers={"Content-Type": f"text/html; charset={charset}"})
+        return httpx.Response(status, content=sent, headers={"Content-Type": f"text/html; charset={charset}"})
 
     def client(*args, **kwargs):
         kwargs["transport"] = httpx.MockTransport(answer)
@@ -166,3 +168,51 @@ def test_a_streamed_reply_is_read_with_ordinary_encodings_only(monkeypatch, char
             return [line async for line in chat_stream._lines(response, max_bytes)]
 
     assert asyncio.run(lines()) == [WORDS, WORDS]
+
+
+MARKS = {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff", "utf-32-le": b"\xff\xfe\0\0", "utf-32-be": b"\0\0\xfe\xff"}
+WIDE_PAGES = [("utf-16", b"", "utf-16-le"), ("utf-32", b"", "utf-32-le"),
+              *((form[:6], mark, form) for form, mark in MARKS.items())]
+
+
+@pytest.mark.parametrize("charset, mark, form", WIDE_PAGES)
+def test_a_wide_research_source_is_read_with_or_without_a_byte_order_mark(monkeypatch, charset, mark, form):
+    answering(monkeypatch, mark + f"<p>{WORDS}</p>".encode(form), charset)
+
+    async def read():
+        async with httpx.AsyncClient() as client:
+            return await deep_research._fetch_page(client, "https://public.example/")
+
+    assert asyncio.run(read()) == WORDS
+
+
+@pytest.mark.parametrize("charset, mark, form", WIDE_PAGES)
+def test_wide_search_results_are_read_with_or_without_a_byte_order_mark(monkeypatch, charset, mark, form):
+    page = (f'<a rel="nofollow" class="result__a" href="https://a.example">{WORDS}</a>'
+            '<a class="result__snippet">s</a>')
+    answering(monkeypatch, mark + page.encode(form), charset)
+    assert [found["title"] for found in asyncio.run(web_search.search("x"))] == [WORDS]
+
+
+@pytest.mark.parametrize("charset, mark, form", WIDE_PAGES)
+@pytest.mark.parametrize("max_bytes", [None, 1000])
+@pytest.mark.parametrize("piece", [1, 3, 1000])
+def test_a_wide_streamed_reply_is_read_however_it_is_cut_up(charset, mark, form, max_bytes, piece):
+    sent = mark + f"{WORDS}\n{WORDS}".encode(form)
+
+    async def pieces():
+        for at in range(0, len(sent), piece):
+            yield sent[at:at + piece]
+
+    async def lines():
+        response = httpx.Response(200, content=pieces(), headers={"Content-Type": f"text/plain; charset={charset}"})
+        return [line async for line in chat_stream._lines(response, max_bytes)]
+
+    assert asyncio.run(lines()) == [WORDS, WORDS]
+
+
+@pytest.mark.parametrize("body", [b"", b"\xff", b"a\0b"])
+@pytest.mark.parametrize("charset", ["utf-16", "utf-32"])
+def test_a_wide_page_that_breaks_off_does_not_raise(monkeypatch, body, charset):
+    answering(monkeypatch, body, charset)
+    assert asyncio.run(web_search.search("x")) == []

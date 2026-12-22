@@ -396,14 +396,14 @@ def test_a_folder_with_a_line_break_is_refused_as_a_bad_request_before_the_mail_
 
 
 @pytest.mark.parametrize("folder", ["INBOX\r\nX2 EXPUNGE", "F" * 1001])
-def test_a_rule_with_a_folder_the_mail_server_cannot_take_is_refused(client, mailbox, folder):
+def test_a_rule_with_a_folder_the_mail_server_cannot_take_is_refused(client, as_an_ordinary_account, mailbox, folder):
     account_id = add_account(client, PASSWORD).json()["id"]
     reply = client.post("/api/email/rules", json={"account_id": account_id, "folder": folder, "match_value": "boss"})
     assert reply.status_code == 400 and "folder name" in reply.json()["detail"]
     assert client.get("/api/email/rules").json()["rules"] == []
 
 
-def test_a_rule_made_on_the_page_applies_to_all_mail_and_says_so(client, mailbox):
+def test_a_rule_made_on_the_page_applies_to_all_mail_and_says_so(client, as_an_ordinary_account, mailbox):
     account_id = add_account(client, PASSWORD).json()["id"]
     made = client.post("/api/email/rules", json={"account_id": account_id, "match_value": "boss"}).json()
     assert made["new_mail_only"] is False
@@ -411,7 +411,7 @@ def test_a_rule_made_on_the_page_applies_to_all_mail_and_says_so(client, mailbox
     assert (stored.new_mail_only, stored.last_seen_uid) == (False, 0)
 
 
-def test_confirming_an_assistant_rule_on_the_page_makes_it_apply_to_all_mail(client, mailbox):
+def test_confirming_an_assistant_rule_on_the_page_makes_it_apply_to_all_mail(client, as_an_ordinary_account, mailbox):
     account_id = add_account(client, PASSWORD).json()["id"]
     rule = routes.email_rules.add(account_id=account_id, match_value="boss", action="add_note")
     routes.email_rules.update(rule.id, last_seen_uid=40, uid_validity=7)

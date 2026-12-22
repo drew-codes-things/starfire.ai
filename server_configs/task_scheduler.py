@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -74,7 +76,11 @@ def settle_lost_runs(task_runs: TaskRunStore) -> None:
 def _finish_run(task_runs: TaskRunStore, run_id: str, scope: work_scope.WorkScope, **changes) -> None:
     task_runs.update(run_id, finished=datetime.now(timezone.utc).isoformat(), steps=list(scope.steps), **changes)
 
-async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn, prompt: str = "", **options) -> bool:
+def _nothing_to_settle() -> None:
+    return None
+
+async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn, prompt: str = "",
+                    settle: Callable[[], None] = _nothing_to_settle, **options) -> bool:
     started = datetime.now(timezone.utc).isoformat()
     parent = work_scope.current.get()
     run = task_runs.add(TaskRun(id="", task_id=task.id, started=started, status="running",
@@ -93,20 +99,32 @@ async def _run_task(task: ScheduledTask, task_runs: TaskRunStore, chat_fn, promp
         parent.when_stopped(live.stop)
     try:
         _finish_run(task_runs, run.id, scope, status="ok", output=await job)
-        return True
     except asyncio.CancelledError:
         if not scope.stop_requested:
+            _settle_if_its_page_says_stop_later(parent, settle)
             raise
-        _finish_run(task_runs, run.id, scope, status=STOPPED, note="; ".join(scope.could_not_stop))
+        _finish_stopped_run(task_runs, run.id, scope)
         if asyncio.current_task().cancelling():
+            settle()
             raise
-        return True
     except Exception as e:
-        logger.warning("task %s (%s) failed: %s", task.id, task.name, e)
-        _finish_run(task_runs, run.id, scope, status="error", output=str(e))
-        return False
+        if not scope.stop_requested:
+            logger.warning("task %s (%s) failed: %s", task.id, task.name, e)
+            _finish_run(task_runs, run.id, scope, status="error", output=str(e))
+            return False
+        logger.info("task %s (%s) failed while it was being stopped: %s", task.id, task.name, e)
+        _finish_stopped_run(task_runs, run.id, scope)
     finally:
         live_runs.pop(run.id, None)
+    settle()
+    return True
+
+def _finish_stopped_run(task_runs: TaskRunStore, run_id: str, scope: work_scope.WorkScope) -> None:
+    _finish_run(task_runs, run_id, scope, status=STOPPED, note="; ".join(scope.could_not_stop))
+
+def _settle_if_its_page_says_stop_later(parent: work_scope.WorkScope | None, settle: Callable[[], None]) -> None:
+    if parent and parent.ends_with_its_reader:
+        parent.when_stopped(settle)
 
 class TaskScheduler:
     def __init__(self, tasks: TaskStore, task_runs: TaskRunStore, chat_fn, user_ids_fn=None):
@@ -190,8 +208,9 @@ class TaskScheduler:
 
     async def run_now(self, task: ScheduledTask) -> str:
         if not task.watch:
-            await _run_task(task, self.task_runs, self.chat_fn)
-            self._record_run(task, woke=True)
+            record = functools.partial(self._record_run, task, woke=True)
+            if not await _run_task(task, self.task_runs, self.chat_fn, settle=record):
+                record()
             return ""
         if task.watch.get("kind") == change_watch.WEBHOOK:
             return change_watch.BY_WEBHOOK
@@ -234,13 +253,20 @@ class TaskScheduler:
         next_try = self._next_try(task, change)
         self.tasks.update(task.id, next_run=next_try)
         ran = await _run_task(task, self.task_runs, self.chat_fn, prompt=change.prompt(task.prompt),
+                              settle=functools.partial(self._settle_change, task, change),
                               woken=True, web_chosen=bool(task.watch.get("web")))
-        if self.tasks.get(task.id) is None:
+        if ran or self.tasks.get(task.id) is None:
             return
-        (change_watch.delivered if ran else change_watch.not_delivered)(states, change)
+        change_watch.not_delivered(states, change)
         self._record_run(task, woke=True)
-        if not ran:
-            self.tasks.update(task.id, next_run=next_try)
+        self.tasks.update(task.id, next_run=next_try)
+
+    def _settle_change(self, task: ScheduledTask, change: change_watch.Change) -> None:
+        states = change_watch.state_store(self.tasks)
+        if self.tasks.get(task.id) is None or not change_watch.is_latest_try(states, change):
+            return
+        change_watch.delivered(states, change)
+        self._record_run(task, woke=True)
 
     def _next_try(self, task: ScheduledTask, change: change_watch.Change) -> str:
         if change_watch.may_retry_soon(task.watch, change):

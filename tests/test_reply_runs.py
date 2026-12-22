@@ -9,8 +9,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
 import chat_stream
+import work_scope
 from chat_session_store import ChatSessionStore
-from reply_runs import KEEP_STOPPED_TURNS_SECONDS, MAX_STOPPED_TURNS_PER_ACCOUNT, ReplyRuns, TooManyReplies, TurnStopped, finished_reply
+from reply_runs import KEEP_STOPPED_TURNS_SECONDS, MAX_STOPPED_TURNS_PER_ACCOUNT, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, finished_reply
 
 MODEL = "general:14b"
 WAIT_SECONDS = 5
@@ -259,3 +260,59 @@ def test_the_task_that_settles_a_never_started_run_is_kept_until_it_is_done():
         return held_while_settling, len(runs._settling), run.finished
 
     assert asyncio.run(scenario()) == (1, 0, True)
+
+
+def test_a_held_chat_is_busy_until_its_reply_ends_and_cannot_be_held_twice():
+    async def scenario():
+        runs, release = ReplyRuns(), asyncio.Event()
+        hold = runs.hold_chat("u1", "c1", "t1")
+        with pytest.raises(ChatIsBusy):
+            runs.hold_chat("u1", "c1")
+        assert not runs.chat_is_busy("u2", "c1") and not runs.chat_is_busy("u1", "c2")
+        run = runs.start("u1", "c1", 1, held_stream(release, ["a"]), lambda *_: None, turn_id="t1", hold=hold)
+        assert runs.chat_is_busy("u1", "c1")
+        release.set()
+        await run.task
+        return runs.chat_is_busy("u1", "c1")
+
+    assert asyncio.run(scenario()) is False
+
+
+def test_an_old_hold_neither_starts_a_reply_nor_frees_a_newer_one():
+    async def scenario():
+        runs = ReplyRuns()
+        old = runs.hold_chat("u1", "c1", "t1")
+        runs.stop_turn("u1", "t1")
+        newer = runs.hold_chat("u1", "c1", "t2")
+        runs.release_chat(old)
+        assert runs.chat_is_busy("u1", "c1")
+        with pytest.raises(TurnStopped):
+            runs.start("u1", "c1", 1, one_part("a"), lambda *_: None, turn_id="other", hold=old)
+        runs.stop_turn("u2", "t2")
+        assert runs.chat_is_busy("u1", "c1")
+        runs.release_chat(newer)
+        return runs.chat_is_busy("u1", "c1")
+
+    assert asyncio.run(scenario()) is False
+
+
+def test_a_started_reply_gives_its_chat_hold_back_and_runs_inside_its_own_scope():
+    async def scenario():
+        runs, seen, ended = ReplyRuns(), [], []
+
+        async def scoped():
+            seen.append(work_scope.current.get())
+            yield line({"done": True})
+
+        hold = runs.hold_chat("u1", "c1", "t1")
+        run = runs.start("u1", "c1", 1, scoped(), lambda *_: None, turn_id="t1", hold=hold)
+        assert not runs._holds and work_scope.current.get() is None
+        await run.task
+        second = runs.hold_chat("u1", "c1", "t2")
+        stopped = runs.start("u1", "c1", 1, scoped(), lambda _, completed: ended.append(completed), turn_id="t2", hold=second)
+        runs.stop_turn("u1", "t2")
+        await asyncio.gather(stopped.task, return_exceptions=True)
+        await asyncio.sleep(0.01)
+        return seen == [run.scope], ended, stopped.finished, runs.chat_is_busy("u1", "c1")
+
+    assert asyncio.run(scenario()) == (True, [False], True, False)
