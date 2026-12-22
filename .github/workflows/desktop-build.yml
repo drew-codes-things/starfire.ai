@@ -42,6 +42,9 @@ jobs:
           node-version: "24"
       - run: npm ci --no-audit --no-fund
       - run: npm test
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - run: npx electron-builder ${{ matrix.targets }} --publish never
       - if: runner.os == 'macOS'
         run: codesign --verify --deep --strict release/mac*/starfire.app
