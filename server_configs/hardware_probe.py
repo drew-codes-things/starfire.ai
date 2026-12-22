@@ -82,7 +82,7 @@ def _english_environment() -> dict:
 
 def _read_file(path: str) -> str | None:
     try:
-        with open(path) as f:
+        with open(path, errors="replace") as f:
             return f.read()
     except OSError:
         return None
@@ -361,10 +361,13 @@ def _amd_card_is_integrated(device_id: str, name: str, total_bytes: int) -> bool
         return bool(_AMD_APU_NAME.search(name))
     return total_bytes / _GIB <= _UNIDENTIFIED_APU_MAX_RESERVE_GB
 
+def _amd_card_without_memory_size_is_integrated(device_id: str, name: str) -> bool:
+    return device_id in _AMD_APU_DEVICE_IDS or bool(_AMD_APU_NAME.search(name))
+
 def _amd_card(name: str, device_id: str, device_path: str) -> dict:
     total = _read_sysfs_bytes(f"{device_path}/mem_info_vram_total")
     if total is None:
-        return _gpu(name, "AMD", integrated=device_id in _AMD_APU_DEVICE_IDS)
+        return _gpu(name, "AMD", integrated=_amd_card_without_memory_size_is_integrated(device_id, name))
     if _amd_card_is_integrated(device_id, name, total):
         return _gpu(name, "AMD", integrated=True)
     used = _read_sysfs_bytes(f"{device_path}/mem_info_vram_used")

@@ -1070,3 +1070,20 @@ def test_fenghuang_and_sumo_ids_are_integrated_when_lspci_is_missing(machine, de
     _, files = machine_with_ram(machine, 8)
     drm_card(files, 0, "0x1002", device, mem_info_vram_total=2 * GIB, mem_info_vram_used=0)
     assert probe()["gpus"][0]["integrated"] is True
+
+
+def test_a_mount_point_that_is_not_utf8_does_not_stop_container_detection(tmp_path):
+    mountinfo = tmp_path / "proc/self/mountinfo"
+    mountinfo.parent.mkdir(parents=True)
+    mountinfo.write_bytes(b"44 30 8:2 / /media/caf\xe9 rw - ext4 /dev/sda3 rw\n"
+                          b"40 30 0:30 /proc/meminfo /proc/meminfo rw - fuse.lxcfs lxcfs rw\n")
+    assert REAL_IN_CONTAINER(str(tmp_path)) is True
+
+
+@pytest.mark.parametrize("name, device", [("Trinity [Radeon HD 7660G]", "9900"), ("Kabini [Radeon HD 8330]", "9832"),
+                                          ("Mullins [Radeon R4/R5 Graphics]", "9851"), ("Richland [Radeon HD 8650G]", "990b")])
+def test_an_older_apu_on_the_radeon_driver_is_integrated_by_its_lspci_name(machine, name, device):
+    commands, files = machine_with_ram(machine, 8)
+    commands["lspci"] = (0, f'00:01.0 "VGA compatible controller [0300]" "Advanced Micro Devices, Inc. [AMD/ATI] [1002]" "{name} [{device}]" -p00 "" ""\n')
+    drm_card(files, 0, "0x1002", f"0x{device}")
+    assert probe()["gpus"][0]["integrated"] is True
