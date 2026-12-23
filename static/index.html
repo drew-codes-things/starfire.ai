@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="preview.css" />
   <link rel="stylesheet" href="vendor/highlight-themes.css" />
   <link rel="stylesheet" href="citations.css" />
+  <link rel="stylesheet" href="replySteps.css" />
   <script>
     (function () {
       var root = document.documentElement;
@@ -179,6 +180,7 @@
             <button type="button" role="menuitem" data-format="json">Export chat (.json)</button>
             <button type="button" role="menuitem" data-format="md">Plain text (.md)</button>
             <button type="button" role="menuitem" data-format="txt">Plain text (.txt)</button>
+            <button type="button" role="menuitem" data-artybox-continue hidden>Continue in ArtyBox</button>
           </div>
         </div>
         <button class="icon-btn" id="controlsBtn" type="button" title="Chat controls: system prompt and parameters" aria-label="Chat controls"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
@@ -265,6 +267,7 @@
           <div class="controls-actions">
             <button class="btn ghost" id="compactBtn" type="button" disabled>Compact</button>
             <button class="btn ghost" id="undoCompactBtn" type="button" hidden>Undo compact</button>
+            <button class="btn ghost" type="button" data-artybox-continue hidden>Continue in ArtyBox</button>
           </div>
         </div>
 
@@ -447,6 +450,16 @@
             <div class="settings-card">
               <h3>Configured endpoints</h3>
               <ul class="endpoint-list" id="endpointList"></ul>
+            </div>
+
+            <div class="settings-card admin-only">
+              <h3>ArtyBox</h3>
+              <p class="settings-hint">With an address here, every chat gets a "Continue in ArtyBox" button. It opens ArtyBox in a new tab and hands it the words of that one chat, only after a click. Leave it empty to hide the button.</p>
+              <div class="settings-row">
+                <input id="artyBoxAddress" type="url" aria-label="ArtyBox address" placeholder="https://artybox.example" autocomplete="off" spellcheck="false" />
+                <button type="button" class="btn send" id="saveArtyBoxBtn">Save</button>
+              </div>
+              <p class="settings-hint" id="artyBoxResult" role="status"></p>
             </div>
 
             <div class="settings-card admin-only">
@@ -1438,6 +1451,8 @@
   <script src="replyFollow.js"></script>
   <script src="sideChat.js"></script>
   <script src="citations.js"></script>
+  <script src="replyStepsLogic.js"></script>
+  <script src="replySteps.js"></script>
   <script src="previewLogic.js"></script>
   <script src="previewPanel.js"></script>
   <script src="appState.js"></script>
@@ -1475,6 +1490,8 @@
   <script src="prompts.js"></script>
   <script src="modelPicker.js"></script>
   <script src="chatControls.js"></script>
+  <script src="artyboxContinueLogic.js"></script>
+  <script src="artyboxContinue.js"></script>
   <script src="composerTools.js"></script>
   <script src="attachments.js"></script>
   <script src="composerPopup.js"></script>

@@ -69,7 +69,7 @@ def app(tmp_path, monkeypatch):
 
 @pytest.fixture
 def endpoint(app):
-    return routes.endpoints.add("http://192.168.1.60:8080/v1", kind="api-key")
+    return routes.endpoints.add("http://192.168.77.60:8080/v1", kind="api-key")
 
 
 @pytest.fixture

@@ -66,6 +66,8 @@ from connection_health import BAD_ANSWER, FAILURE_WORDS, OLLAMA_PROVIDER, Connec
 from model_choice import ModelChoice
 import ask_user
 import reply_keeping
+import reply_steps
+import step_log
 from project_store import Project, ProjectDocuments, with_instructions
 from reply_runs import (ChatHold, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, answered_reply,
                         finished_reply)
@@ -1988,6 +1990,7 @@ class ChatBody(BaseModel):
     reply_index: int = -1
     names_a_model: bool = False
     turn_id: str = Field(default="", max_length=MAX_TURN_ID_CHARS)
+    show_steps: bool = False
 
     @field_validator("messages")
     @classmethod
@@ -2565,7 +2568,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
     if body.session_id and any(_carries_untrusted_content(m) for m in body.messages):
         _remember_untrusted_content(user_data.current_user_id.get(), body.session_id)
     chat_id = _arty_chat_id(endpoint, body.session_id)
-    chat_id_argument = {"chat_id": chat_id} if chat_id else {}
+    arty_tells_steps = body.show_steps and arty_account.is_arty_connection(endpoint.base_url, model)
+    arty_arguments = {**({"chat_id": chat_id} if chat_id else {}), **({"arty_steps": True} if arty_tells_steps else {})}
     auto_chose_own_tools = bool(pick) and _brings_own_tools(model)
     screen_offered = body.desktop_screen and _current_user_is_active_admin()
     browser_offered = body.desktop_browser and _current_user_is_active_admin()
@@ -2607,6 +2611,7 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
             _scope_to_project(ctx, project)
         ctx.untrusted_read = _turn_starts_with_untrusted_content(body)
         ctx.chat_session_id = body.session_id
+        ctx.tells_steps = body.show_steps
         ctx.exchanged = exchanged
         ctx.check_answer = _check_for_answers(body, endpoint, model, asked_messages, ruled_connection, ruled, ctx)
         ctx.keep_answer = _keep_answers_in_the_mark(body.session_id)
@@ -2622,13 +2627,13 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         generator = run_chat_with_tools(endpoint.base_url, api_key, model, messages,
                                           system, options, set(enabled_mcp_servers),
                                           offered_builtin_tools, ctx,
-                                          max_tools=model_capabilities.tool_cap_for_tier(tier), **rounds, **chat_id_argument)
+                                          max_tools=model_capabilities.tool_cap_for_tier(tier), **rounds, **arty_arguments)
         if body.session_id and request:
             generator = _remembering_the_tools_used(generator, request, body.session_id)
         if body.session_id:
             generator = _marking_the_chat_untrusted(generator, ctx, body.session_id)
     else:
-        generator = stream_chat(endpoint.base_url, api_key, model, messages, system, options, **chat_id_argument)
+        generator = stream_chat(endpoint.base_url, api_key, model, messages, system, options, **arty_arguments)
     if endpoint.provider == OLLAMA_PROVIDER:
         generator = pc_session.holding_the_pc_session(generator, pc_session.new_holder(), model)
 
@@ -2640,6 +2645,9 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
                                            remote_rules.sse_payload,
                                            remote_rules.sse_line, screen_checks.request_of(body.messages),
                                            _context_after_an_answer(body, exchanged))
+    if body.show_steps:
+        typed = "\n".join(_message_words(message) for message in body.messages if message.get("role") == "user")
+        generator = step_log.showing_steps(generator, reply_steps.PrivateText(system or "", typed, (api_key or "",)))
     generator = _track_usage(generator, endpoint.provider, model, input_text)
     if pick:
         generator = _with_first_events([{"model_choice": pick.event()}], generator)
@@ -2844,6 +2852,10 @@ def _running_reply(session_id: str) -> dict | None:
     run = reply_runs.running_for_session(user_data.current_user_id.get(), session_id)
     return run.summary() if run else None
 
+def _running_reply_ms(session_id: str) -> int:
+    run = reply_runs.running_for_session(user_data.current_user_id.get(), session_id)
+    return run.elapsed_ms() if run else 0
+
 HIDDEN_SOURCES_FIELD = "hidden_sources"
 
 def _without_document_sources(message):
@@ -2881,7 +2893,8 @@ def _exported_chat(session) -> dict:
 
 def _session_detail(s) -> dict:
     return {**_session_summary(s), "messages": _readable_messages(s.messages), "system_prompt": s.system_prompt, "params": s.params,
-            "running_reply": _running_reply(s.id), "reply_expected": _reply_expected(s.id)}
+            "running_reply": _running_reply(s.id), "running_reply_ms": _running_reply_ms(s.id),
+            "reply_expected": _reply_expected(s.id)}
 
 def _imported_controls(item: dict) -> dict:
     controls = {}
@@ -2961,7 +2974,8 @@ async def create_chat_session(body: CreateChatSessionBody):
     project_id = parent.project_id if parent else body.project_id
     if project_id:
         _project_or_404(project_id)
-    session = chat_sessions.add(title=body.title, messages=body.messages, project_id=project_id,
+    session = chat_sessions.add(title=body.title, messages=reply_steps.with_clean_steps(body.messages),
+                                  project_id=project_id,
                                   parent_session_id=body.parent_session_id, branch_point=body.branch_point,
                                   untrusted_content=_chat_read_untrusted_content_before(body.parent_session_id))
     return {**_session_summary(session), "messages": session.messages}
@@ -3039,7 +3053,7 @@ async def update_chat_session(session_id: str, body: UpdateChatSessionBody):
         raise HTTPException(404, "folder not found")
     _refuse_rewriting_under_a_running_reply(session_id, fields.get("messages"))
     if fields.get("messages"):
-        fields["messages"] = _with_hidden_sources_kept(session_id, fields["messages"])
+        fields["messages"] = reply_steps.with_clean_steps(_with_hidden_sources_kept(session_id, fields["messages"]))
     kept_answers = chat_sessions.update_keeping_answers(session_id, body.removed_answers, **fields)
     if kept_answers is None:
         raise HTTPException(404, "session not found")

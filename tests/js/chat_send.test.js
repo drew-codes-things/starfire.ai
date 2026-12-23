@@ -28,7 +28,8 @@ function chatPage(messages, putAnswer = { ok: true, kept_answers: [] }) {
       page.puts.push(JSON.parse(options.body));
       return { ok: true, json: async () => putAnswer };
     },
-    showTypingIndicator: () => ({ remove: nothing }), modelDisplayName: () => 'model', stopServerSpeech: nothing,
+    showTypingIndicator: () => ({ remove: nothing }),
+    showLiveSteps: () => ({ take: nothing, takeFolderStep: nothing, moveInto: nothing, record: () => null, end: nothing }), modelDisplayName: () => 'model', stopServerSpeech: nothing,
     callModeActive: () => false, modelHasServerVoice: () => false, isAutoModel: () => false, setStatus: nothing,
     autoPickLabel: name => name, createReplyMeter: () => ({}), modelHasOwnTools: () => false, hideArtyWait: nothing,
     liveChatStats: { follow: nothing, redraw: nothing, stop: nothing }, noteText: nothing, replyRecord: () => ({}),

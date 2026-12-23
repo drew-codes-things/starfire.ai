@@ -88,7 +88,8 @@ function appendMessageRow(role, idx, modelName, files, media = [], created = nul
   row.appendChild(content);
   row.appendChild(actions);
   els.output.appendChild(row);
-  els.output.scrollTop = els.output.scrollHeight;
+  const isNewest = idx >= messages.length - 1;
+  if (isNewest) els.output.scrollTop = els.output.scrollHeight;
   return { row, content, actions };
 }
 
@@ -516,6 +517,7 @@ function renderStaticMessage(role, msg, idx) {
   const { row, content, actions } = appendMessageRow(role, idx, msg.model ? replyModelLabel({ ...msg, model: nameForModelId(msg.model, models) }) : msg.model, msg.files, msg.attachments, msg.created);
   if (role === 'ai') renderAiContent(content, text, msg.code_checks, msg.sources);
   else content.textContent = text;
+  if (role === 'ai' && msg.stepList) showSavedSteps(row, content, msg.stepList);
   if (role === 'ai' && msg.question) row.insertBefore(answeredQuestionElement(document, msg.question), content);
   addActionButtons(role, row, actions, idx);
 }

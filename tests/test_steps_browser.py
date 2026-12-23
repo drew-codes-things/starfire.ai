@@ -1,0 +1,178 @@
+import http.server
+import json
+import os
+import sys
+import threading
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import test_preview_browser
+from test_preview_browser import load_chat, wait_for
+
+pytestmark = test_preview_browser.pytestmark
+site = test_preview_browser.site
+browser = test_preview_browser.browser
+ESCAPE = 27
+SEARCH = {"id": 2, "kind": "search", "label": "Searched <b>the</b> web", "state": "done", "start_ms": 5, "ms": 1200,
+          "detail": "<img src=x onerror=window.hacked=1>", "results": 1,
+          "pages": [{"site": "fake.example", "title": "<i>All</i>", "url": "https://sea.example/list"},
+                    {"site": "x", "title": "bad", "url": "javascript:window.hacked=1"}]}
+FAILED = {"id": 3, "kind": "read", "label": "Reading a page", "state": "failed", "start_ms": 9, "ms": 100}
+START_REPLY = """
+  window.sent = null;
+  messages = [{ role: 'user', content: 'q' }];
+  rerenderAll();
+  persistSession = async () => { window.saved = JSON.parse(JSON.stringify(messages)); };
+  window.reply = streamReply({
+    turn: { stopped: false, setReplyId() {}, signal: null }, model: { id: 'm', endpoint_id: 'e', provider: '' }, aiIdx: 1,
+    startsNewChat: false, giveBack() {},
+    open: async () => new Response(new ReadableStream({ start(controller) {
+      window.tell = event => controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\\n\\n'));
+      window.finishReply = () => controller.close();
+    } })),
+  });
+  0
+"""
+
+
+class ArtyBoxStandIn:
+    PAGE = """<!DOCTYPE html><script>
+      addEventListener('message', event => {
+        fetch('/heard', { method: 'POST', body: JSON.stringify({ origin: event.origin, data: event.data, hash: location.hash }) })
+          .then(() => event.source.postMessage({ type: 'artybox.continue.taken', version: 1 }, event.origin));
+      });
+      opener.postMessage({ type: 'artybox.continue.ready', version: 1 }, '*');
+    </script>"""
+
+    def __init__(self):
+        self.heard = heard = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+
+            def answer(self, body):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer(ArtyBoxStandIn.PAGE.encode())
+
+            def do_POST(self):
+                heard.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.answer(b"")
+
+            def log_message(self, *args):
+                return None
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.address = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def page(site, browser):
+    return load_chat(site, browser)
+
+
+@pytest.fixture
+def running(page):
+    page.run(START_REPLY)
+    wait_for(lambda: page.run("!!window.tell && !!document.querySelector('.steps-line')"), "the line of the running reply")
+    return page
+
+
+def expanded(page):
+    return page.run("document.querySelector('.steps-line').getAttribute('aria-expanded')")
+
+
+def test_the_line_runs_opens_a_dialog_and_stays_on_the_finished_reply(running):
+    page = running
+    assert page.run("document.querySelector('.steps-line').tagName") == "BUTTON"
+    assert page.run("document.querySelector('.steps-words').textContent") == "Thinking..."
+    assert page.run("document.querySelector('.steps-seconds').getAttribute('aria-hidden')") == "true"
+    assert page.run("document.querySelector('.steps-line').closest('[aria-live], [role=status]')") is None
+    wait_for(lambda: page.run("document.querySelector('.steps-seconds').textContent") == "1s", "the seconds to run")
+    page.click(".steps-line")
+    wait_for(lambda: not page.run("document.getElementById('stepsModal').hidden"), "the panel")
+    assert expanded(page) == "true"
+    assert page.run("document.querySelector('.steps-modal').getAttribute('role')") == "dialog"
+    assert page.run("document.getElementById(document.querySelector('.steps-modal').getAttribute('aria-labelledby')).textContent") == "Summary"
+    assert page.run("document.getElementById('stepsModal').contains(document.activeElement)") is True
+    page.run(f"tell({{ step: {json.dumps(SEARCH)}, ms: 1300 }}); 0")
+    wait_for(lambda: page.run("document.querySelectorAll('.step').length") == 1, "the step to come in while it is open")
+    page.run(f"tell({{ step: {json.dumps(FAILED)}, ms: 1400 }}); tell({{ delta: 'Hello' }}); 0")
+    wait_for(lambda: page.run("!!document.querySelector('.line-row .steps-line')"), "the line to move above the reply")
+    assert page.run("document.querySelector('.line-row .steps-line').nextElementSibling.className").startswith("line ai")
+    page.press("Escape", ESCAPE)
+    assert page.run("document.getElementById('stepsModal').hidden") is True
+    assert expanded(page) == "false"
+    assert page.run("document.activeElement.className").startswith("steps-line")
+    page.run(f"tell({{ steps: {{ steps: {json.dumps([SEARCH, FAILED])}, ms: 14100 }} }}); tell({{ done: true }}); finishReply(); reply")
+    assert page.run("document.querySelector('.steps-line').textContent") == "Worked for 14s"
+    assert page.run("saved[1].stepList.steps.length") == 2
+
+
+def test_the_number_of_tools_a_reply_used_is_still_saved_next_to_its_steps(running):
+    page = running
+    page.run(f"tell({{ tool_start: 'search_web' }}); tell({{ steps: {{ steps: {json.dumps([SEARCH])}, ms: 1 }} }}); tell({{ delta: 'Hi' }}); tell({{ done: true }}); finishReply(); reply")
+    assert page.run("[saved[1].steps, saved[1].stepList.steps.length]") == [1, 1]
+
+
+def test_the_steps_are_there_again_after_a_reload_and_outside_text_stays_text(page):
+    saved = {"ms": 14000, "steps": [SEARCH, FAILED]}
+    page.run(f"messages = [{{ role: 'assistant', content: 'old' }}, {{ role: 'assistant', content: 'a', stepList: {json.dumps(saved)} }}]; rerenderAll()")
+    assert page.run("document.querySelectorAll('.steps-line').length") == 1
+    page.run("document.querySelector('.steps-line').click()")
+    text = page.run("document.querySelector('.steps-list').textContent")
+    assert "Searched <b>the</b> web" in text and "<img src=x" in text and "failed" in text
+    assert page.run("document.querySelectorAll('.steps-list img, .steps-list b, .steps-list i').length") == 0
+    links = page.run("[...document.querySelectorAll('.steps-list a')].map(a => [a.href, a.rel, a.target])")
+    assert links == [["https://sea.example/list", "noopener noreferrer", "_blank"]]
+    assert page.run("document.querySelector('.step-site').textContent") == "sea.example"
+    page.run("rerenderAll(); closeSteps()")
+    assert page.run("document.activeElement.className") == "steps-line"
+    assert page.run("typeof window.hacked") == "undefined"
+
+
+def test_the_panel_fits_a_small_screen_and_the_line_keeps_still_when_motion_is_reduced(running):
+    page = running
+    page.call("Emulation.setDeviceMetricsOverride", width=360, height=640, deviceScaleFactor=1, mobile=True)
+    page.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+    try:
+        assert page.run("getComputedStyle(document.querySelector('.steps-words')).animationName") == "none"
+        assert page.run("document.querySelector('.steps-line').getBoundingClientRect().height") >= 44
+        page.run(f"tell({{ step: {json.dumps({**SEARCH, 'detail': 'w' * 200})}, ms: 1 }}); document.querySelector('.steps-line').click()")
+        wait_for(lambda: page.run("document.querySelectorAll('.step').length") == 1, "the step")
+        assert page.run("document.querySelector('.steps-modal').scrollWidth <= innerWidth && document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.call("Emulation.setEmulatedMedia", features=[])
+        page.run("closeSteps(); finishReply(); reply")
+
+
+def test_the_words_can_be_read_in_both_themes(page):
+    page.run(f"messages = [{{ role: 'assistant', content: 'a', stepList: {{ ms: 1, steps: [{json.dumps(FAILED)}] }} }}]; rerenderAll(); document.querySelector('.steps-line').click()")
+    colours = """(() => { const of = (s, p) => getComputedStyle(document.querySelector(s))[p];
+      return [of('.step-label', 'color'), of('.step-state', 'color'), of('.steps-modal', 'backgroundColor')]; })()"""
+    dark = page.run(colours)
+    page.run("document.documentElement.classList.toggle('light'); document.body.classList.toggle('light')")
+    light = page.run(colours)
+    page.run("document.documentElement.classList.toggle('light'); document.body.classList.toggle('light')")
+    assert len({*dark}) == 3 and len({*light}) == 3 and dark != light
+
+
+def test_a_click_hands_only_this_chat_to_artybox_in_a_new_tab(page, site):
+    artybox = ArtyBoxStandIn()
+    steps = {"ms": 1, "steps": [SEARCH]}
+    page.run(f"messages = [{{ role: 'user', content: 'hidden file text', display: 'hello' }}, {{ role: 'assistant', content: 'hi', stepList: {json.dumps(steps)} }}]; rerenderAll()")
+    assert page.run("[...document.querySelectorAll('[data-artybox-continue]')].every(button => button.hidden)") is True
+    page.run(f"showArtyBoxAddress({json.dumps(artybox.address)}); $('exportMenu').hidden = false; 0")
+    assert artybox.heard == []
+    page.click("#exportMenu [data-artybox-continue]")
+    wait_for(lambda: artybox.heard, "the chat in ArtyBox")
+    wait_for(lambda: "ArtyBox took this chat." in page.run("document.getElementById('toasts').textContent"), "the page to say so")
+    assert artybox.heard == [{"origin": site.url, "hash": "#continue", "data": {
+        "type": "artybox.continue.offer", "version": 1, "title": "hello",
+        "messages": [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]}}]

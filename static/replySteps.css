@@ -1,0 +1,39 @@
+.steps-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  max-width: 100%;
+  min-height: 32px;
+  margin: 0 0 var(--s-2);
+  padding: 0 var(--s-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.steps-line:hover { background: var(--accent-tint); color: var(--text); }
+.steps-line:focus-visible { outline: 2px solid var(--focus); }
+.steps-line.running .steps-words { animation: steps-pulse 1.6s ease-in-out infinite; }
+.steps-seconds { font-variant-numeric: tabular-nums; }
+@keyframes steps-pulse { 50% { opacity: .55; } }
+.steps-modal { max-width: 560px; }
+.steps-list { margin: 0; padding: 0; list-style: none; }
+.step { padding: var(--s-2) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.step:last-child { border-bottom: 0; }
+.step-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); }
+.step-label { color: var(--text); }
+.step-state, .step-time, .step-detail, .step-results, .step-site { color: var(--muted); font-size: var(--fs-sm); }
+.step[data-state="failed"] .step-state, .step[data-state="refused"] .step-state { color: var(--danger); }
+.step-time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.step-pages { margin: var(--s-1) 0 0; padding: 0; list-style: none; }
+.step-page { display: flex; flex-wrap: wrap; gap: 0 var(--s-2); padding: 2px 0; font-size: var(--fs-sm); }
+@media (max-width: 760px) {
+  .steps-line { min-height: 44px; }
+  .step-page { padding: var(--s-2) 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .steps-line.running .steps-words { animation: none; }
+}

@@ -11,10 +11,11 @@ import content_screen
 import file_edit_tool
 import screen_checks
 import screen_look
+import step_log
 import tool_selection
 import user_data
 import work_scope
-from chat_stream import (CUT_OFF_KIND, CUT_OFF_NOTE, THINKING_ONLY_NOTE, _sse_line, cut_off_events,
+from chat_stream import (ARTY_STEPS_KIND, CUT_OFF_KIND, CUT_OFF_NOTE, THINKING_ONLY_NOTE, _sse_line, cut_off_events,
                          stream_chat_once)
 from mcp_manager import mcp_manager
 from providers import _detect_provider
@@ -50,8 +51,10 @@ async def _refused(refusal: str):
 async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, messages: list[dict],
                                system: str | None, options: dict | None, enabled_server_ids: set[str],
                                enabled_builtin_tools: set[str], ctx: "builtin_tools.ToolContext",
-                               max_tools: int | None = None, max_rounds: int = MAX_TOOL_ROUNDS, chat_id: str = ""):
-    chat_id_argument = {"chat_id": chat_id} if chat_id else {}
+                               max_tools: int | None = None, max_rounds: int = MAX_TOOL_ROUNDS, chat_id: str = "",
+                               arty_steps: bool = False):
+    arty_arguments = {**({"chat_id": chat_id} if chat_id else {}), **({"arty_steps": True} if arty_steps else {})}
+    tells_steps = getattr(ctx, "tells_steps", False)
     usable_server_ids = frozenset(enabled_server_ids) if ctx.may_use_host_tools else frozenset()
     usable_builtin_tools = builtin_tools.tools_for_account(enabled_builtin_tools, ctx)
     tools = builtin_tools.schemas_for(usable_builtin_tools) + mcp_manager.get_all_openai_schemas(usable_server_ids)
@@ -76,9 +79,11 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
         tool_calls: list[dict] = []
         failure = None
         cut_off = None
+        if tells_steps:
+            yield _sse_line({step_log.ROUND_EVENT: round_number})
 
         async for kind, payload in _asked_if_allowed(base_url, api_key, model, working_messages,
-                                                     system, options, sent, **chat_id_argument):
+                                                     system, options, sent, **arty_arguments):
             if kind == "delta":
                 text += payload
                 yield _sse_line({"delta": payload})
@@ -86,6 +91,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                 tool_calls = payload
             elif kind == "usage":
                 yield _sse_line({"usage": payload})
+            elif kind == ARTY_STEPS_KIND:
+                yield _sse_line({ARTY_STEPS_KIND: payload})
             elif kind == CUT_OFF_KIND:
                 cut_off = payload
             elif kind == "error":
@@ -141,6 +148,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                 continue
             tools_have_run = True
             yield _sse_line({"tool_start": call["name"]})
+            if tells_steps:
+                yield _sse_line(step_log.tool_event(call["name"], call["arguments"]))
             result = ""
             scope = work_scope.current.get()
             if scope:

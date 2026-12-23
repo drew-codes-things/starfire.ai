@@ -273,6 +273,7 @@ async function sendWhileBusy(text, model, extra) {
         earlier_untrusted_content: sideChatContext(sideChat, messages).some(m => m.untrustedRead === true),
         ...switchedOnToolsField(toolsSwitchedOnHere),
         names_a_model: true,
+        show_steps:  true,
         turn_id:     turn.turnId,
         ...(desktopScreen ? { desktop_screen: true } : {}),
         ...(desktopBrowser ? { desktop_browser: true } : {}),
@@ -286,7 +287,7 @@ async function sendWhileBusy(text, model, extra) {
   });
 }
 
-function followRunningReply(running) {
+function followRunningReply(running, runningMs = 0) {
   if (busy || !running || running.reply_index !== messages.length) return;
   busy = true;
   els.sendBtn.disabled = true;
@@ -295,6 +296,7 @@ function followRunningReply(running) {
   streamReply({
     turn: beginTurn({ replyId: running.id }),
     model: currentModel() || autoModelEntry(), aiIdx: running.reply_index, startsNewChat: running.reply_index === 1,
+    earlierMs: runningMs,
     open: signal => fetch(`/api/chat/replies/${encodeURIComponent(running.id)}/events`, { signal }),
     giveBack: () => printLine('this reply is no longer kept on the server; ask again', 'err'),
   });
@@ -368,8 +370,9 @@ function showReplyWithoutText(index, message) {
   rerenderAll();
 }
 
-async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }) {
+async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, earlierMs = 0 }) {
   const typing = showTypingIndicator(modelDisplayName(model));
+  const liveSteps = showLiveSteps(els.output, aiIdx, earlierMs);
 
   let replyModel = model;
   let autoRole = null;
@@ -434,6 +437,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
         typing.remove();
         const created = appendMessageRow('ai', aiIdx, replyLabel(), null, [], new Date().toISOString());
         aiLine = created.content; aiActions = created.actions; aiRow = created.row;
+        liveSteps.moveInto(aiRow, aiLine);
         aiRow.classList.add('fresh');
         aiLine.classList.add('streaming');
         renderer = createStreamRenderer(aiLine, { render: markdownRender });
@@ -447,7 +451,10 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
       noteStep(replyMeter);
       liveChatStats.follow(replyMeter);
       printLine('» calling ' + obj.tool_start.replace(/^mcp__[^_]+__/, '') + '…', 'info');
+    } else if (obj.step || obj.steps) {
+      liveSteps.take(obj);
     } else if (obj.folder_step) {
+      liveSteps.takeFolderStep(obj.folder_step);
       printLine('» ' + obj.folder_step, 'info');
     } else if (obj.tool_result) {
       showToolResult(obj.tool_result);
@@ -472,8 +479,9 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
   };
   const replyRecordNow = () => {
     const cited = citedSources(renderer ? renderer.text() : '', sources);
+    const stepList = liveSteps.record();
     return { ...replyRecord(replyMeter), ...(autoRole ? { auto: autoRole } : {}),
-      ...(cited.length ? { sources: cited } : {}), ...asked };
+      ...(cited.length ? { sources: cited } : {}), ...(stepList ? { stepList } : {}), ...asked };
   };
 
   try {
@@ -552,6 +560,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack }
     if (callModeActive()) setTimeout(() => speakThenListen("Sorry, that didn't work. Try again."), 0);
   } finally {
     typing.remove();
+    liveSteps.end();
     forgetOpenQuestions();
     liveChatStats.stop();
     releaseComposer();

@@ -1,0 +1,118 @@
+'use strict';
+
+const STEP_STATE_WORDS = {
+  running: 'running', waiting: 'waiting for you', done: '', failed: 'failed', refused: 'refused', stopped: 'stopped',
+};
+const OPEN_STEP_STATES = new Set(['running', 'waiting']);
+const MOST_STEPS_SHOWN = 60;
+const FOLDER_STEP_OUTCOME = /\((not done|done)\)$/;
+
+function plainText(value) {
+  return typeof value === 'string' ? value : '';
+}
+
+function wholeNumber(value) {
+  return Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+}
+
+function stepLink(page) {
+  let address = null;
+  try {
+    address = new URL(plainText(page && page.url));
+  } catch (_) {
+    return null;
+  }
+  if (address.protocol !== 'http:' && address.protocol !== 'https:') return null;
+  return { href: address.href, host: address.host, title: plainText(page.title) };
+}
+
+function usableStep(raw) {
+  if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.id)) return null;
+  const state = Object.hasOwn(STEP_STATE_WORDS, raw.state) ? raw.state : 'done';
+  const counts = Object.fromEntries(['count', 'results'].map(name => [name, wholeNumber(raw[name])]).filter(([, count]) => count !== null));
+  const pages = (Array.isArray(raw.pages) ? raw.pages : []).map(stepLink).filter(Boolean);
+  return {
+    id: raw.id, kind: plainText(raw.kind) || 'other', label: plainText(raw.label) || 'Step', state,
+    start_ms: wholeNumber(raw.start_ms) || 0, ms: wholeNumber(raw.ms),
+    ...(plainText(raw.detail) ? { detail: raw.detail } : {}), ...counts,
+    ...(pages.length ? { pages: pages.map(page => ({ site: page.host, title: page.title, url: page.href })) } : {}),
+  };
+}
+
+function usableSteps(raw) {
+  const listed = raw && Array.isArray(raw.steps) ? raw.steps : [];
+  return { steps: listed.slice(0, MOST_STEPS_SHOWN).map(usableStep).filter(Boolean), ms: wholeNumber(raw && raw.ms) || 0 };
+}
+
+function durationText(ms) {
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function workedForText(ms) {
+  return 'Worked for ' + durationText(Math.max(1000, Math.round(ms / 1000) * 1000));
+}
+
+function stepTimeText(step) {
+  if (step.ms === null) return '';
+  return step.ms < 10000 ? (step.ms / 1000).toFixed(1) + 's' : durationText(step.ms);
+}
+
+function stepResultsText(step) {
+  if (step.results !== undefined) return step.results === 1 ? '1 result' : `${step.results} results`;
+  return step.count === undefined ? '' : `Count: ${step.count}`;
+}
+
+function folderStep(text, id, startMs) {
+  const outcome = FOLDER_STEP_OUTCOME.exec(plainText(text));
+  if (!outcome) return null;
+  const failed = outcome[1] === 'not done';
+  return { id, kind: 'computer', label: failed ? 'A step in your folder' : 'Did a step in your folder',
+    state: failed ? 'failed' : 'done', start_ms: startMs, ms: 0 };
+}
+
+function createStepList({ now, earlierMs = 0 }) {
+  const startedAt = now() - earlierMs;
+  const elapsed = () => Math.max(0, Math.round(now() - startedAt));
+  let steps = [];
+  let toldMs = null;
+
+  function put(step) {
+    const at = steps.findIndex(held => held.id === step.id);
+    if (at < 0) steps.push(step);
+    else steps[at] = step;
+  }
+
+  return {
+    elapsed,
+    steps: () => steps,
+    take(event) {
+      if (event.steps) {
+        const whole = usableSteps(event.steps);
+        steps = whole.steps;
+        toldMs = whole.ms;
+        return;
+      }
+      const step = usableStep(event.step);
+      if (step && (steps.length < MOST_STEPS_SHOWN || steps.some(held => held.id === step.id))) put(step);
+      toldMs = null;
+    },
+    takeFolderStep(text) {
+      const step = steps.length < MOST_STEPS_SHOWN ? folderStep(text, steps.length + 1, elapsed()) : null;
+      if (step) put(step);
+    },
+    record() {
+      if (!steps.length) return null;
+      const ms = toldMs === null ? elapsed() : toldMs;
+      return { ms, steps: steps.map(step => OPEN_STEP_STATES.has(step.state)
+        ? { ...step, state: 'stopped', ms: Math.max(0, ms - step.start_ms) } : step) };
+    },
+  };
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = {
+    STEP_STATE_WORDS, stepLink, usableStep, usableSteps, durationText, workedForText, stepTimeText, stepResultsText,
+    createStepList,
+  };
+}

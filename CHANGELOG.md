@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **The steps of a reply**: a line above a reply says how long it has been worked on, and opens a **Summary** of each step
+  that really ran: searches with their words, pages with their site, and what failed or was refused. It stays with the saved
+  reply and is in the JSON export. Arty tells its own steps. See [chat](docs/chat.md#the-steps-of-a-reply).
+- **Continue in ArtyBox**: with an ArtyBox address set by an admin under **Settings > Connections**, a chat has a button that
+  hands its visible words to ArtyBox in a new tab, only after a click. Off by default. See
+  [chat](docs/chat.md#continue-in-artybox).
 - **Only the tools a request needs**: a chat turn sends the tool groups its words call for, plus a short list the
   model can load more from, which saves tokens. On by default; turn it off under **Settings > Tools**, per account
   or (admins) for the whole server.

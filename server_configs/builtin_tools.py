@@ -28,6 +28,7 @@ import piper_tts
 import remote_rules
 import screen_look
 import shell_tool
+import step_notes
 import tool_selection
 import user_data
 import web_search
@@ -495,6 +496,7 @@ class ToolContext:
     check_answer: Callable[[list[dict]], Awaitable[str | None]] | None = None
     keep_answer: Callable[[dict], None] | None = None
     ends_reply_with: str = ""
+    tells_steps: bool = False
 
     async def emit(self, event: dict) -> None:
         if self.events is not None:
@@ -587,6 +589,8 @@ async def wait_for_approval(ctx: ToolContext, tool: str, shown: str, what: str, 
                 f"{shell_tool.APPROVAL_TIMEOUT_SECONDS // 60} minutes, so it was not run")
     if not decision:
         return f"error: the user rejected {what}, so it was not run"
+    if getattr(ctx, "tells_steps", False):
+        await ctx.emit({step_notes.APPROVED_EVENT: True})
     read_rights_again(ctx)
     if _is_for_admins(tool) and not ctx.may_use_host_tools:
         return f"error: this account is no longer an admin account, so {what} was not run"
@@ -885,7 +889,8 @@ async def _deep_research(args: dict, ctx: ToolContext) -> str:
     async def chat_fn(prompt: str) -> str:
         return await _model_reply(prompt, ctx, checked=query)
 
-    return await deep_research.research(query, chat_fn, getattr(ctx, "sources", None))
+    telling = {"tell": ctx.emit} if getattr(ctx, "tells_steps", False) else {}
+    return await deep_research.research(query, chat_fn, getattr(ctx, "sources", None), **telling)
 
 
 def _ctx_endpoint(ctx: ToolContext):

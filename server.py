@@ -49,6 +49,7 @@ import arty_cli_remote
 import arty_devices
 import arty_live
 import arty_memory
+import artybox_link
 import ask_user
 import auth
 import auth_routes
@@ -194,6 +195,7 @@ app.include_router(arty_memory.router)
 app.include_router(arty_live.router)
 app.include_router(arty_live.wait_router)
 app.include_router(desktop_updates.router)
+app.include_router(artybox_link.router)
 app.include_router(desktop_files.router)
 app.include_router(preview_frame.router)
 addons.install(app)

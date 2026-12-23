@@ -56,7 +56,8 @@ function newPage(overrides = {}) {
     refreshSidebar: nothing, onChatChanged: nothing, currentChatControls: () => ({}), closeSettings: nothing,
     showSessionControls: nothing, showModelChoice: nothing, offersArty: () => false, isAutoChoice: () => false,
     removedAnswers: new Set(), addKeptAnswers: () => false, currentProjectId: () => '', takePendingFolderId: () => '',
-    citedSources: () => [], linkCitations: nothing, closePreview: nothing, toolsSwitchedOnHere: new Set(),
+    citedSources: () => [], linkCitations: nothing, showSavedSteps: nothing,
+    showLiveSteps: () => ({ take: nothing, takeFolderStep: nothing, moveInto: nothing, record: () => null, end: nothing }), closePreview: nothing, toolsSwitchedOnHere: new Set(),
     ...overrides,
   };
   page.window = { addEventListener: (name, listener) => { page.windowListeners[name] = listener; } };

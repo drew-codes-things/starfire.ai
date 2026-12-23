@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 import httpx
 
 import citations
+import reply_steps
+import step_notes
 import web_search
 from mcp_oauth import is_public_address
 from public_fetch import public_only_client
@@ -169,14 +171,25 @@ def _numbered_blocks(result: dict, page: str, ledger: citations.Ledger) -> str:
         blocks.append(f"{labelled}\n{citations.passage_line(passage)}")
     return "\n\n".join(blocks)
 
-async def research(query: str, chat_fn, ledger: citations.Ledger | None = None) -> str:
+async def _say_nothing(note: dict) -> None:
+    return None
+
+async def _read_and_tell(client: httpx.AsyncClient, number: int, url: str, tell) -> str:
+    await tell(step_notes.page_note(number, url, reply_steps.RUNNING))
+    page = await _fetch_page(client, url)
+    await tell(step_notes.page_note(number, url, reply_steps.DONE if page else reply_steps.FAILED))
+    return page
+
+async def research(query: str, chat_fn, ledger: citations.Ledger | None = None, tell=_say_nothing) -> str:
     ledger = ledger or citations.Ledger()
+    await tell(step_notes.search_note(query))
     results = await web_search.search(query, max_results=MAX_SOURCES)
+    await tell(step_notes.search_note(query, results))
     if not results:
         return "No search results found for that query - can't do research without sources."
 
     async with _public_client() as client:
-        pages = [await _fetch_page(client, r["url"]) for r in results]
+        pages = [await _read_and_tell(client, number, r["url"], tell) for number, r in enumerate(results)]
 
     sources_block = "\n\n".join(_numbered_blocks(r, page, ledger) for r, page in zip(results, pages))
 
@@ -188,4 +201,7 @@ async def research(query: str, chat_fn, ledger: citations.Ledger | None = None) 
         "End with a 'Sources' list of the titles and URLs used. If the sources don't actually "
         "answer the question, say so plainly rather than guessing."
     )
-    return await chat_fn(prompt)
+    await tell(step_notes.report_note(reply_steps.RUNNING))
+    report = await chat_fn(prompt)
+    await tell(step_notes.report_note(reply_steps.DONE))
+    return report

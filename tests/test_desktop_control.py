@@ -665,7 +665,7 @@ def test_a_remote_model_through_a_local_connection_is_never_offered_the_tool(app
 
 @pytest.mark.parametrize("model", ["gpt-oss:120b-cloud", "qwen3-coder:480b-cloud", "glm-4.6:cloud", "GPT-OSS:20B-CLOUD"])
 def test_a_cloud_model_through_a_home_connection_is_never_offered_the_tool(app, offered, model):
-    home = routes.endpoints.add("http://192.168.1.20:11434", kind="ollama")
+    home = routes.endpoints.add("http://192.168.77.20:11434", kind="ollama")
     chat(login(app, "admin@example.com"), home.id, model=model, tools=["manage_notes"], desktop_control=True,
          desktop_screen=True)
     run = offered[0]

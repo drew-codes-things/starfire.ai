@@ -47,7 +47,7 @@ function looksAgainLater(session) {
 }
 
 function followSession(session) {
-  if (!looksAgainLater(session)) followRunningReply(session.running_reply);
+  if (!looksAgainLater(session)) followRunningReply(session.running_reply, session.running_reply_ms);
 }
 
 function adoptSession(session) {

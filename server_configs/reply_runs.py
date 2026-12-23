@@ -15,6 +15,7 @@ import account_work
 import work_scope
 from chat_stream import _sse_line
 from citations import cited_sources
+from reply_steps import STEPS_FIELD, StepsSoFar
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ BROKE_OFF = "the reply broke off on the server"
 KEEP_STOPPED_TURNS_SECONDS = 600
 MAX_STOPPED_TURNS_PER_ACCOUNT = 50
 RECHECK_SECONDS = 1.0
+MILLISECONDS = 1000
 SHORTEST_RECHECK_SECONDS = 0.05
 
 
@@ -72,6 +74,7 @@ class ReplyRun:
     watcher: asyncio.Task | None = None
     on_finished: Callable[["ReplyRun", bool], None] | None = None
     work: account_work.Work | None = None
+    elapsed_ms: Callable[[], int] = lambda: 0
 
     @property
     def finished(self) -> bool:
@@ -119,6 +122,7 @@ def answered_reply(chunks: list[bytes], model: str, endpoint_id: str = "") -> di
 def _reply_so_far(chunks: list[bytes], model: str, endpoint_id: str) -> dict:
     parts: list[str] = []
     sources: list = []
+    steps = StepsSoFar()
     reply = {"role": "assistant", "model": model, **({"endpointId": endpoint_id} if endpoint_id else {})}
     for event in _events(chunks):
         if isinstance(event.get("delta"), str):
@@ -134,8 +138,11 @@ def _reply_so_far(chunks: list[bytes], model: str, endpoint_id: str) -> dict:
         if event.get("untrusted_read"):
             reply["untrustedRead"] = True
         note_question(reply, event)
+        steps.take(event)
     if cited := cited_sources("".join(parts), sources):
         reply["sources"] = cited
+    if kept := steps.kept():
+        reply[STEPS_FIELD] = kept
     return {**reply, "content": "".join(parts), "created": datetime.now(timezone.utc).isoformat()}
 
 
@@ -298,6 +305,8 @@ class ReplyRuns:
                                  "wait for one to finish or stop it")
         run = ReplyRun(id=uuid.uuid4().hex, user_id=user_id, session_id=session_id, reply_index=reply_index,
                        turn_id=turn_id, on_finished=on_finished)
+        started_at = self.clock()
+        run.elapsed_ms = lambda: max(0, round((self.clock() - started_at) * MILLISECONDS))
         self._runs[run.id] = run
         if hold:
             self.release_chat(hold)

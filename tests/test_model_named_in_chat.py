@@ -34,12 +34,12 @@ REMOTE_QUESTION = "Which one did you mean: Qwen3.6 35B, Qwen3.6 35B Unfiltered o
 
 @pytest.fixture
 def listings(app, monkeypatch):
-    local = routes.endpoints.add("http://192.168.1.60:8080/v1", kind="api-key", label="Engine")
+    local = routes.endpoints.add("http://192.168.77.60:8080/v1", kind="api-key", label="Engine")
     far = routes.endpoints.add("https://remote-a.example.com/v1", kind="api-key", label="Far")
     real_client = httpx.AsyncClient
 
     def answer(request):
-        names = ON_THE_ENGINE if request.url.host == "192.168.1.60" else ON_THE_FAR_SERVER
+        names = ON_THE_ENGINE if request.url.host == "192.168.77.60" else ON_THE_FAR_SERVER
         return httpx.Response(200, json={"data": [{"id": name} for name in names]})
 
     def client(*args, **kwargs):
@@ -392,7 +392,7 @@ WHICH_27B = f"Which one did you mean: {LIVE_LABELS[Q2]} or {LIVE_LABELS[HERETIC]
 
 @pytest.fixture
 def live_names(app, monkeypatch):
-    local = routes.endpoints.add("http://192.168.1.60:8080/v1", kind="api-key", label="Engine")
+    local = routes.endpoints.add("http://192.168.77.60:8080/v1", kind="api-key", label="Engine")
     real_client = httpx.AsyncClient
 
     def answer(request):

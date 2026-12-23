@@ -23,6 +23,8 @@ USAGE_IN_STREAM = {"include_usage": True}
 REPLY_TOO_LONG = "too_long"
 IDENTITY_ENCODING = "identity"
 ARTY_CHAT_ID_HEADER = "X-Arty-Chat-Id"
+ARTY_STEPS_HEADER = "X-Arty-Steps"
+ARTY_STEPS_KIND = "arty_steps"
 CONNECT_PHASE_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 class BrokenOffAfterSending(str):
@@ -468,6 +470,10 @@ def _refusal_text(body: bytes) -> str:
         text = _error_message(parsed["error"])
     return text[:MAX_ERROR_CHARS] or NO_ERROR_DETAILS
 
+def _arty_steps_in(sent) -> dict:
+    told = sent if isinstance(sent, dict) else {}
+    return {name: told[name] for name in ("step", "timeline") if isinstance(told.get(name), dict)}
+
 async def _iter_openai(client: httpx.AsyncClient, url: str, headers: dict, payload: dict,
                        max_bytes: int | None = None):
     async with client.stream("POST", url, headers=headers, json=payload) as r:
@@ -505,6 +511,8 @@ async def _iter_openai(client: httpx.AsyncClient, url: str, headers: dict, paylo
                 return
             reported_usage = obj.get("usage") or reported_usage
             reported_timings = obj.get("timings") or reported_timings
+            if ARTY_STEPS_HEADER in headers and (steps := _arty_steps_in(obj.get("arty"))):
+                yield (ARTY_STEPS_KIND, steps)
             choices = shapes.items(obj.get("choices"), "choice list")
             if not choices:
                 continue
@@ -614,12 +622,13 @@ async def wait_for_a_busy_card(seconds: float) -> None:
 
 async def _stream_waiting_out_a_busy_card(base_url: str, api_key: str | None, model: str, messages: list[dict],
                                           system: str | None, options: dict | None, tools: list[dict] | None,
-                                          think: bool | None, max_bytes: int | None, chat_id: str = ""):
+                                          think: bool | None, max_bytes: int | None, chat_id: str = "",
+                                          arty_steps: bool = False):
     for attempt in range(BUSY_CARD_RETRIES + 1):
         heard_output = False
         busy = None
         async for kind, payload in _stream_from(base_url, api_key, model, messages, system, options, tools, think,
-                                                max_bytes, chat_id):
+                                                max_bytes, chat_id, arty_steps):
             if kind == "error" and not heard_output and is_a_busy_card(payload) and attempt < BUSY_CARD_RETRIES:
                 busy = payload
                 break
@@ -635,12 +644,13 @@ async def _stream_waiting_out_a_busy_card(base_url: str, api_key: str | None, mo
 
 async def stream_chat_once(base_url: str, api_key: str | None, model: str, messages: list[dict],
                            system: str | None, options: dict | None, tools: list[dict] | None = None,
-                           think: bool | None = None, max_bytes: int | None = None, chat_id: str = ""):
+                           think: bool | None = None, max_bytes: int | None = None, chat_id: str = "",
+                           arty_steps: bool = False):
     messages = without_length_limit_notes(messages)
     is_the_main = is_the_main_on_its_engine(base_url, model)
     heard_output = False
     async for kind, payload in _stream_waiting_out_a_busy_card(base_url, api_key, model, messages, system, options,
-                                                               tools, think, max_bytes, chat_id):
+                                                               tools, think, max_bytes, chat_id, arty_steps):
         if kind == "error" and is_the_main and not heard_output and is_a_model_failure(payload):
             logger.warning("%s failed before writing anything (%s); no other model answers in its place", model, payload)
             yield (kind, main_down_text(payload))
@@ -650,7 +660,8 @@ async def stream_chat_once(base_url: str, api_key: str | None, model: str, messa
 
 async def _stream_from(base_url: str, api_key: str | None, model: str, messages: list[dict],
                        system: str | None, options: dict | None, tools: list[dict] | None = None,
-                       think: bool | None = None, max_bytes: int | None = None, chat_id: str = ""):
+                       think: bool | None = None, max_bytes: int | None = None, chat_id: str = "",
+                       arty_steps: bool = False):
     if arty_account.is_refused(base_url, model):
         logger.info("%s: refused an Arty request from an account that isn't an active admin", model)
         yield ("error", arty_account.OWNER_ONLY)
@@ -660,6 +671,8 @@ async def _stream_from(base_url: str, api_key: str | None, model: str, messages:
     headers = {**build_headers(api_key, base_url), **arty_account.account_headers(base_url, model)}
     if chat_id:
         headers = {**headers, ARTY_CHAT_ID_HEADER: chat_id}
+    if arty_steps:
+        headers = {**headers, ARTY_STEPS_HEADER: "1"}
     if max_bytes is not None:
         headers = {**headers, "Accept-Encoding": IDENTITY_ENCODING}
     tools_param = build_tools_param(tools or [], base_url)
@@ -706,14 +719,18 @@ async def _stream_from(base_url: str, api_key: str | None, model: str, messages:
             yield ("error", BrokenOffAfterSending(e))
 
 async def stream_chat(base_url: str, api_key: str | None, model: str, messages: list[dict],
-                       system: str | None, options: dict | None, chat_id: str = ""):
+                       system: str | None, options: dict | None, chat_id: str = "", arty_steps: bool = False):
     wrote_an_answer = False
-    async for kind, payload in stream_chat_once(base_url, api_key, model, messages, system, options, chat_id=chat_id):
+    steps_argument = {"arty_steps": True} if arty_steps else {}
+    async for kind, payload in stream_chat_once(base_url, api_key, model, messages, system, options, chat_id=chat_id,
+                                                **steps_argument):
         if kind == "delta":
             wrote_an_answer = wrote_an_answer or bool(payload.strip())
             yield _sse_line({"delta": payload})
         elif kind == "usage":
             yield _sse_line({"usage": payload})
+        elif kind == ARTY_STEPS_KIND:
+            yield _sse_line({ARTY_STEPS_KIND: payload})
         elif kind == CUT_OFF_KIND:
             for event in cut_off_events(payload, wrote_an_answer):
                 yield _sse_line(event)

@@ -52,3 +52,7 @@ def test_the_inline_theme_scripts_are_allowed_by_their_exact_hash_and_nothing_el
     assert len(hashes) == len(set(hashes)) >= 1
     policy = directives(security_headers.content_security_policy(static))
     assert policy["script-src"] == ["'self'", *hashes]
+
+
+def test_a_page_may_keep_the_tab_it_opened_so_a_chat_can_be_handed_to_artybox():
+    assert "cross-origin-opener-policy" not in build_app().get("/login.html").headers

@@ -16,7 +16,8 @@ APP_JS_PARTS = ["appState.js", "artyLiveLogic.js", "artyLive.js", "chatMessages.
                 "settingsSystem.js", "compare.js", "palette.js",
                 "threadsLogic.js", "threads.js", "app.js"]
 WORKSPACE_JS_PARTS = ["workspaceCore.js", "sidebar.js", "sidebarMenus.js", "projects.js", "chatManagement.js", "prompts.js",
-                      "modelPicker.js", "chatControls.js", "composerTools.js", "attachments.js", "composerPopup.js",
+                      "modelPicker.js", "chatControls.js", "artyboxContinueLogic.js", "artyboxContinue.js",
+                      "composerTools.js", "attachments.js", "composerPopup.js",
                       "voiceCall.js", "workspace.js"]
 APP_SCRIPTS = [*APP_JS_PARTS, *WORKSPACE_JS_PARTS, "uiLogic.js", "login.js", "setup.js",
                "previewLogic.js", "previewPanel.js", "passkeyLogic.js", "passkeyLogin.js", "settingsPasskeys.js"]

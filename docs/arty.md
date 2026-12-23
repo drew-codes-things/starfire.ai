@@ -88,6 +88,13 @@ How to link them:
 Arty works without the other two. Arty CLI needs Arty. starfire.ai works with other models on its own, but its
 **Arty devices**, **Arty CLI**, **Arty memory** and **Arty later** pages need Arty.
 
+## The steps of a reply
+
+On the Arty connection starfire sends the header `X-Arty-Steps: 1` with a chat, and shows the steps Arty tells as they come, in the
+[Summary panel](chat.md#the-steps-of-a-reply). An Arty that does not know the header answers as before, and starfire then shows its own
+steps. No other connection gets the header, and steps that another connection sends are ignored. starfire checks
+Arty's steps like its own: secrets, private addresses and words of the system prompt are left out.
+
 ## Looking at your screen
 
 With the Arty Desktop link on, an admin can ask the chat to "look at my discord": Arty asks you to Allow a screenshot and the model sees it. If ArtyEngine says the chat model cannot see pictures, a vision model on the same connection or on a connection inside the home network (never a `remote/` model, an outside connection, or one under Arty's rules) describes the screenshot instead, and the step line names it; if there is none, nothing is captured and the chat says so. See [Set up starfire Desktop](../desktop/README.md#set-up-starfire-desktop).
