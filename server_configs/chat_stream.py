@@ -7,7 +7,12 @@ import re
 import httpx
 
 import arty_account
+import server_events
+import user_data
 import work_scope
+from config import config
+from connection_health import MAX_MODEL_ID_CHARS
+from error_scrubbing import without_saved_credentials
 from main_model import main_model
 from helper_tasks import thinks_by_default
 from ollama_runner import fixed_context, for_runner
@@ -57,6 +62,7 @@ CONNECT_TIMEOUTS = (httpx.ConnectTimeout, httpx.PoolTimeout)
 OUTPUT_KINDS = ("delta", "tool_calls")
 SERVER_FAULT_STATUS = 500
 REFUSED_STATUS = re.compile(r"^Ollama (\d{3}):")
+ANSWERED_STATUS = re.compile(r"^(?:Ollama |Anthropic )?(\d{3}): ")
 WINDOW_OVERFLOW = re.compile(r"context (size|length|window)|exceed_context_size|longer than the context", re.IGNORECASE)
 
 ROLE_FIELD = "role"
@@ -614,6 +620,34 @@ def is_a_model_failure(failure) -> bool:
         return int(refused.group(1)) >= SERVER_FAULT_STATUS
     return str(failure).startswith("Ollama:") or isinstance(failure, BrokenOffAfterSending)
 
+def failure_facts(failure) -> dict:
+    answered = ANSWERED_STATUS.match(str(failure))
+    if answered:
+        return {"kind": "refused", "status": int(answered.group(1))}
+    if isinstance(failure, (TimedOut, NeverReachedInTime)):
+        return {"kind": "timed_out"}
+    if isinstance(failure, NeverReachedServer):
+        return {"kind": "unreachable"}
+    return {"kind": "broke_off" if isinstance(failure, BrokenOffAfterSending) else "failed"}
+
+def failed_connection(error: httpx.HTTPError) -> str:
+    if isinstance(error, CONNECT_TIMEOUTS):
+        return NeverReachedInTime(error)
+    if isinstance(error, CONNECT_PHASE_ERRORS):
+        return NeverReachedServer(error)
+    return TimedOut(error) if isinstance(error, httpx.TimeoutException) else BrokenOffAfterSending(error)
+
+def announce_model_error(account_id: str | None, provider: str, model: str, facts: dict, detail: str) -> None:
+    server_events.publish(server_events.MODEL_ERROR,
+                          {"account_id": account_id, "provider": provider, "model": model[:MAX_MODEL_ID_CHARS],
+                           **facts},
+                          lambda: {"error": without_saved_credentials(detail, config.data_dir)})
+
+def _announce_failed_call(base_url: str, model: str, failure) -> None:
+    if failure != arty_account.OWNER_ONLY and not work_scope.refusal_to_go_on():
+        announce_model_error(user_data.current_user_id.get(), _detect_provider(base_url), model,
+                             failure_facts(failure), str(failure))
+
 def is_a_busy_card(failure) -> bool:
     return isinstance(failure, str) and bool(BUSY_CARD.search(failure))
 
@@ -651,6 +685,8 @@ async def stream_chat_once(base_url: str, api_key: str | None, model: str, messa
     heard_output = False
     async for kind, payload in _stream_waiting_out_a_busy_card(base_url, api_key, model, messages, system, options,
                                                                tools, think, max_bytes, chat_id, arty_steps):
+        if kind == "error":
+            _announce_failed_call(base_url, model, payload)
         if kind == "error" and is_the_main and not heard_output and is_a_model_failure(payload):
             logger.warning("%s failed before writing anything (%s); no other model answers in its place", model, payload)
             yield (kind, main_down_text(payload))
@@ -709,14 +745,8 @@ async def _stream_from(base_url: str, api_key: str | None, model: str, messages:
                 }
                 async for item in _iter_openai_asking_for_usage(client, url, headers, payload, max_bytes):
                     yield item
-        except CONNECT_TIMEOUTS as e:
-            yield ("error", NeverReachedInTime(e))
-        except CONNECT_PHASE_ERRORS as e:
-            yield ("error", NeverReachedServer(e))
-        except httpx.TimeoutException as e:
-            yield ("error", TimedOut(e))
         except httpx.HTTPError as e:
-            yield ("error", BrokenOffAfterSending(e))
+            yield ("error", failed_connection(e))
 
 async def stream_chat(base_url: str, api_key: str | None, model: str, messages: list[dict],
                        system: str | None, options: dict | None, chat_id: str = "", arty_steps: bool = False):

@@ -105,7 +105,8 @@ chat, and nothing else: no files or pictures, no steps, no system prompt and no 
 address and nowhere else. starfire tells you whether ArtyBox took the chat, refused it, or did not answer.
 
 - The newest 59 messages go along, with at most 200,000 characters. A message over 20,000 characters is cut short. The page says when
-  something was left out.
+  something was left out. The notice that a reply hit the length limit is starfire's own and is not sent.
+- starfire waits two minutes for ArtyBox to be ready, and two more for its answer. Then it says that ArtyBox did not answer.
 - Only an address that a browser can open can be saved. The browser must allow starfire to open a tab. starfire Desktop opens links in your browser, which cannot take the chat from the app, so
   use starfire in a browser for this.
 - A reverse proxy in front of starfire or ArtyBox must not add `Cross-Origin-Opener-Policy: same-origin`: it cuts the link between the two tabs.
@@ -307,6 +308,13 @@ Settings → Usage shows estimated token counts and cost, today and all-time, br
 model. Token counts are estimated (~4 chars/token) and cost is looked up from a small static
 price table for known hosted models - not a substitute for your provider's own billing page,
 but enough to see where usage is trending. Ollama/local models always show $0.
+
+Admins also have **Settings → Analytics**: replies, tokens and errors of all accounts together, per model and per day (UTC)
+for the last 7, 30 or 90 days, without message text or account names. Replies and tokens come from the same estimates as the
+Usage tab, which keeps the latest 5000 entries of each account and loses them when the account is deleted; automations and
+app keys are not in them. Errors are counted from this version on and do include automations and app keys, so a model
+can show errors without replies. Failed calls to a model that no connection lists, and to any model beyond the first 200 of a
+day, are counted together as "(other models)".
 
 ## Projects
 

@@ -26,6 +26,10 @@
   removed with the project). The passages a reply cited are kept in `chat_sessions.json` and stay there after the
   document or its project is deleted, until the chat is deleted. The [steps of a reply](chat.md#the-steps-of-a-reply) are
   kept there too: short labels, search words and page addresses, never the system prompt or a key. They go with the reply.
+- `data/outgoing_webhooks.json` - webhooks made under Settings → Webhooks (`chmod 600`); the address and the signing secret
+  are encrypted with the same key as `api_keys.json`. It is left out of backups.
+- `data/webhook_deliveries.json` - the last 50 deliveries of each webhook: event, time, tries and result, never what was sent.
+- `data/model_errors.json` - how many calls to each model failed on each of the last 90 days, for Settings → Analytics.
 - `data/artybox.json` - the address for **Continue in ArtyBox**; non-secret, and every signed-in account that may chat can read it.
 - `data/comfyui_config.json` / `data/piper_config.json` / `data/custom_workflows.json` - local
   image/audio/video generation config (see [local generation](media-generation.md)); non-secret, no API keys

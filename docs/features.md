@@ -23,6 +23,8 @@
   (IMAP/SMTP with an app password: browse/read/send/reply/archive, rules that act on new mail
   automatically, plus on-demand AI summarize/urgency-check/draft-reply), both usable by the
   model as tools too
+- Outgoing webhooks for new chats, finished replies, new accounts and model errors, signed and tried again, and an
+  analytics page for admins without message text
 - Notes and checklists with due dates, repeat, pinning, labels, and reusable templates -
   usable by the model as a tool too
 - Fully local image/audio/video generation (ComfyUI/Piper, no API key, no hosted moderation)

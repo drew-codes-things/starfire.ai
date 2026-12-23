@@ -4,8 +4,9 @@ const ARTYBOX_CONTINUE = { ready: 'artybox.continue.ready', offer: 'artybox.cont
 const ARTYBOX_CONTINUE_VERSION = 1;
 const ARTYBOX_LIMITS = { messages: 59, messageChars: 20000, allChars: 200000, titleChars: 120 };
 const ARTYBOX_READY_WAIT_MS = 2 * 60 * 1000;
-const ARTYBOX_ANSWER_WAIT_MS = 10 * 60 * 1000;
+const ARTYBOX_ANSWER_WAIT_MS = 2 * 60 * 1000;
 const ARTYBOX_CLOSED_CHECK_MS = 1000;
+const artyBoxModelWords = typeof withoutCutOffNote === 'function' ? withoutCutOffNote : require('./uiLogic.js').withoutCutOffNote;
 const LEADING_HALF_CHARACTER = /[\uD800-\uDBFF]$/;
 const ARTYBOX_OUTCOMES = {
   taken: { text: 'ArtyBox took this chat.', kind: 'info' },
@@ -26,7 +27,7 @@ function cutText(text, limit) {
 function visibleMessages(messages) {
   return messages
     .filter(message => message && (message.role === 'user' || message.role === 'assistant'))
-    .map(message => ({ role: message.role, content: message.role === 'user' ? message.display ?? message.content : message.content }))
+    .map(message => ({ role: message.role, content: message.role === 'user' ? message.display ?? message.content : artyBoxModelWords(message.content) }))
     .filter(message => typeof message.content === 'string' && message.content.trim());
 }
 

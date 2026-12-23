@@ -15,6 +15,7 @@ const SETTINGS_TAB_LISTS = {
   localgen: ['workflowList'],
   accounts: ['accountList', 'appKeyList'],
   roles: ['roleList'],
+  webhooks: ['webhookList'],
 };
 
 const SETTINGS_TAB_LOADERS = {
@@ -35,6 +36,8 @@ const SETTINGS_TAB_LOADERS = {
   hardware: () => { refreshHardware(); refreshOllamaStatus(); },
   accounts: () => { refreshAccounts(); refreshAppKeys(); },
   roles: () => { refreshRoles(); },
+  webhooks: () => { refreshWebhooks(); },
+  analytics: () => { refreshAnalytics(); },
 };
 
 function showSettingsTab(tab) {

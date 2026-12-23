@@ -51,6 +51,43 @@ end of a run can make the model answer the same change twice.
 
 There is no script check: starfire has no sandbox that would be safe for running a script unattended.
 
+## Outgoing webhooks
+
+The section above is about calls that come in. Under **Settings → Webhooks** an admin can also make starfire call another
+address when something happens, for every account. Nothing is sent until an admin adds a webhook.
+
+| Event | When | Always sent | Only with **Include private text** |
+|---|---|---|---|
+| `chat.created` | a chat is made or cloned; imports do not count | `account_id`, `chat_id` | `title` |
+| `reply.finished` | a reply in a saved chat is complete; temporary chats, automations and app keys do not count | `account_id`, `chat_id`, `provider`, `model`, `duration_ms` | `question`, `reply` |
+| `user.created` | an admin adds an account in the app | `account_id`, `role` | `name`, `email` |
+| `model.error` | a model call failed, or a chat was refused because its connection is offline | `account_id`, `provider`, `model`, `kind`, and `status` when the server answered one | `error`, which can quote the chat; saved keys, tokens and passwords in it are replaced by `__secret_removed__` |
+
+Each call is a POST with `{"id", "event", "created", "data"}` as JSON. **Include private text** hands the text of every
+account to that address, so tick it only for a place you trust with it. The **test** button sends `webhook.test` once.
+
+**Checking the signature**: the secret is shown once, when the webhook is made or gets a new secret. The header
+`X-Starfire-Signature` is `sha256=` and the hex HMAC-SHA256, with the secret as the key, of the `X-Starfire-Timestamp`
+header, a dot and the raw body. Refuse calls with an old timestamp. `X-Starfire-Delivery` is the same for every try of
+one delivery, so use it to skip repeats.
+
+```python
+expected = "sha256=" + hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+hmac.compare_digest(expected, signature)
+```
+
+**Tries**: any 2xx answer within 10 seconds counts as delivered. No answer, a 5xx, 408, 425 or 429 is tried again after
+10 seconds, 1 minute, 5 minutes and 30 minutes. Other answers are final, and redirects are not followed. The **log**
+button lists the last 50 deliveries of a webhook, without what was sent. Waiting tries are kept in memory only: a restart
+drops them and the log says so. At most 100 deliveries wait for one webhook, 2 of them are sent
+at once so that a slow receiver does not hold up the others, and there can be 20 webhooks.
+
+**Private and local addresses** are refused when the webhook is saved and again at every call, also when a public name
+later points at one. IPv6 addresses that can stand for a private one (IPv4-compatible, NAT64 `64:ff9b::/96` and site-local)
+count as private. Tick **Allow a private or local address** for a receiver on your own network.
+
+Webhooks are left out of backups, because their addresses and secrets are credentials; add them again after moving.
+
 ### Going back to a version without watches
 
 An older version leaves webhook automations alone, also one that waits for its retry. It does not know watches, so it

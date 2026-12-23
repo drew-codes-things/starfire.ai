@@ -55,6 +55,7 @@ import ollama_manager
 import pc_session
 import permissions
 import screen_look
+import server_events
 import shell_tool
 import task_scheduler
 import thread_tracking
@@ -72,7 +73,7 @@ from project_store import Project, ProjectDocuments, with_instructions
 from reply_runs import (ChatHold, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, answered_reply,
                         finished_reply)
 from generation_quota import GenerationQuota
-from chat_stream import _sse_line, fixed_context_for, stream_chat
+from chat_stream import _sse_line, announce_model_error, fixed_context_for, stream_chat
 import main_model as main_model_setting
 from main_model import main_model
 from config import config
@@ -383,6 +384,8 @@ def _may_chat_through(state) -> bool:
 def _checked_long_ago(state) -> bool:
     return connection_health.clock() - state.last_checked >= FRESH_CHECK_SECONDS
 
+CONNECTION_OFFLINE = 503
+
 async def _require_connection_up(endpoint) -> None:
     state = connection_health.state(endpoint.id)
     if state is None:
@@ -396,7 +399,7 @@ async def _require_connection_up(endpoint) -> None:
         if _may_chat_through(state):
             return
     minutes = max(0, int((connection_health.clock() - state.last_checked) // 60))
-    raise HTTPException(503, f"{_connection_label(endpoint)} is offline ({state.why_down()}, last checked "
+    raise HTTPException(CONNECTION_OFFLINE, f"{_connection_label(endpoint)} is offline ({state.why_down()}, last checked "
                              f"{minutes} min ago); pick another model or try again later")
 
 def _may_offer(state, model: str) -> bool:
@@ -2410,6 +2413,27 @@ def _save_finished_reply(model: str, written_under_arty_s_rules: bool = False, e
                                       run_id=run.id)
     return save
 
+def _announcing_the_reply(save, provider: str, model: str, endpoint_id: str):
+    def finish(run, completed: bool) -> None:
+        save(run, completed)
+        reply = finished_reply(run.chunks, model, endpoint_id) if completed else None
+        chat = _chat_of(run) if reply else None
+        if chat:
+            server_events.publish(
+                server_events.REPLY_FINISHED,
+                {"account_id": run.user_id, "chat_id": run.session_id, "provider": provider, "model": reply["model"],
+                 "duration_ms": run.elapsed_ms()},
+                lambda: {"question": _question_in(chat, run.reply_index), "reply": reply["content"]})
+    return finish
+
+def _chat_of(run):
+    with user_data.run_as(run.user_id):
+        return chat_sessions.get(run.session_id)
+
+def _question_in(chat, reply_index: int) -> str:
+    asked = chat.messages[reply_index - 1:reply_index] if reply_index > 0 else []
+    return _message_words(asked[0]) if asked else ""
+
 def _closing_the_mark(save):
     def finish(run, completed: bool) -> None:
         save(run, completed)
@@ -2662,8 +2686,10 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
             _reply_stopped_line))
     try:
         run = reply_runs.start(owner, body.session_id, body.reply_index, _while_the_account_is_open(generator, owner),
-                               _closing_the_mark(thread_tracking.tracking(_save_finished_reply(
-                                   model, written_under_arty_s_rules=ruled is not None, endpoint_id=endpoint.id))),
+                               _announcing_the_reply(
+                                   _closing_the_mark(thread_tracking.tracking(_save_finished_reply(
+                                       model, written_under_arty_s_rules=ruled is not None, endpoint_id=endpoint.id))),
+                                   endpoint.provider, model, endpoint.id),
                                turn_id=body.turn_id, hold=hold, reason_to_close=_reason_to_close(owner, sign_in.is_current),
                                recheck_seconds=ACCOUNT_RECHECK_SECONDS)
     except TurnStopped:
@@ -2775,7 +2801,10 @@ async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_kee
         await _require_connection_up(endpoint)
         if not pick:
             await _require_listed_model(endpoint, model)
-    except HTTPException:
+    except HTTPException as refused:
+        if refused.status_code == CONNECTION_OFFLINE:
+            announce_model_error(user_data.current_user_id.get(), endpoint.provider, model, {"kind": "offline"},
+                                 str(refused.detail))
         _give_back_generation()
         raise
     api_key = _api_key_for(endpoint.id, endpoint.provider)
@@ -2968,6 +2997,11 @@ def _imported_chat(item: dict) -> dict | None:
 async def list_chat_sessions(q: str = "", archived: bool = False):
     return {"sessions": [_session_summary(s) for s in chat_sessions.list(query=q, archived=archived)]}
 
+def _announce_new_chat(session) -> None:
+    server_events.publish(server_events.CHAT_CREATED,
+                          {"account_id": user_data.current_user_id.get(), "chat_id": session.id},
+                          lambda: {"title": session.title})
+
 @router.post("/chat/sessions")
 async def create_chat_session(body: CreateChatSessionBody):
     parent = chat_sessions.get(body.parent_session_id) if body.parent_session_id else None
@@ -2978,6 +3012,7 @@ async def create_chat_session(body: CreateChatSessionBody):
                                   project_id=project_id,
                                   parent_session_id=body.parent_session_id, branch_point=body.branch_point,
                                   untrusted_content=_chat_read_untrusted_content_before(body.parent_session_id))
+    _announce_new_chat(session)
     return {**_session_summary(session), "messages": session.messages}
 
 @router.get("/chat/sessions/export")
@@ -3028,6 +3063,7 @@ async def clone_chat_session(session_id: str):
     session = chat_sessions.clone(session_id)
     if not session:
         raise HTTPException(404, "session not found")
+    _announce_new_chat(session)
     return _session_summary(session)
 
 @router.get("/chat/sessions/{session_id}")
@@ -3944,7 +3980,8 @@ def _chunks_then_close(handle):
 
 MCP_SERVERS_FILE = "mcp_servers.json"
 CREDENTIAL_FILE_OR_COPY = re.compile(
-    r"\.?(?:\.key|\.env|sessions\.json|api_keys\.json|app_keys\.json|passkeys\.json|mcp_servers\.json)(?:[.~_-].*)?", re.S)
+    r"\.?(?:\.key|\.env|sessions\.json|api_keys\.json|app_keys\.json|passkeys\.json|mcp_servers\.json|"
+    r"outgoing_webhooks\.json)(?:[.~_-].*)?", re.S)
 
 DOT_SEGMENTS = frozenset({os.curdir, os.pardir})
 ARCHIVE_SEPARATORS = re.compile(r"[\\/]")

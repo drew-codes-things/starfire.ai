@@ -318,6 +318,8 @@
           <button class="settings-tab admin-only" type="button" data-tab="data">Data</button>
           <button class="settings-tab admin-only" type="button" data-tab="accounts" data-needs="accounts.manage keys.own">Accounts</button>
           <button class="settings-tab admin-only" type="button" data-tab="roles" data-needs="roles.manage">Roles</button>
+          <button class="settings-tab admin-only" type="button" data-tab="webhooks" data-needs="webhooks.manage">Webhooks</button>
+          <button class="settings-tab admin-only" type="button" data-tab="analytics" data-needs="analytics.read">Analytics</button>
           <button class="settings-tab admin-only" type="button" data-tab="artymemory">Arty memory</button>
           <button class="settings-tab admin-only" type="button" data-tab="artylater">Arty later</button>
           <template data-addon-slot="settings-tabs"></template>
@@ -1267,7 +1269,7 @@
             </div>
             <div class="settings-card">
               <h3 id="roleFormHeading">Make a role</h3>
-              <p class="settings-hint">A role is a list of what its accounts may do. You can only give what you hold yourself. Server tools, backups, model limits and Arty stay with the built-in admin role.</p>
+              <p class="settings-hint">A role is a list of what its accounts may do. You can only give what you hold yourself. Server tools, backups, model limits, webhooks, analytics and Arty stay with the built-in admin role.</p>
               <form id="roleForm" novalidate>
                 <div class="settings-row"><input id="roleName" type="text" maxlength="80" aria-label="Role name" placeholder="Name, such as Reader" autocomplete="off" spellcheck="false" /></div>
                 <div id="rolePermissions"></div>
@@ -1282,6 +1284,60 @@
               <h3>Roles</h3>
               <p class="settings-hint">Give a role to an account under Accounts. A change reaches its accounts and their app keys at once.</p>
               <ul class="endpoint-list" id="roleList"></ul>
+            </div>
+          </div>
+
+          <div class="settings-panel" data-panel="webhooks" hidden>
+            <div class="settings-card">
+              <h3 id="webhookFormHeading">Add a webhook</h3>
+              <p class="settings-hint">starfire sends a signed POST with JSON to the address when one of the ticked events happens, for every account. It is tried again up to 4 times when the other side does not answer.</p>
+              <form id="webhookForm" novalidate>
+                <div class="settings-row">
+                  <input id="webhookName" type="text" maxlength="80" aria-label="Webhook name" placeholder="Name, such as Home dashboard" autocomplete="off" spellcheck="false" />
+                  <input id="webhookUrl" type="url" maxlength="2000" aria-label="Address to send to" placeholder="https://example.com/hook" autocomplete="off" spellcheck="false" />
+                </div>
+                <fieldset class="permission-group"><legend>Events</legend><div id="webhookEvents"></div></fieldset>
+                <div class="settings-row"><label class="theme-toggle warning"><input type="checkbox" id="webhookPrivateText" /><span>Include private text</span></label></div>
+                <p class="settings-hint">Sends chat titles, questions, replies, error texts, names and email addresses of every account to this address. Without it only ids, model names and counts are sent.</p>
+                <div class="settings-row"><label class="theme-toggle warning"><input type="checkbox" id="webhookPrivateAddress" /><span>Allow a private or local address</span></label></div>
+                <div class="settings-row">
+                  <button class="btn send" type="submit" id="saveWebhookBtn">Add webhook</button>
+                  <button class="btn ghost" type="button" id="cancelWebhookBtn" hidden>Cancel</button>
+                </div>
+              </form>
+              <p class="settings-hint" id="webhookResult" role="status"></p>
+              <div class="settings-row" id="webhookSecretShown" hidden>
+                <input id="webhookSecret" type="text" readonly aria-label="The signing secret, shown only now" autocomplete="off" spellcheck="false" />
+                <button class="btn ghost" type="button" id="copyWebhookSecretBtn">Copy</button>
+              </div>
+            </div>
+            <div class="settings-card">
+              <h3>Webhooks</h3>
+              <ul class="endpoint-list" id="webhookList"></ul>
+            </div>
+          </div>
+
+          <div class="settings-panel" data-panel="analytics" hidden>
+            <div class="settings-card">
+              <h3>Analytics</h3>
+              <p class="settings-hint">Counts of every account together, without any message text. Replies and tokens are estimates from each account's usage figures: chats and quick tasks such as titles, not automations or app keys. Errors count every failed model call, those two included. Days are in UTC.</p>
+              <div class="settings-row">
+                <select id="analyticsDays" aria-label="Period">
+                  <option value="7">Last 7 days</option>
+                  <option value="30" selected>Last 30 days</option>
+                  <option value="90">Last 90 days</option>
+                </select>
+              </div>
+              <p class="settings-hint" id="analyticsTotals" role="status"></p>
+              <p class="settings-hint error" id="analyticsProblem" role="alert"></p>
+            </div>
+            <div class="settings-card">
+              <h3>By model</h3>
+              <div class="analytics-scroll"><table class="analytics-table" aria-label="Figures by model"><thead><tr><th scope="col">Model</th><th scope="col">Replies</th><th scope="col">Tokens in</th><th scope="col">Tokens out</th><th scope="col">Errors</th></tr></thead><tbody id="analyticsModels"></tbody></table></div>
+            </div>
+            <div class="settings-card">
+              <h3>By day</h3>
+              <div class="analytics-scroll"><table class="analytics-table" aria-label="Figures by day"><thead><tr><th scope="col">Day</th><th scope="col">Replies</th><th scope="col">Tokens in</th><th scope="col">Tokens out</th><th scope="col">Errors</th></tr></thead><tbody id="analyticsByDay"></tbody></table></div>
             </div>
           </div>
         </div>
@@ -1473,6 +1529,8 @@
   <template data-addon-slot="scripts"></template>
   <script src="settingsRoles.js"></script>
   <script src="settingsAppKeys.js"></script>
+  <script src="settingsWebhooks.js"></script>
+  <script src="settingsAnalytics.js"></script>
   <script src="settingsEmail.js"></script>
   <script src="settingsNotes.js"></script>
   <script src="settingsModelAccess.js"></script>

@@ -100,7 +100,7 @@ chat tools and its automations, and a change counts from the next request.
   do cannot be edited, disabled, deleted or given a new password by you.
 - Anyone with "manage accounts" can reset the password of an account that holds no more than they do,
   and so sign in as it. Give that permission only to people you trust with those accounts.
-- Server tools and MCP servers, model limits, backups and Arty stay with the built-in admin role and
+- Server tools and MCP servers, model limits, backups, webhooks, analytics and Arty stay with the built-in admin role and
   cannot be put in another role.
 - The last active admin cannot be demoted, disabled or deleted, and a backup without an active admin
   is not restored.

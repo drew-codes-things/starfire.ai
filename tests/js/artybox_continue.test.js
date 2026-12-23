@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const logic = require('../../static/artyboxContinueLogic.js');
+const { CUT_OFF_NOTE, THINKING_ONLY_NOTE } = require('../../static/uiLogic.js');
 
 const ADDRESS = 'https://artybox.example:8443/box';
 const ORIGIN = 'https://artybox.example:8443';
@@ -76,6 +77,17 @@ for (const [name, expected, act] of [
   });
 }
 
+test('a page waits two minutes for ArtyBox to be ready, and two minutes for its answer', async () => {
+  const hand = handOver();
+  const waits = () => [...hand.timers.values()].map(timer => timer.ms).filter(ms => ms !== 1000);
+  assert.deepEqual(waits(), [120000]);
+  hand.say(READY);
+  assert.deepEqual(waits(), [120000]);
+  hand.pass(120000);
+  assert.equal(await hand.outcome, 'unanswered');
+  assert.deepEqual([hand.isListening(), hand.timers.size, hand.posted.length], [false, 0, 1]);
+});
+
 test('a closed tab and a blocked tab are told apart', async () => {
   const opened = { closed: false };
   const hand = handOver({ opened });
@@ -102,6 +114,16 @@ test('only the words that show in the chat are sent: no steps, files, system pro
   ]);
   assert.deepEqual(offer, { type: 'artybox.continue.offer', version: 1, title: 'T',
     messages: [{ role: 'user', content: 'see file' }, { role: 'assistant', content: 'done' }] });
+});
+
+test('the notice of starfire about the length limit is not sent as words of the model', () => {
+  const { offer, leftOut, shortened } = logic.chatForArtyBox('T', [
+    { role: 'user', content: 'q' }, { role: 'assistant', content: 'half an answer' + CUT_OFF_NOTE },
+    { role: 'user', content: 'again' + CUT_OFF_NOTE }, { role: 'assistant', content: THINKING_ONLY_NOTE },
+  ]);
+  assert.deepEqual(offer.messages, [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'half an answer' },
+    { role: 'user', content: 'again' + CUT_OFF_NOTE }]);
+  assert.deepEqual([leftOut, shortened], [0, 0]);
 });
 
 test('a long chat keeps its newest messages within the limits and says what was left out', () => {

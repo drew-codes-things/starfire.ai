@@ -166,7 +166,7 @@ def test_the_words_can_be_read_in_both_themes(page):
 def test_a_click_hands_only_this_chat_to_artybox_in_a_new_tab(page, site):
     artybox = ArtyBoxStandIn()
     steps = {"ms": 1, "steps": [SEARCH]}
-    page.run(f"messages = [{{ role: 'user', content: 'hidden file text', display: 'hello' }}, {{ role: 'assistant', content: 'hi', stepList: {json.dumps(steps)} }}]; rerenderAll()")
+    page.run(f"messages = [{{ role: 'user', content: 'hidden file text', display: 'hello' }}, {{ role: 'assistant', content: 'hi' + CUT_OFF_NOTE, stepList: {json.dumps(steps)} }}]; rerenderAll()")
     assert page.run("[...document.querySelectorAll('[data-artybox-continue]')].every(button => button.hidden)") is True
     page.run(f"showArtyBoxAddress({json.dumps(artybox.address)}); $('exportMenu').hidden = false; 0")
     assert artybox.heard == []

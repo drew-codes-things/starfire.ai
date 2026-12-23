@@ -29,7 +29,7 @@ from app_keys import (EVERY_MODEL, MAX_ENDPOINT_ID_CHARS, MAX_KEY_NAME_CHARS, MA
                       AppKeyError, key_grants)
 from auth import LOCKOUT_SECONDS, LoginLimiter, client_address
 from chat_stream import (CONNECT_PHASE_ERRORS, CUT_OFF_KIND, REPLY_TOO_LONG, BrokenOffAfterSending, NeverReachedServer,
-                         stream_chat_once)
+                         announce_model_error, failed_connection, failure_facts, stream_chat_once)
 from config import config
 from connection_health import CHECK_EVERY_SECONDS
 from generation_quota import GenerationQuota
@@ -567,13 +567,19 @@ def upstream_refusal(status: int, quickly: bool) -> ApiRefusal:
     return ApiRefusal(502, UPSTREAM_FAILED, "upstream_error", gives_back_reply=quickly)
 
 
+def announce_forwarding_failure(key: AppKey, model: str, failure: str) -> None:
+    announce_model_error(key.user_id, OPENAI_PROVIDER, model, failure_facts(failure), failure)
+
+
 def refused_upstream(upstream: httpx.Response, key: AppKey, model: str, sent_at: float) -> ApiRefusal:
     logger.warning("app key %r: the model server for %r answered %d", key.name, model, upstream.status_code)
+    announce_forwarding_failure(key, model, f"{upstream.status_code}: the model server refused this request")
     return upstream_refusal(upstream.status_code, answered_quickly(sent_at))
 
 
 def unreachable_upstream(error: httpx.HTTPError, key: AppKey, model: str) -> ApiRefusal:
     logger.warning("app key %r: the model server for %r did not answer (%s)", key.name, model, type(error).__name__)
+    announce_forwarding_failure(key, model, failed_connection(error))
     never_reached = isinstance(error, CONNECT_PHASE_ERRORS)
     return ApiRefusal(502, UPSTREAM_FAILED, "upstream_error", gives_back_reply=never_reached)
 
@@ -601,6 +607,7 @@ async def relayed_bytes(upstream: httpx.Response, close, key: AppKey, model: str
             yield chunk
     except httpx.HTTPError as error:
         logger.warning("app key %r: the model server for %r broke off (%s)", key.name, model, type(error).__name__)
+        announce_forwarding_failure(key, model, failed_connection(error))
         yield sse(error_body(UPSTREAM_FAILED, "upstream_error"))
     finally:
         await close()

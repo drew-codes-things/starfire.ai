@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **Outgoing webhooks**: under **Settings > Webhooks** an admin can have starfire call an address when a chat is made, a
+  reply finishes, an account is added or a model fails. Calls are signed, tried again when they fail, and listed in a log
+  with a test button. Chat text is only sent when the admin ticks a box for that webhook, and private or local addresses
+  are refused unless allowed. Nothing is sent by default. See [automations](docs/automations.md#outgoing-webhooks).
+- **Analytics**: **Settings > Analytics** shows admins the replies, tokens and errors of all accounts per model and per
+  day, without message text. See [chat](docs/chat.md#usage).
 - **The steps of a reply**: a line above a reply says how long it has been worked on, and opens a **Summary** of each step
   that really ran: searches with their words, pages with their site, and what failed or was refused. It stays with the saved
   reply and is in the JSON export. Arty tells its own steps. See [chat](docs/chat.md#the-steps-of-a-reply).

@@ -17,6 +17,8 @@ MANAGE_ACCOUNTS = "accounts.manage"
 MANAGE_ROLES = "roles.manage"
 OWN_KEYS = "keys.own"
 FULL_ADMIN_AREA = "arty.manage"
+MANAGE_WEBHOOKS = "webhooks.manage"
+SEE_ANALYTICS = "analytics.read"
 HOST_CONTROL = "host.control"
 MAKE_MEDIA = "media.write"
 MCP_TOOL_PREFIX = "mcp__"
@@ -70,6 +72,8 @@ PERMISSIONS = _by_name(
     Permission("models.limit", "Choose which models accounts may use", "Full admin", False, False, False),
     Permission("host.control", "Run tools and change files on the server", "Full admin", False, False, False),
     Permission("backup.manage", "Back up and restore everything", "Full admin", False, False, False),
+    Permission(MANAGE_WEBHOOKS, "Send events to outgoing webhooks", "Full admin", False, False, False),
+    Permission(SEE_ANALYTICS, "See usage figures of every account", "Full admin", False, False, False),
     Permission(FULL_ADMIN_AREA, "Use and manage Arty", "Full admin", False, False, False),
 )
 EVERYTHING = frozenset(PERMISSIONS)
@@ -216,6 +220,12 @@ ROUTES_BY_NEED = {
         "POST /api/comfyui/pull-checkpoint", "GET /api/piper/config", "PUT /api/piper/config",
         "POST /api/piper/pull-voice", "POST /api/custom-workflows", "DELETE /api/custom-workflows/{workflow_id}",
     ),
+    (MANAGE_WEBHOOKS,): (
+        "GET /api/webhooks", "POST /api/webhooks", "PATCH /api/webhooks/{webhook_id}",
+        "DELETE /api/webhooks/{webhook_id}", "POST /api/webhooks/{webhook_id}/secret",
+        "POST /api/webhooks/{webhook_id}/test", "GET /api/webhooks/{webhook_id}/deliveries",
+    ),
+    (SEE_ANALYTICS,): ("GET /api/analytics",),
     ("backup.manage",): ("GET /api/backup", "POST /api/restore"),
     (FULL_ADMIN_AREA,): (
         "GET /api/arty-devices", "GET /api/arty-devices/status", "GET /api/arty-devices/pending",

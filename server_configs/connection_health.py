@@ -266,10 +266,15 @@ class ConnectionHealth:
     def state(self, endpoint_id: str) -> ConnectionState | None:
         return self._states.get(endpoint_id)
 
-    def flagged_restricted(self) -> list[str]:
+    def _models_of_every_connection(self) -> list[dict]:
         listed = [model for state in self._states.values() for model in state.models]
-        listed += [model for entry in self._remembered.values() for model in entry["models"]]
-        return sorted({model["id"] for model in listed if model.get("restricted") is True})
+        return listed + [model for entry in self._remembered.values() for model in entry["models"]]
+
+    def lists_model(self, model_id: str) -> bool:
+        return any(model.get("id") == model_id for model in self._models_of_every_connection())
+
+    def flagged_restricted(self) -> list[str]:
+        return sorted({model["id"] for model in self._models_of_every_connection() if model.get("restricted") is True})
 
     def _record(self, endpoint, available: bool, error_kind: str, models: list[dict] | None) -> None:
         now = self.clock()

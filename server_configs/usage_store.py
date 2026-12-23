@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 from context_budget import estimate_tokens
 
+MAX_KEPT_ENTRIES = 5000
 _PRICING_PER_MILLION = {
     "claude-opus": (15.0, 75.0),
     "claude-sonnet": (3.0, 15.0),
@@ -68,9 +69,12 @@ class UsageStore:
                             input_tokens=input_tokens, output_tokens=output_tokens, cost=cost)
         entries = self._load()
         entries.append(entry)
-        entries = entries[-5000:]
+        entries = entries[-MAX_KEPT_ENTRIES:]
         self._save(entries)
         return entry
+
+    def entries(self) -> list[UsageEntry]:
+        return self._load()
 
     def summary(self) -> dict:
         entries = self._load()

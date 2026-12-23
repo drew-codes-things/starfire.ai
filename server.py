@@ -44,6 +44,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 import addons
+import analytics_routes
 import app_key_api
 import arty_cli_remote
 import arty_devices
@@ -68,6 +69,8 @@ import static_files
 import thread_routes
 import upload_limits
 import user_data
+import webhook_routes
+import webhook_sender
 from atomic_io import AccountIsClosed
 from config import config
 from mcp_manager import McpConnectionError, mcp_manager
@@ -129,6 +132,7 @@ async def lifespan(app: FastAPI):
     if pruned:
         print(f"  starfire.ai  ->  removed {pruned} attachment(s) older than 30 days")
 
+    webhook_sender.sender.start()
     scheduler_task = asyncio.create_task(routes.scheduler.run_loop())
     email_rule_task = asyncio.create_task(routes.email_rule_checker.run_loop())
     connection_check_task = asyncio.create_task(routes.connection_health.run_loop())
@@ -149,6 +153,7 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("background task %s failed while starfire was shutting down", task.get_name())
 
+    await webhook_sender.sender.stop()
     for server in routes.mcp_servers.list():
         await mcp_manager.disconnect(server.id)
 
@@ -202,6 +207,8 @@ addons.install(app)
 app.include_router(app_key_api.admin_router)
 app.include_router(app_key_api.openai_router)
 app.include_router(role_routes.router)
+app.include_router(webhook_routes.router)
+app.include_router(analytics_routes.router)
 app.mount("/", static_files.compressed_static("static"), name="static")
 
 if __name__ == "__main__":

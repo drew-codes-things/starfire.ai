@@ -14,6 +14,7 @@ import access
 import account_work
 import account_creation
 import permissions
+import server_events
 from app_keys import AppKeyStore
 from atomic_io import StoreBusy
 from config import config
@@ -250,6 +251,8 @@ def create_user(body: NewUserRequest, request: Request):
         logger.error("a new account could not be given its default models, so it was not made: %s", error)
         raise HTTPException(status_code=500, detail="the account could not be given its default models, so it was "
                                                     "not made; check the server log")
+    server_events.publish(server_events.USER_CREATED, {"account_id": user.id, "role": user.role},
+                          lambda: {"name": user.name, "email": user.email})
     return user.public()
 
 

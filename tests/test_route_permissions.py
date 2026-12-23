@@ -46,7 +46,11 @@ OLD_REFUSED_IN_THE_HANDLER = {
     "POST /api/browser-opens/{request_id}/claim", "POST /api/browser-opens/{request_id}/result",
 }
 NEW_ROUTES = {"GET /api/roles", "POST /api/roles", "PATCH /api/roles/{role_id}", "DELETE /api/roles/{role_id}",
-              "PATCH /api/app-keys/{key_id}", "POST /api/roles/repair", "PUT /api/artybox"}
+              "PATCH /api/app-keys/{key_id}", "POST /api/roles/repair", "PUT /api/artybox",
+              "GET /api/webhooks", "POST /api/webhooks", "PATCH /api/webhooks/{webhook_id}",
+              "DELETE /api/webhooks/{webhook_id}", "POST /api/webhooks/{webhook_id}/secret",
+              "POST /api/webhooks/{webhook_id}/test", "GET /api/webhooks/{webhook_id}/deliveries",
+              "GET /api/analytics"}
 OPEN_TO_ANYONE = {"GET /api/health", "GET /api/auth/status", "POST /api/auth/setup", "POST /api/auth/login",
                   "POST /hooks/{user_id}/{task_id}", "GET /api/auth/passkey-login", "POST /api/auth/passkey-login",
                   "POST /api/auth/passkey-login/options"}
