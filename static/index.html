@@ -7,6 +7,13 @@
   <meta name="theme-color" content="#19191c" />
   <title>starfire.ai</title>
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
+  <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+  <meta name="service-worker" content="/sw.js" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="starfire" />
   <link rel="stylesheet" href="vendor/fonts.css" />
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="threads.css" />
@@ -186,6 +193,11 @@
         <button class="icon-btn" id="controlsBtn" type="button" title="Chat controls: system prompt and parameters" aria-label="Chat controls"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
       </header>
 
+      <div class="temp-banner home-screen-hint" id="homeScreenHint" role="status" hidden>
+        <span id="homeScreenHintText"></span>
+        <button class="btn ghost" type="button" data-home-screen-add hidden>Add to Home Screen</button>
+        <button class="btn ghost" id="homeScreenHintClose" type="button">Got it</button>
+      </div>
       <div class="offline-banner" id="offlineBanner" role="status" hidden>You are offline, or starfire cannot be reached. Messages will not send until the connection is back.</div>
       <div class="capability-warning" id="dataProblemsBanner" role="alert" hidden></div>
       <div class="capability-warning" id="capabilityWarning" role="status" hidden></div>
@@ -342,6 +354,11 @@
               <h3>Keyboard shortcuts</h3>
               <p class="settings-hint">Press Ctrl+/ at any time to see every shortcut.</p>
               <div class="settings-row"><button class="btn ghost" id="openShortcutsBtn" type="button">View shortcuts</button></div>
+            </div>
+            <div class="settings-card" id="homeScreenCard" hidden>
+              <h3>Add to Home Screen</h3>
+              <p class="settings-hint" id="homeScreenSteps"></p>
+              <div class="settings-row"><button class="btn send" type="button" data-home-screen-add hidden>Add to Home Screen</button></div>
             </div>
             <div class="settings-card">
               <h3>About</h3>
@@ -1479,6 +1496,8 @@
   <div class="context-menu" id="chatMenu" role="menu" hidden></div>
   <div class="toasts" id="toasts"></div>
 
+  <script src="homeScreenLogic.js"></script>
+  <script src="homeScreen.js"></script>
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/highlight.min.js"></script>
   <script src="vendor/purify.min.js"></script>

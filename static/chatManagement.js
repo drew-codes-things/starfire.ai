@@ -29,10 +29,7 @@ function setHint(el, text, kind) {
   el.className = 'settings-hint' + (kind ? ' ' + kind : '');
 }
 
-$('exportAllChatsBtn').onclick = () => {
-  const a = Object.assign(document.createElement('a'), { href: '/api/chat/sessions/export' });
-  a.click();
-};
+$('exportAllChatsBtn').onclick = () => downloadAddress('/api/chat/sessions/export');
 
 $('importChatsBtn').onclick = async () => {
   const result = $('importChatsResult');

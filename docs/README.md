@@ -9,6 +9,7 @@ The [README](../README.md) covers what starfire is and how to start it. These pa
 | [Model servers and providers](model-servers.md) | How local model servers are found, hosted providers, hardware and pulling models |
 | [App keys and the API](remote-ai-to-starfire.md) | Keys for Arty, ArtyCode and other apps to use starfire's models through its OpenAI-compatible `/v1` API |
 | [Interface](interface.md) | Sidebar, model picker, message box, settings, keyboard shortcuts, command palette |
+| [Phone app](phone.md) | Adding starfire to the Home Screen on iPhone and Android, and what works there |
 | [Chat](chat.md) | Arty Auto, replies, code checks, status line, saved chats, prompts, compare, presets, usage |
 | [Tools](tools.md) | MCP servers, signing in to online services, built-in tools, tool levels |
 | [Memory, knowledge and notes](memory-knowledge-notes.md) | Facts, documents and notes, for you and for the model |

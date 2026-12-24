@@ -109,7 +109,11 @@ if (SpeechRecognitionCtor && els.micBtn) {
     els.input.dispatchEvent(new Event('input'));
   };
   recognition.onend = () => { recognizing = false; els.micBtn.classList.remove('recording'); };
-  recognition.onerror = () => { recognizing = false; els.micBtn.classList.remove('recording'); };
+  recognition.onerror = e => {
+    recognizing = false;
+    els.micBtn.classList.remove('recording');
+    tellAboutVoiceInput(e.error);
+  };
 
   els.micBtn.hidden = false;
   els.micBtn.onclick = () => {
@@ -168,7 +172,9 @@ systemPrefersLight.addEventListener('change', () => {
   if (storedTheme() === 'system') applyTheme('system', true);
 });
 
-loadAppConfig().then(() => loadModels()).then(() => restoreSession()).then(() => {
+const everyScriptHasRun = new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+
+everyScriptHasRun.then(() => loadAppConfig()).then(() => loadModels()).then(() => restoreSession()).then(() => {
   checkModelToolCapability();
   restorePendingApprovals();
 });

@@ -7,6 +7,13 @@
   <meta name="theme-color" content="#19191c" />
   <title>Set up · starfire.ai</title>
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
+  <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+  <meta name="service-worker" content="/sw.js" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="starfire" />
   <link rel="stylesheet" href="vendor/fonts.css" />
   <link rel="stylesheet" href="style.css" />
   <script>
@@ -52,6 +59,8 @@
       <button class="login-submit" id="setupSubmit" type="submit">Create account</button>
     </form>
   </main>
+  <script src="homeScreenLogic.js"></script>
+  <script src="homeScreen.js"></script>
   <script src="setup.js"></script>
 </body>
 </html>

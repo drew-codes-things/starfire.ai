@@ -18,7 +18,8 @@ on a new install. After that, every page and API call needs a login (kept for 30
 HttpOnly cookie; 5 wrong passwords lock that email from that address for 15 minutes, and
 20 wrong passwords for one email within an hour, from anywhere, lock it for an hour except
 from an address that has signed in to it before or a browser already signed in to it). The
-login and setup pages can load only the stylesheet, the logo and the fonts without a login.
+login and setup pages can load only the stylesheet, the logo, the icons, the fonts, the app manifest
+and the small scripts for the [phone app](phone.md) without a login.
 A login only works on the host name it was made on, so a cookie handed to another site behind
 the same proxy cannot open this one.
 Change your password under **Settings → Account**; that logs out every other browser. Forgot

@@ -74,6 +74,28 @@ function showToast(message, kind = 'info') {
   return toast;
 }
 
+function phoneFeature(name) {
+  return window.phoneFeatures ? window.phoneFeatures[name] : null;
+}
+
+function saveByLink(blob, name) {
+  const address = URL.createObjectURL(blob);
+  Object.assign(document.createElement('a'), { href: address, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(address), 100);
+}
+
+function saveFile(blob, name) {
+  const save = phoneFeature('shareFile') || saveByLink;
+  return save(blob, name);
+}
+
+function downloadAddress(address) {
+  const share = phoneFeature('shareAddress');
+  if (share) return share(address);
+  window.location.href = address;
+  return null;
+}
+
 function removalQuestion(what) {
   return { title: `Remove ${what}?`, text: 'This cannot be undone.', okLabel: 'Remove', danger: true };
 }

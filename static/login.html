@@ -7,6 +7,13 @@
   <meta name="theme-color" content="#19191c" />
   <title>Log in · starfire.ai</title>
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
+  <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+  <meta name="service-worker" content="/sw.js" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="starfire" />
   <link rel="stylesheet" href="vendor/fonts.css" />
   <link rel="stylesheet" href="style.css" />
   <script>
@@ -48,6 +55,8 @@
     <button class="btn ghost login-passkey" id="passkeyLogin" type="button" hidden>Log in with a passkey</button>
     <p class="settings-hint" id="passkeyNote" hidden></p>
   </main>
+  <script src="homeScreenLogic.js"></script>
+  <script src="homeScreen.js"></script>
   <script src="loginNext.js"></script>
   <script src="login.js"></script>
   <script src="passkeyLogic.js"></script>

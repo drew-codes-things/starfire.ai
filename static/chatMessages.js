@@ -304,6 +304,15 @@ async function loadAppConfig() {
 }
 
 let activeSpeaker = null;
+let audioOpenedByTap = null;
+const SILENCE = 'data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA==';
+
+function allowSpokenAnswers() {
+  if (!phoneFeature('soundNeedsTap') || audioOpenedByTap) return;
+  audioOpenedByTap = new Audio(SILENCE);
+  audioOpenedByTap.play().catch(error => console.warn('the iPhone did not allow sound yet', error));
+  if (window.speechSynthesis) window.speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+}
 
 function modelHasServerVoice(model) {
   return !!model && appConfig.voice_models.some(pattern => globMatch(model.id, pattern));
@@ -323,7 +332,8 @@ function createServerSpeaker(model, onSpeaking) {
 
   const play = blob => new Promise(resolve => {
     const url = URL.createObjectURL(blob);
-    playing = new Audio(url);
+    playing = audioOpenedByTap || new Audio();
+    playing.src = url;
     const done = () => { URL.revokeObjectURL(url); resolve(); };
     playing.onended = done;
     playing.onerror = done;
@@ -402,7 +412,7 @@ function showInlineMedia(container) {
     } else {
       media.alt = link.textContent || 'picture';
       media.loading = 'lazy';
-      media.onclick = () => window.open(path, '_blank', 'noopener');
+      media.onclick = () => openPicture(path, media.alt);
     }
     link.before(media);
   }

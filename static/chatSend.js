@@ -655,10 +655,7 @@ async function continueResponse(idx) {
 }
 
 function downloadText(filename, text, type) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a   = Object.assign(document.createElement('a'), { href: url, download: filename });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 100);
+  return saveFile(new Blob([text], { type }), filename);
 }
 
 function exportChat(format = 'md') {
@@ -807,6 +804,7 @@ els.form.addEventListener('submit', async e => {
   e.preventDefault();
   const t = els.input.value.trim();
   if (!t || busy) return;
+  if (prefs.autoSpeak) allowSpokenAnswers();
   const sideCommand = parseSideChatCommand(t);
   if (sideCommand) {
     submitSideChatCommand(sideCommand.question);

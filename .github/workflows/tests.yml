@@ -23,4 +23,5 @@ jobs:
       - run: node --check static/taskWatch.js && node --check static/desktopUpdateLogic.js && node --check static/desktopUpdate.js
       - run: node --check static/replyStepsLogic.js && node --check static/replySteps.js && node --check static/artyboxContinueLogic.js && node --check static/artyboxContinue.js
       - run: node --check static/passkeyLogic.js && node --check static/passkeyLogin.js && node --check static/settingsPasskeys.js
+      - run: node --check static/homeScreenLogic.js && node --check static/homeScreen.js && node --check static/sw.js && node --check static/swOff.js
       - run: node --test desktop/tests/*.test.js

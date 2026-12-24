@@ -123,6 +123,7 @@ class AppConfig(BaseSettings):
     mail_requests_per_minute: int = 60
     app_key_requests_per_minute: int = 30
     desktop_update_check: bool = True
+    service_worker: bool = True
     image_service_url: str = ""
     image_service_key_file: str = ""
     image_service_model: str = "image-service"

@@ -37,7 +37,7 @@
 @media (max-width: 860px) {
   .preview-panel {
     position: fixed;
-    inset: 0;
+    inset: 0 0 var(--keyboard);
     z-index: 130;
     width: auto;
     padding: calc(var(--s-2) + var(--safe-top)) calc(var(--s-3) + var(--safe-right)) calc(var(--s-3) + var(--safe-bottom)) calc(var(--s-3) + var(--safe-left));

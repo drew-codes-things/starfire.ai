@@ -65,7 +65,7 @@ if (CallRecognition && window.speechSynthesis) {
   callRecognition.onerror = e => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       stopCall();
-      printLine('voice call needs microphone permission', 'err');
+      tellAboutVoiceInput(e.error);
     }
   };
   callRecognition.onend = () => { if (callActive && !busy && !window.speechSynthesis.speaking) setTimeout(listenForCallTurn, 300); };
@@ -74,6 +74,7 @@ if (CallRecognition && window.speechSynthesis) {
     if (callActive) { stopCall(); return; }
     if (!currentModel()) return;
     callActive = true;
+    allowSpokenAnswers();
     $('callBtn').classList.add('active');
     $('callOverlay').hidden = false;
     setCallState('listening', '');

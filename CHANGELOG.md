@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- **Phone app**: starfire can be added to the Home Screen on iPhone and Android and opens full screen, with its own icon,
+  an offline page, a button for an access page that wants a new sign-in, and a hint that shows once in a phone browser.
+  `SERVICE_WORKER=false` switches the offline part off. See [Phone app](docs/phone.md).
 - **Outgoing webhooks**: under **Settings > Webhooks** an admin can have starfire call an address when a chat is made, a
   reply finishes, an account is added or a model fails. Calls are signed, tried again when they fail, and listed in a log
   with a test button. Chat text is only sent when the admin ticks a box for that webhook, and private or local addresses

@@ -209,7 +209,7 @@ app.include_router(app_key_api.openai_router)
 app.include_router(role_routes.router)
 app.include_router(webhook_routes.router)
 app.include_router(analytics_routes.router)
-app.mount("/", static_files.compressed_static("static"), name="static")
+app.mount("/", static_files.compressed_static("static", service_worker=config.service_worker), name="static")
 
 if __name__ == "__main__":
     import uvicorn

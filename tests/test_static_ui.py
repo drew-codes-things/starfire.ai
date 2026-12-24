@@ -7,7 +7,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(ROOT, "static")
-PAGES = ["index.html", "login.html", "setup.html"]
+PAGES = ["index.html", "login.html", "setup.html", "offline.html"]
 APP_JS_PARTS = ["appState.js", "artyLiveLogic.js", "artyLive.js", "chatMessages.js", "codeBlocks.js", "chatCards.js", "desktopFilesLogic.js",
                 "desktopFiles.js", "chatSend.js", "helperTasks.js",
                 "settings.js", "settingsMemoryTasks.js", "taskWatch.js", "settingsArtyMemory.js", "settingsArtyLater.js",
@@ -20,7 +20,8 @@ WORKSPACE_JS_PARTS = ["workspaceCore.js", "sidebar.js", "sidebarMenus.js", "proj
                       "composerTools.js", "attachments.js", "composerPopup.js",
                       "voiceCall.js", "workspace.js"]
 APP_SCRIPTS = [*APP_JS_PARTS, *WORKSPACE_JS_PARTS, "uiLogic.js", "login.js", "setup.js",
-               "previewLogic.js", "previewPanel.js", "passkeyLogic.js", "passkeyLogin.js", "settingsPasskeys.js"]
+               "previewLogic.js", "previewPanel.js", "passkeyLogic.js", "passkeyLogin.js", "settingsPasskeys.js",
+               "homeScreenLogic.js", "homeScreen.js"]
 IDS_BUILT_BY_SCRIPTS = {"projectModalTitle", "emailAiResult", "emailReplyBox", "ollamaStartBtn", "ollamaStartMsg", "welcomeConnectBtn"}
 UNLABELLED_TYPES = {"hidden"}
 HEX_COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b")

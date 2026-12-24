@@ -437,9 +437,7 @@ function refreshLocalGen() {
   refreshWorkflowList();
 }
 
-settingsEls.downloadBackupBtn.onclick = () => {
-  window.location.href = '/api/backup';
-};
+settingsEls.downloadBackupBtn.onclick = () => downloadAddress('/api/backup');
 
 settingsEls.restoreBackupBtn.onclick = async () => {
   const file = settingsEls.restoreFile.files[0];

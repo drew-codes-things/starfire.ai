@@ -44,7 +44,8 @@ LOGIN_ATTEMPT_WINDOW_SECONDS = 60
 WRONG_CURRENT_PASSWORD = "your current password is wrong"
 LOGIN_PAGE = "/login.html"
 SETUP_PAGE = "/setup.html"
-PUBLIC_PATHS = frozenset({LOGIN_PAGE, "/login.js", "/loginNext.js", "/style.css", "/vendor/fonts.css", "/api/auth/login",
+PUBLIC_PATHS = frozenset({LOGIN_PAGE, "/login.js", "/loginNext.js", "/style.css", "/vendor/fonts.css", "/manifest.webmanifest",
+                          "/sw.js", "/offline.html", "/homeScreenLogic.js", "/homeScreen.js", "/api/auth/login",
                           "/api/auth/status", "/api/health",
                           "/passkeyLogic.js", "/passkeyLogin.js", "/api/auth/passkey-login",
                           "/api/auth/passkey-login/options"})

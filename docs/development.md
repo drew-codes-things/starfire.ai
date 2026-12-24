@@ -5,7 +5,9 @@ and the static-file checks, and `node --test tests/js/*.test.js` for the browser
 `static/uiLogic.js` and the inline theme script (Node 20 or newer, no packages to install); the desktop
 app has its own tests (`cd desktop && npm test`).
 The pages and scripts are served as written, with no build step; the server sends static
-files gzip-compressed to browsers that accept it and leaves API replies and streams alone.
+files gzip-compressed to browsers that accept it and leaves API replies and streams alone. It adds
+`?v=<version>` to the scripts, styles and logo a page names; the version is made from the contents of
+`static`, so it changes with any file. `static/sw.js` is served with that version in front of it.
 
 ## Adding a route
 

@@ -53,7 +53,8 @@ tokens (colours, radii, spacing, shadows) in `static/style.css`, with a dark and
 - **Approvals**: a shell command or file edit that is waiting for your answer is drawn again
   when the page loads, so a reload or a second device does not lose it.
 - **Phones and tablets**: safe-area insets are respected, inputs are 16px so iOS does not zoom,
-  menus open as bottom sheets, and every control is at least 44px tall.
+  menus open as bottom sheets, and every control is at least 44px tall. starfire can be added to the
+  Home Screen and opens full screen there: see [Phone app](phone.md).
 
 ## Keyboard shortcuts
 
