@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const inspector = require('node:inspector');
+const { pathToFileURL } = require('node:url');
 const logic = require('../../static/replyStepsLogic.js');
 const { newPage, PageElement } = require('./page_scripts.js');
 
@@ -32,6 +34,53 @@ test('a reply stopped half way keeps its open step as stopped, with the time it 
   clock.now = 4000;
   const kept = list.record();
   assert.deepEqual([kept.ms, kept.steps[0].state, kept.steps[0].ms], [3000, 'stopped', 2500]);
+});
+
+test('the running line names the step that runs now', () => {
+  const thinking = { ...STEP, kind: 'thinking', label: 'Thinking about your message', state: 'running' };
+  const searching = { ...STEP, id: 2, label: 'Searching the web', state: 'running' };
+  const asking = { ...STEP, id: 3, kind: 'computer', label: 'Running a command', state: 'waiting' };
+  assert.equal(logic.runningStepText([thinking]), 'Thinking...');
+  assert.equal(logic.runningStepText([{ ...thinking, state: 'done' }, searching]), 'Searching the web');
+  assert.equal(logic.runningStepText([searching, { ...STEP, id: 4 }]), 'Searching the web');
+  assert.equal(logic.runningStepText([asking]), 'Running a command, waiting for you');
+});
+
+const JOINED = { id: 60, kind: 'other', label: '3 more steps', state: 'running', start_ms: 5, ms: null,
+  now: { kind: 'search', label: 'Searching the web' } };
+
+function lineAfter(...steps) {
+  const list = listAt({ now: 0 });
+  list.take({ steps: { steps, ms: 1 } });
+  return logic.runningStepText(list.steps());
+}
+
+test('past sixty steps the running line names the newest step that runs and not how many more there are', () => {
+  const reading = { ...STEP, id: 59, kind: 'read', label: 'Reading a page', state: 'running', ms: null };
+  assert.equal(lineAfter(reading, JOINED), 'Searching the web');
+  assert.equal(lineAfter(reading, { ...JOINED, state: 'waiting' }), 'Searching the web, waiting for you');
+  assert.equal(lineAfter({ ...JOINED, now: { kind: 'thinking', label: 'Thinking about what came back' } }), 'Thinking...');
+  assert.equal(lineAfter(reading, { ...JOINED, state: 'done', now: undefined }), 'Reading a page');
+});
+
+test('a running step named in a wrong shape is left out', () => {
+  for (const now of [null, 5, 'x', {}, { label: 7 }]) assert.equal('now' in logic.usableStep({ ...JOINED, now }), false);
+});
+
+test('past sixty steps the panel shows the step that runs under how many more there are', () => {
+  const page = newPage();
+  page.load('replyStepsLogic.js', 'replySteps.js');
+  assert.deepEqual(page.stepNode(page.usableStep(JOINED)).texts(), ['3 more steps', 'running', 'Searching the web']);
+});
+
+test('a reply stopped past sixty steps no longer names a step that runs', () => {
+  const list = listAt({ now: 0 });
+  list.take({ steps: { steps: [JOINED], ms: 9 } });
+  assert.deepEqual(list.record().steps.map(step => [step.state, 'now' in step]), [['stopped', false]]);
+});
+
+test('the running line has nothing new to say while no step runs', () => {
+  for (const steps of [[], [STEP], [{ ...STEP, state: 'failed' }]]) assert.equal(logic.runningStepText(steps), '');
 });
 
 test('a reply without any step keeps none', () => assert.equal(listAt({ now: 0 }).record(), null));
@@ -107,15 +156,36 @@ test('a joined reply starts its line at the time it was given', async () => {
   assert.deepEqual(given, [[1, 2500]]);
 });
 
+const MOST_CODE_STEPS = 1000;
+const SHAPES = ['a', '(', '(not done', '(done) ', ' ', ')', '://', '%', '\u{1F600}', '\u200b'];
+
+function codeStepsOf(script, job) {
+  const session = new inspector.Session();
+  const ask = (method, params) => {
+    let answer = null;
+    session.post(method, params, (error, result) => { assert.ifError(error); answer = result; });
+    return answer;
+  };
+  session.connect();
+  ask('Profiler.enable');
+  ask('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+  delete require.cache[script];
+  job(require(script));
+  const { functions } = ask('Profiler.takePreciseCoverage').result.find(({ url }) => url === pathToFileURL(script).href);
+  session.disconnect();
+  return functions.flatMap(each => each.ranges).reduce((sum, range) => sum + range.count, 0);
+}
+
 test('a million hostile characters do not hold up the page', () => {
-  const list = listAt({ now: 0 });
-  const started = performance.now();
-  for (const shape of ['a', '(', '(not done', '(done) ', ' ', ')', '://', '%', '\u{1F600}', '\u200b']) {
-    const hostile = shape.repeat(Math.ceil(1000000 / shape.length));
-    logic.usableStep({ ...STEP, label: hostile, detail: hostile, pages: [{ url: 'https://sea.example/' + hostile, title: hostile }] });
-    list.takeFolderStep(hostile);
-  }
-  assert.ok(performance.now() - started < 5000);
+  const steps = codeStepsOf(require.resolve('../../static/replyStepsLogic.js'), page => {
+    const list = page.createStepList({ now: () => 0 });
+    for (const shape of SHAPES) {
+      const hostile = shape.repeat(Math.ceil(1000000 / shape.length));
+      page.usableStep({ ...STEP, label: hostile, detail: hostile, pages: [{ url: 'https://sea.example/' + hostile, title: hostile }] });
+      list.takeFolderStep(hostile);
+    }
+  });
+  assert.ok(steps > 0 && steps < MOST_CODE_STEPS, `${steps} steps`);
 });
 
 test('a long chat is scrolled to its newest message once, not once for every row', () => {

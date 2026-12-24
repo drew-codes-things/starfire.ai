@@ -4,6 +4,7 @@ const STEP_STATE_WORDS = {
   running: 'running', waiting: 'waiting for you', done: '', failed: 'failed', refused: 'refused', stopped: 'stopped',
 };
 const OPEN_STEP_STATES = new Set(['running', 'waiting']);
+const THINKING_TEXT = 'Thinking...';
 const MOST_STEPS_SHOWN = 60;
 const FOLDER_STEP_OUTCOME = /\((not done|done)\)$/;
 
@@ -26,6 +27,15 @@ function stepLink(page) {
   return { href: address.href, host: address.host, title: plainText(page.title) };
 }
 
+function runningStepIn(joined) {
+  const label = plainText(joined && joined.label);
+  return label ? { now: { kind: plainText(joined.kind), label } } : {};
+}
+
+function withoutRunningStep({ now, ...step }) {
+  return step;
+}
+
 function usableStep(raw) {
   if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.id)) return null;
   const state = Object.hasOwn(STEP_STATE_WORDS, raw.state) ? raw.state : 'done';
@@ -34,7 +44,7 @@ function usableStep(raw) {
   return {
     id: raw.id, kind: plainText(raw.kind) || 'other', label: plainText(raw.label) || 'Step', state,
     start_ms: wholeNumber(raw.start_ms) || 0, ms: wholeNumber(raw.ms),
-    ...(plainText(raw.detail) ? { detail: raw.detail } : {}), ...counts,
+    ...(plainText(raw.detail) ? { detail: raw.detail } : {}), ...counts, ...runningStepIn(raw.now),
     ...(pages.length ? { pages: pages.map(page => ({ site: page.host, title: page.title, url: page.href })) } : {}),
   };
 }
@@ -51,6 +61,14 @@ function durationText(ms) {
 
 function workedForText(ms) {
   return 'Worked for ' + durationText(Math.max(1000, Math.round(ms / 1000) * 1000));
+}
+
+function runningStepText(steps) {
+  const running = steps.filter(step => OPEN_STEP_STATES.has(step.state)).at(-1);
+  if (!running) return '';
+  const { kind, label } = running.now || running;
+  if (kind === 'thinking') return THINKING_TEXT;
+  return running.state === 'waiting' ? `${label}, ${STEP_STATE_WORDS.waiting}` : label;
 }
 
 function stepTimeText(step) {
@@ -105,14 +123,14 @@ function createStepList({ now, earlierMs = 0 }) {
       if (!steps.length) return null;
       const ms = toldMs === null ? elapsed() : toldMs;
       return { ms, steps: steps.map(step => OPEN_STEP_STATES.has(step.state)
-        ? { ...step, state: 'stopped', ms: Math.max(0, ms - step.start_ms) } : step) };
+        ? { ...withoutRunningStep(step), state: 'stopped', ms: Math.max(0, ms - step.start_ms) } : step) };
     },
   };
 }
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    STEP_STATE_WORDS, stepLink, usableStep, usableSteps, durationText, workedForText, stepTimeText, stepResultsText,
+    STEP_STATE_WORDS, stepLink, usableStep, usableSteps, durationText, workedForText, runningStepText, stepTimeText, stepResultsText,
     createStepList,
   };
 }

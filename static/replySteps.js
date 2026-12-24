@@ -31,6 +31,7 @@ function stepNode(step) {
   if (STEP_STATE_WORDS[step.state]) head.append(stepsNode('span', 'step-state', STEP_STATE_WORDS[step.state]));
   if (stepTimeText(step)) head.append(stepsNode('span', 'step-time', stepTimeText(step)));
   item.append(head);
+  if (step.now) item.append(stepsNode('div', 'step-detail', step.now.label));
   if (step.detail) item.append(stepsNode('div', 'step-detail', step.detail));
   if (stepResultsText(step)) item.append(stepsNode('div', 'step-results', stepResultsText(step)));
   if (step.pages) {
@@ -135,7 +136,7 @@ function showSavedSteps(row, content, raw) {
 
 function showLiveSteps(output, index, earlierMs = 0) {
   const list = createStepList({ now: () => performance.now(), earlierMs });
-  const line = stepsLineFor(list.steps, 'Thinking...', () => stepsButtonOf(index));
+  const line = stepsLineFor(list.steps, THINKING_TEXT, () => stepsButtonOf(index));
   line.button.classList.add('running');
   const seconds = stepsNode('span', 'steps-seconds');
   seconds.setAttribute('aria-hidden', 'true');
@@ -146,8 +147,12 @@ function showLiveSteps(output, index, earlierMs = 0) {
   output.append(line.button);
 
   const redraw = () => { if (stepsPanel && stepsPanel.line === line) fillStepsPanel(line.steps()); };
+  const nameRunningStep = () => {
+    const text = runningStepText(list.steps());
+    if (text && text !== line.words.textContent) line.words.textContent = text;
+  };
   return {
-    take(event) { list.take(event); redraw(); },
+    take(event) { list.take(event); nameRunningStep(); redraw(); },
     takeFolderStep(text) { list.takeFolderStep(text); redraw(); },
     moveInto(row, content) {
       const hadFocus = document.activeElement === line.button;

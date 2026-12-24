@@ -138,9 +138,10 @@ class PrivateText:
     def is_in(self, value) -> bool:
         if not isinstance(value, str):
             return False
-        if self.is_too_long_to_check or any(secret in value for secret in self.secrets):
+        seen = on_one_line(value, MAX_CHECKED_CHARS)
+        if self.is_too_long_to_check or any(secret in value or secret in seen for secret in self.secrets):
             return True
-        return bool(self.runs) and not self.runs.isdisjoint(self._runs(self._words(on_one_line(value, MAX_CHECKED_CHARS))))
+        return bool(self.runs) and not self.runs.isdisjoint(self._runs(self._words(seen)))
 
 
 NOTHING_PRIVATE = PrivateText()
@@ -162,7 +163,9 @@ def _decoded_forms(path: str) -> list[str]:
 
 
 def _path_is_private(path: str) -> bool:
-    return any(holds_a_secret(form) or holds_a_private_address(form) for form in _decoded_forms(path))
+    forms = _decoded_forms(path)
+    seen = [*forms, *(on_one_line(form, MAX_RAW_URL_CHARS) for form in forms)]
+    return any(holds_a_secret(form) or holds_a_private_address(form) for form in seen)
 
 
 def web_page(url, title="") -> dict | None:
@@ -229,21 +232,26 @@ def without_words(step: dict) -> dict:
 
 
 def _bare(step: dict) -> dict:
-    return {**without_words(step), "label": step["label"][:MAX_BARE_LABEL_CHARS].strip()}
+    return {**without_words(step), "label": step["label"][:MAX_BARE_LABEL_CHARS].strip(),
+            **({"now": step["now"]} if "now" in step else {})}
 
 
 def _size(value) -> int:
     return len(json.dumps(value, ensure_ascii=False))
 
 
+def newest_open(steps: list[dict]) -> dict | None:
+    return next((step for step in reversed(steps) if step["state"] in OPEN_STATES), None)
+
+
 def _joined_rest(rest: list[dict]) -> dict:
-    last = rest[-1]
-    is_open = last["state"] in OPEN_STATES
+    running = newest_open(rest)
     ended = max(step["start_ms"] + (step["ms"] or 0) for step in rest)
     unworked = sum(step["state"] in UNWORKED_STATES for step in rest)
     label = f"{len(rest)} more steps" + (f", {unworked} did not work" if unworked else "")
-    return {"id": rest[0]["id"], "kind": OTHER, "label": label, "state": RUNNING if is_open else DONE,
-            "start_ms": rest[0]["start_ms"], "ms": None if is_open else max(0, ended - rest[0]["start_ms"])}
+    return {"id": rest[0]["id"], "kind": OTHER, "label": label, "state": running["state"] if running else DONE,
+            "start_ms": rest[0]["start_ms"], "ms": None if running else max(0, ended - rest[0]["start_ms"]),
+            **({"now": {"kind": running["kind"], "label": running["label"]}} if running else {})}
 
 
 def limited(steps: list[dict]) -> list[dict]:

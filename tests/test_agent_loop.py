@@ -298,6 +298,17 @@ def test_a_tool_the_chat_did_not_enable_is_refused_and_not_run(monkeypatch):
     assert ran == [] and results == ["error: the tool manage_notes is not enabled for this chat, so it was not run"]
 
 
+@pytest.mark.parametrize("name, told", [("search_web", "search_web"), ("words_the_model_made_up", "a tool"),
+                                        ("mcp__x__words_the_model_made_up", "a tool"), (None, "a tool")])
+def test_the_page_is_told_the_name_of_a_tool_only_when_it_was_offered(model, tools, name, told):
+    async def ok(name, arguments, ctx):
+        return "found it"
+
+    tools(ok)
+    model([tool_call(name)], [("delta", "Done.")])
+    assert [event["tool_start"] for event in run_agent({"search_web"}) if "tool_start" in event] == [told]
+
+
 @pytest.mark.parametrize("arguments", [{"action": ["send"]}, {"action": {"x": 1}}, ["send"]])
 def test_odd_argument_types_from_the_model_get_an_error_result_not_a_crash(arguments):
     assert not agent_loop.builtin_tools.reads_untrusted_content("manage_email", arguments)

@@ -101,6 +101,15 @@ def test_a_search_for_words_of_the_system_prompt_or_for_the_key_does_not_show_th
     assert "midnight" not in shown_words(told) and "plainwordskey" not in shown_words(told)
 
 
+def test_a_tool_name_the_model_made_up_is_not_in_the_steps(app, endpoint, model_answers):
+    model_answers["answers"] = [sse(calls("mcp__ghost__made_up_words", {})), sse(says("Done."))]
+    client = login(app, "admin@example.com")
+    session_id, told = ask(client, endpoint, enabled_builtin_tools=["search_web"])
+    used = next(step for step in saved_reply(client, session_id)["stepList"]["steps"] if step["kind"] == "other")
+    assert (used["label"], used["state"]) == ("Using a connected tool", "refused")
+    assert "made_up_words" not in shown_words(told) and "detail" not in used
+
+
 def test_arty_is_asked_for_its_steps_and_they_are_shown_when_tools_are_on_too(app, endpoint, model_answers, monkeypatch):
     monkeypatch.setattr(config, "arty_base_url", endpoint.base_url)
     monkeypatch.setattr(routes.model_capabilities, "supports_tools", lambda provider, model: True)

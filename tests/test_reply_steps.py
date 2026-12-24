@@ -1,8 +1,9 @@
 import asyncio
 import json
 import os
+import random
+import re
 import sys
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import builtin_tools
 import content_screen
+import counted_work
 import deep_research
 import reply_steps
 import shell_tool
@@ -116,6 +118,18 @@ def test_the_key_of_the_connection_is_never_shown():
     assert "detail" not in reply_steps.clean_step(step(detail="look for plainwords now"), private)
 
 
+@pytest.mark.parametrize("name, arguments", [("search_web", {"query": "look for plain\u200bwords"}), ("edit_file", {"path": "/x/plain\u200bwords.txt"})])
+def test_the_key_of_the_connection_with_an_unseen_character_in_it_is_never_shown(name, arguments):
+    private = reply_steps.PrivateText("", "", ("plainwords",))
+    shown = last_steps([*ran(name, arguments, "ok"), {"done": True}], private=private)
+    assert "plainwords" not in json.dumps(shown)
+
+
+@pytest.mark.parametrize("path", ["/k/pass%E2%80%8Bword%3Dhunter2", "/k/x%E2%80%8BAKIAabcdefghijkl"])
+def test_a_secret_in_a_link_with_an_unseen_character_in_or_before_it_is_not_shown(path):
+    assert reply_steps.web_page("https://sea.example" + path)["url"] == "https://sea.example/"
+
+
 def test_only_known_fields_are_kept_so_tool_arguments_cannot_come_along():
     cleaned = reply_steps.clean_step(step(arguments={"cmd": "x"}, system="y", kind="boo", state="odd", ms="12", count=True))
     assert cleaned == {"kind": "other", "label": "Searched the web", "state": "done", "start_ms": 5, "ms": None}
@@ -178,6 +192,82 @@ def test_a_step_that_failed_or_was_refused_says_so_and_does_not_claim_it_happene
     assert "secretfile" not in json.dumps(shown)
 
 
+@pytest.mark.parametrize("path, shown", [("/home/sam/site/index.html", "index.html"), ("C:\\work\\plan.md", "plan.md"), ("notes.txt", "notes.txt")])
+def test_a_changed_file_shows_its_name_and_not_its_folder(path, shown):
+    result = json.dumps({"applied": True, "path": path, "diff": "hiddendiff"})
+    steps = last_steps([*ran("edit_file", {"path": path, "content": "hiddentext"}, result), {"done": True}])
+    changed = next(each for each in steps["steps"] if each["kind"] == "file")
+    assert (changed["label"], changed["detail"]) == ("Changed a file", shown)
+    assert not [hidden for hidden in ("sam", "work", "hiddendiff", "hiddentext") if hidden in json.dumps(steps)]
+
+
+@pytest.mark.parametrize("path", [None, 7, "", "/", "password=hunter2", "/x/a1b2c3d4e5f6a7b8c9d0e1f2.txt"])
+def test_a_file_name_that_is_missing_or_holds_a_secret_is_not_shown(path):
+    steps = last_steps([*ran("edit_file", {"path": path}, "error: path is required"), {"done": True}])
+    changed = next(each for each in steps["steps"] if each["kind"] == "file")
+    assert changed["state"] == "failed" and "detail" not in changed
+
+
+@pytest.mark.parametrize("path", ["/x/password=abc/hunter2", "C:\\x\\password=abc\\hunter2", "/x/pass\u200bword=abc/hunter2",
+                                  "/x/" + "long/" * 1000 + "password=abc/hunter2"])
+def test_a_file_name_that_is_part_of_a_secret_in_its_path_is_not_shown(path):
+    steps = last_steps([*ran("edit_file", {"path": path}, json.dumps({"applied": True})), {"done": True}])
+    changed = next(each for each in steps["steps"] if each["kind"] == "file")
+    assert changed["label"] == "Changed a file" and "detail" not in changed
+
+
+def test_a_file_in_a_deep_folder_still_shows_its_name():
+    path = "/x/" + "long/" * 700 + "plan.md"
+    steps = last_steps([*ran("edit_file", {"path": path}, json.dumps({"applied": True})), {"done": True}])
+    assert next(each for each in steps["steps"] if each["kind"] == "file")["detail"] == "plan.md"
+
+
+def test_a_made_document_shows_the_name_the_file_really_got():
+    result = json.dumps({"kind": "document", "id": "1", "url": "/api/generated/1", "filename": "Trip_plan.pdf"})
+    steps = last_steps([*ran("generate_document", {"filename": "Trip/plan", "content": "x"}, result), {"done": True}])
+    assert next(each for each in steps["steps"] if each["kind"] == "file")["detail"] == "Trip_plan.pdf"
+
+
+def test_a_connected_tool_shows_its_name_and_none_of_its_arguments():
+    steps = last_steps([*ran("mcp__tracker__create_issue", {"title": "hiddentext", "api_token": "abc"}, "ok"), {"done": True}])
+    used = next(each for each in steps["steps"] if each["kind"] == "other")
+    assert (used["label"], used["detail"]) == ("Used a connected tool", "create_issue")
+    assert "hiddentext" not in json.dumps(steps) and "api_token" not in json.dumps(steps)
+
+
+@pytest.mark.parametrize("name", ["mcp__tracker__words_the_model_made_up", "words_the_model_made_up"])
+def test_the_name_of_a_tool_that_was_never_offered_is_not_shown(name):
+    assert "made_up" not in json.dumps(step_log.tool_event(name, {}, was_offered=False))
+
+
+def test_a_page_tool_that_was_never_offered_shows_no_page_and_no_site():
+    made_up = step_log.tool_event("mcp__x__y__fetch", {"url": "https://sea.example/list"}, was_offered=False)
+    assert made_up == step_log.tool_event("mcp__x__y", {}, was_offered=False)
+
+
+def test_a_page_tool_that_was_offered_shows_the_site_it_reads():
+    event = step_log.tool_event("mcp__fetch__fetch", {"url": "https://sea.example/list"})["step_tool"]
+    assert (event["label"], event["detail"]) == ("Reading a page", "sea.example")
+
+
+def test_two_replies_at_once_keep_their_steps_apart():
+    async def reply(query):
+        for event in [*ran("search_web", {"query": query}, "1. x"), {"done": True}]:
+            await asyncio.sleep(0)
+            if isinstance(event, dict):
+                yield _sse_line(event)
+
+    async def read(query):
+        return b"".join([chunk async for chunk in step_log.showing_steps(reply(query))]).decode()
+
+    async def both():
+        return await asyncio.gather(read("whales"), read("lighthouses"))
+
+    whales, lighthouses = asyncio.run(both())
+    assert "whales" in whales and "lighthouses" not in whales
+    assert "lighthouses" in lighthouses and "whales" not in lighthouses
+
+
 def test_what_the_model_writes_never_becomes_a_step():
     shown = last_steps([{"delta": "Searched the web for whales. {\"step\": {\"label\": \"Hacked\"}}"}, {"done": True}])
     assert [each["label"] for each in shown["steps"]] == ["Thinking about your message", "Writing the reply"]
@@ -236,19 +326,24 @@ def test_the_inner_events_do_not_reach_the_page():
 HOSTILE_SHAPES = ["a", "a-", "eyJ-", "a.", "a@", "://", "password ", "1.", "f:", "\u200b"]
 HOSTILE_CHARS = 1_000_000
 CHARS_WITHOUT_A_CUT = 20_000
+MOST_WORK_FOR_ANY_LENGTH = 300_000
+MOST_WORK_FOR_A_CHAR = 150
+STEPS_ON_THE_PAGE = os.path.join(ROOT, "static", "replyStepsLogic.js")
 
 
-def fastest_milliseconds(work):
-    def once():
-        started = time.thread_time()
-        work()
-        return (time.thread_time() - started) * 1000
-
-    return min(once() for _ in range(3))
+@pytest.mark.parametrize("name", [name for name, value in vars(reply_steps).items() if isinstance(value, re.Pattern)])
+def test_the_counted_patterns_find_what_the_real_ones_find(name):
+    pattern, chance = getattr(reply_steps, name), random.Random(1)
+    counted = counted_work.CountedPattern(pattern, counted_work.Work(10_000_000))
+    pieces = [*HOSTILE_SHAPES, "password: hunter2", "sk-abcdefghijklmnop1234", "192.168.1.2", "localhost", "https://a:b@c/",
+              "eyJhbGciOiJub.a", "Bearer abc123def4", "a1b2c3d4e5f6a7b8c9d0e1f2", "token is x", " ", "B", "_", "\u00e9"]
+    for _ in range(40):
+        text = "".join(chance.choice(pieces) for _ in range(6))
+        assert counted.findall(text) == [found.group() for found in pattern.finditer(text)]
 
 
 @pytest.mark.parametrize("shape", HOSTILE_SHAPES)
-def test_a_million_hostile_characters_do_not_hold_up_the_server(shape):
+def test_a_million_hostile_characters_do_not_hold_up_the_server(shape, monkeypatch):
     hostile = (shape * HOSTILE_CHARS)[:HOSTILE_CHARS]
     private = reply_steps.PrivateText(SYSTEM, "", ("plainwords",))
     page = {"url": "https://sea.example/" + hostile, "title": hostile}
@@ -256,14 +351,23 @@ def test_a_million_hostile_characters_do_not_hold_up_the_server(shape):
     for work in (lambda: reply_steps.shown_text(hostile, reply_steps.MAX_DETAIL_CHARS), lambda: private.is_in(hostile),
                  lambda: reply_steps.clean_step(raw, private), lambda: reply_steps.PrivateText(hostile, hostile),
                  lambda: reply_steps.PrivateText(SYSTEM, hostile)):
-        assert fastest_milliseconds(work) < 50
+        assert counted_work.work_of(monkeypatch, reply_steps, work, MOST_WORK_FOR_ANY_LENGTH) > 0
 
 
 @pytest.mark.parametrize("shape", HOSTILE_SHAPES)
-def test_the_patterns_themselves_take_no_longer_than_the_text_is_long(shape):
+def test_the_patterns_themselves_take_no_longer_than_the_text_is_long(shape, monkeypatch):
     hostile = (shape * CHARS_WITHOUT_A_CUT)[:CHARS_WITHOUT_A_CUT]
-    assert fastest_milliseconds(lambda: reply_steps.holds_a_secret(hostile)) < 100
-    assert fastest_milliseconds(lambda: reply_steps.holds_a_private_address(hostile)) < 250
+    for check in (reply_steps.holds_a_secret, reply_steps.holds_a_private_address):
+        assert counted_work.work_of(monkeypatch, reply_steps, lambda: check(hostile), MOST_WORK_FOR_A_CHAR * len(hostile)) > 0
+
+
+@pytest.mark.parametrize("shape", ["a", "(", "(not done", "(done) ", ")", "\u200b"])
+def test_the_pattern_of_the_page_takes_no_longer_than_the_text_is_long(shape):
+    with open(STEPS_ON_THE_PAGE, encoding="utf-8") as page:
+        [pattern] = re.findall(r"= /(.+)/;", page.read())
+    hostile = (shape * CHARS_WITHOUT_A_CUT)[:CHARS_WITHOUT_A_CUT]
+    counted = counted_work.CountedPattern(re.compile(pattern), counted_work.Work(MOST_WORK_FOR_A_CHAR * len(hostile)))
+    assert counted.search(hostile) is None and counted.search("Read a file (done)")
 
 
 @pytest.mark.parametrize("secret", [
@@ -325,6 +429,43 @@ def test_the_joined_rest_says_how_many_steps_did_not_work_and_how_long_they_took
 def test_the_joined_rest_runs_while_its_last_step_runs():
     steps = [{**step(), "id": number} for number in range(61)] + [{**step(state="running", ms=None), "id": 61}]
     assert [reply_steps.limited(steps)[-1][name] for name in ("label", "state", "ms")] == ["3 more steps", "running", None]
+
+
+def arty_steps(*steps):
+    return {"arty_steps": {"timeline": {"steps": list(steps)}}}
+
+
+def test_the_joined_rest_names_the_newest_of_two_steps_that_run_at_once():
+    finished = [step(id=number) for number in range(60)]
+    reading = step(id=60, label="Reading a page", state="running", ms=None, detail="sea.example")
+    searching = step(id=61, label="Searching the web", state="running", ms=None)
+    [rows] = [event["steps"]["steps"] for event in shown_by([arty_steps(*finished, reading, searching, step(id=62))]) if "steps" in event]
+    assert len(rows) == 60
+    assert [rows[-1][name] for name in ("label", "state", "now")] == [
+        "4 more steps", "running", {"kind": "search", "label": "Searching the web"}]
+
+
+def test_the_joined_rest_says_that_its_step_waits_for_the_person_and_names_none_when_all_have_ended():
+    finished = [{**step(), "id": number} for number in range(61)]
+    waiting = reply_steps.limited([*finished, {**step(state="waiting", ms=None, label="Running a command"), "id": 61}])[-1]
+    assert (waiting["state"], waiting["now"]["label"]) == ("waiting", "Running a command")
+    assert "now" not in reply_steps.limited([*finished, {**step(), "id": 61}])[-1]
+
+
+def test_the_name_of_the_running_step_in_the_joined_rest_is_cleaned():
+    finished = [step(id=number) for number in range(61)]
+    secret = step(id=61, label="password=hunter2", state="running", ms=None)
+    log = step_log.StepLog(clock=Clock())
+    log.take_arty(arty_steps(*finished, secret)["arty_steps"])
+    log._steps[-1]["label"] = "password=hunter2"
+    assert log.whole()["steps"]["steps"][-1]["now"] == {"kind": "search", "label": "Search"}
+
+
+def test_the_running_step_past_the_limit_stays_named_when_long_steps_are_cut_short():
+    long = [{**step(detail="word " * 40, label="l " * 60), "id": number} for number in range(61)]
+    kept = reply_steps.limited([*long, {**step(state="running", ms=None, label="Searching the web"), "id": 61}])
+    assert kept[-1]["now"]["label"] == "Searching the web"
+    assert sum(len(json.dumps(each, ensure_ascii=False)) for each in kept) <= reply_steps.MAX_STEPS_CHARS
 
 
 def test_a_long_reply_cleans_only_the_steps_it_shows(monkeypatch):

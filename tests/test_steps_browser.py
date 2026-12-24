@@ -21,6 +21,8 @@ SEARCH = {"id": 2, "kind": "search", "label": "Searched <b>the</b> web", "state"
                     {"site": "x", "title": "bad", "url": "javascript:window.hacked=1"}]}
 FAILED = {"id": 3, "kind": "read", "label": "Reading a page", "state": "failed", "start_ms": 9, "ms": 100}
 START_REPLY = """
+  window.pageMs = 0;
+  performance.now = () => pageMs;
   window.sent = null;
   messages = [{ role: 'user', content: 'q' }];
   rerenderAll();
@@ -94,6 +96,7 @@ def test_the_line_runs_opens_a_dialog_and_stays_on_the_finished_reply(running):
     assert page.run("document.querySelector('.steps-words').textContent") == "Thinking..."
     assert page.run("document.querySelector('.steps-seconds').getAttribute('aria-hidden')") == "true"
     assert page.run("document.querySelector('.steps-line').closest('[aria-live], [role=status]')") is None
+    page.run("pageMs = 1000; 0")
     wait_for(lambda: page.run("document.querySelector('.steps-seconds').textContent") == "1s", "the seconds to run")
     page.click(".steps-line")
     wait_for(lambda: not page.run("document.getElementById('stepsModal').hidden"), "the panel")
@@ -113,6 +116,36 @@ def test_the_line_runs_opens_a_dialog_and_stays_on_the_finished_reply(running):
     page.run(f"tell({{ steps: {{ steps: {json.dumps([SEARCH, FAILED])}, ms: 14100 }} }}); tell({{ done: true }}); finishReply(); reply")
     assert page.run("document.querySelector('.steps-line').textContent") == "Worked for 14s"
     assert page.run("saved[1].stepList.steps.length") == 2
+
+
+def test_the_line_names_the_step_that_runs_and_changes_only_with_the_step(running):
+    page = running
+    words = "document.querySelector('.steps-words').textContent"
+    page.run("""window.wordChanges = 0;
+      new MutationObserver(seen => { wordChanges += seen.length; })
+        .observe(document.querySelector('.steps-words'), { childList: true, characterData: true, subtree: true }); 0""")
+    searching = {**SEARCH, "label": "Searching <b>the</b> web", "state": "running", "ms": None}
+    page.run(f"tell({{ step: {json.dumps(searching)}, ms: 6 }}); 0")
+    wait_for(lambda: page.run(words) == "Searching <b>the</b> web", "the running step in the line")
+    page.run(f"tell({{ step: {json.dumps({**searching, 'results': 1})}, ms: 7 }}); 0")
+    page.run("pageMs = 3000; 0")
+    wait_for(lambda: page.run("document.querySelector('.steps-seconds').textContent") == "3s", "the seconds to go on")
+    page.run(f"tell({{ step: {json.dumps(SEARCH)}, ms: 1300 }}); 0")
+    writing = {"id": 4, "kind": "writing", "label": "Writing the reply", "state": "running", "start_ms": 1300, "ms": None}
+    page.run(f"tell({{ step: {json.dumps(writing)}, ms: 1301 }}); 0")
+    wait_for(lambda: page.run(words) == "Writing the reply", "the next step in the line")
+    assert page.run("wordChanges") == 2
+    page.run("finishReply(); reply")
+
+
+@pytest.mark.parametrize("ending", [{"error": "gone"}, {"stopped": True}])
+def test_a_reply_that_breaks_off_or_is_stopped_keeps_its_steps(running, ending):
+    page = running
+    searching = {**SEARCH, "state": "running", "ms": None}
+    page.run(f"tell({{ step: {json.dumps(searching)}, ms: 6 }}); tell({{ delta: 'Half' }}); tell({json.dumps(ending)}); finishReply(); reply")
+    assert page.run("document.querySelector('.line-row .steps-line').textContent") == "Worked for 1s"
+    assert page.run("document.querySelectorAll('.steps-line.running, .steps-seconds').length") == 0
+    assert page.run("messages[1].stepList.steps.map(step => step.state)") == ["stopped"]
 
 
 def test_the_number_of_tools_a_reply_used_is_still_saved_next_to_its_steps(running):
@@ -150,6 +183,19 @@ def test_the_panel_fits_a_small_screen_and_the_line_keeps_still_when_motion_is_r
     finally:
         page.call("Emulation.setEmulatedMedia", features=[])
         page.run("closeSteps(); finishReply(); reply")
+
+
+def test_a_long_step_stays_on_one_line_next_to_the_seconds_on_a_phone(running):
+    page = running
+    page.call("Emulation.setDeviceMetricsOverride", width=360, height=640, deviceScaleFactor=1, mobile=True)
+    long_step = {**SEARCH, "label": "Searching " * 12, "state": "running", "ms": None}
+    page.run(f"tell({{ step: {json.dumps(long_step)}, ms: 6 }}); 0")
+    wait_for(lambda: page.run("document.querySelector('.steps-words').textContent").startswith("Searching"), "the step")
+    line, seconds = page.run("""['.steps-line', '.steps-seconds'].map(name => {
+      const box = document.querySelector(name).getBoundingClientRect(); return { height: box.height, right: box.right }; })""")
+    assert line["height"] == 44
+    assert seconds["right"] <= line["right"] <= 360
+    page.run("finishReply(); reply")
 
 
 def test_the_words_can_be_read_in_both_themes(page):

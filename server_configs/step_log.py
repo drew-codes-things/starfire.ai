@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from pathlib import PurePosixPath
 
 import builtin_tools
 import content_screen
@@ -16,6 +17,7 @@ ROUND_EVENT = "step_round"
 TOOL_EVENT = "step_tool"
 INNER_EVENTS = (ARTY_EVENT, ROUND_EVENT, TOOL_EVENT, NOTE_EVENT, APPROVED_EVENT)
 MAX_FOLLOWED_STEPS = 500
+MAX_PATH_CHARS = 4096
 MILLISECONDS = 1000
 WEB_SOURCE_KINDS = ("web", "snippet")
 ERROR_START = "error"
@@ -61,6 +63,7 @@ CONNECTED_TOOL = ("other", "Using a connected tool", "Used a connected tool", ""
 UNKNOWN_TOOL = ("other", "Using a tool", "Used a tool", "")
 OPENING_A_PAGE = ("computer", "Opening a page in your browser", "Opened a page in your browser")
 FETCH_TOOL = "__fetch"
+EDIT_TOOL, DOCUMENT_TOOL = "edit_file", "generate_document"
 STAGED_EDIT = "Prepared a file change for you to approve"
 
 
@@ -72,14 +75,29 @@ def _words_of(name: str, arguments: dict) -> tuple[str, str, str, str]:
     return TOOL_WORDS.get(name, CONNECTED_TOOL if builtin_tools.is_mcp_tool(name) else UNKNOWN_TOOL)
 
 
-def tool_event(name: str, arguments) -> dict:
+def _file_name(path) -> str:
+    if not isinstance(path, str) or len(path) > MAX_PATH_CHARS:
+        return ""
+    return PurePosixPath(reply_steps.shown_text(path, MAX_PATH_CHARS).replace("\\", "/")).name
+
+
+def _detail_of(name: str, arguments: dict, detail_field: str, was_offered: bool) -> str:
+    if name == EDIT_TOOL:
+        return _file_name(arguments.get("path"))
+    if builtin_tools.is_mcp_tool(name):
+        return name.split("__", 2)[-1] if was_offered else ""
+    return arguments.get(detail_field) if detail_field else ""
+
+
+def tool_event(name: str, arguments, was_offered: bool = True) -> dict:
     arguments = arguments if isinstance(arguments, dict) else {}
-    if name == builtin_tools.BROWSER_TOOL or (builtin_tools.is_mcp_tool(name) and name.endswith(FETCH_TOOL)):
+    reads_a_page = was_offered and builtin_tools.is_mcp_tool(name) and name.endswith(FETCH_TOOL)
+    if name == builtin_tools.BROWSER_TOOL or reads_a_page:
         kind, label, done_label = OPENING_A_PAGE if name == builtin_tools.BROWSER_TOOL else READING_A_PAGE
         detail = reply_steps.site_of(arguments.get("url"))
     else:
         kind, label, done_label, detail_field = _words_of(name, arguments)
-        detail = arguments.get(detail_field) if detail_field else ""
+        detail = _detail_of(name, arguments, detail_field, was_offered)
     return {TOOL_EVENT: {"kind": kind, "label": label, "done_label": done_label,
                          "detail": detail if isinstance(detail, str) else ""}}
 
@@ -93,13 +111,16 @@ def _state_of(name: str, result: str) -> str:
     return REFUSED if any(words in result for words in REFUSED_WORDS) else FAILED
 
 
-def _edit_outcome(result: str) -> tuple[str, str]:
+def _fields_of(result: str) -> dict:
     try:
-        outcome = json.loads(result)
+        fields = json.loads(result)
     except ValueError:
-        return "", ""
-    if not isinstance(outcome, dict):
-        return "", ""
+        return {}
+    return fields if isinstance(fields, dict) else {}
+
+
+def _edit_outcome(result: str) -> tuple[str, str]:
+    outcome = _fields_of(result)
     if outcome.get("staged"):
         return DONE, STAGED_EDIT
     return ("", "") if outcome.get("applied") is not False else (FAILED, "")
@@ -163,7 +184,7 @@ class StepLog:
     def finish_tool(self, name: str, result: str) -> None:
         if not self._tool:
             return
-        state, label = _edit_outcome(result) if name == "edit_file" else ("", "")
+        state, label = _edit_outcome(result) if name == EDIT_TOOL else ("", "")
         state = state or _state_of(name, result)
         for note in self._notes.values():
             self._close(note, FAILED if state != DONE else DONE)
@@ -171,6 +192,8 @@ class StepLog:
             self._tool["label"] = label or self._done_label
             if result in NOTHING_FOUND:
                 self._tool["results"] = 0
+            if name == DOCUMENT_TOOL:
+                self._tool["detail"] = _file_name(_fields_of(result).get("filename"))
         self._close(self._tool, state)
 
     def wait_for_the_person(self, waiting: bool) -> None:
@@ -235,9 +258,14 @@ class StepLog:
         for step in self._steps:
             self._close(step, FAILED if failed else STOPPED)
 
+    def _cleaned(self, step: dict) -> dict:
+        return {"id": step["id"], **reply_steps.clean_step(step, self._private)}
+
     def _limited(self) -> list[dict]:
-        shown = [{"id": step["id"], **reply_steps.clean_step(step, self._private)} for step in self._steps[:MAX_STEPS]]
-        return reply_steps.limited([*shown, *map(reply_steps.without_words, self._steps[MAX_STEPS:])])
+        shown, rest = self._steps[:MAX_STEPS], self._steps[MAX_STEPS:]
+        running = reply_steps.newest_open(rest)
+        return reply_steps.limited([*map(self._cleaned, shown),
+                                    *(self._cleaned(step) if step is running else reply_steps.without_words(step) for step in rest)])
 
     def whole(self) -> dict:
         self._shown = self._limited()

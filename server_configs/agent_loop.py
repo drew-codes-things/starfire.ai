@@ -22,6 +22,7 @@ from providers import _detect_provider
 
 MAX_TOOL_ROUNDS = 5
 EDIT_TOOL = "edit_file"
+UNOFFERED_TOOL = "a tool"
 UNTRUSTED_READ_EVENT = {"untrusted_read": True}
 TOOL_RESULT_DISPLAY_CHARS = 2000
 FAILED_AFTER_TOOLS = "failed_after_tools"
@@ -147,9 +148,9 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                 })
                 continue
             tools_have_run = True
-            yield _sse_line({"tool_start": call["name"]})
+            yield _sse_line({"tool_start": call["name"] if call["name"] in offered else UNOFFERED_TOOL})
             if tells_steps:
-                yield _sse_line(step_log.tool_event(call["name"], call["arguments"]))
+                yield _sse_line(step_log.tool_event(call["name"], call["arguments"], call["name"] in offered))
             result = ""
             scope = work_scope.current.get()
             if scope:

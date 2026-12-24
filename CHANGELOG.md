@@ -12,8 +12,9 @@
   are refused unless allowed. Nothing is sent by default. See [automations](docs/automations.md#outgoing-webhooks).
 - **Analytics**: **Settings > Analytics** shows admins the replies, tokens and errors of all accounts per model and per
   day, without message text. See [chat](docs/chat.md#usage).
-- **The steps of a reply**: a line above a reply says how long it has been worked on, and opens a **Summary** of each step
-  that really ran: searches with their words, pages with their site, and what failed or was refused. It stays with the saved
+- **The steps of a reply**: a line above a reply names the step that runs now and says how long it has been worked on, and
+  opens a **Summary** of each step that really ran: searches with their words, pages with their site, files and connected
+  tools with their name, and what failed or was refused. It stays with the saved
   reply and is in the JSON export. Arty tells its own steps. See [chat](docs/chat.md#the-steps-of-a-reply).
 - **Continue in ArtyBox**: with an ArtyBox address set by an admin under **Settings > Connections**, a chat has a button that
   hands its visible words to ArtyBox in a new tab, only after a click. Off by default. See
