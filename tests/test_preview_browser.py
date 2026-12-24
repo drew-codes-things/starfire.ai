@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import ipaddress
 import json
@@ -44,14 +45,20 @@ DEADLINE_SECONDS = 20
 CALL_SECONDS = 60
 RECOVERY_SECONDS = 45
 FOCUS_RULE = "BlockingFocusWithoutUserActivation"
+MOVED_ON = "Inspected target navigated or closed"
+
+
+class PageMovedOn(AssertionError):
+    pass
 
 
 def wait_for(check, what, seconds=DEADLINE_SECONDS):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
+        with contextlib.suppress(PageMovedOn):
+            value = check()
+            if value:
+                return value
         time.sleep(0.05)
     raise AssertionError(f"timed out waiting for {what}")
 
@@ -177,6 +184,8 @@ class Browser:
         while True:
             message = json.loads(self.socket.recv(timeout=CALL_SECONDS))
             if message.get("id") == self.sent:
+                if message.get("error", {}).get("message") == MOVED_ON:
+                    raise PageMovedOn(MOVED_ON)
                 assert "error" not in message, message["error"]
                 return message["result"]
 
@@ -337,6 +346,28 @@ ATTEMPTS = """
   }, 100);
 })();
 """
+
+
+def test_waiting_goes_on_while_the_page_is_changing_but_not_for_ever():
+    answers = iter([PageMovedOn(MOVED_ON), "", PageMovedOn(MOVED_ON), "there"])
+
+    def look():
+        answer = next(answers)
+        if isinstance(answer, PageMovedOn):
+            raise answer
+        return answer
+
+    def never():
+        raise PageMovedOn(MOVED_ON)
+
+    assert wait_for(look, "the page") == "there"
+    with pytest.raises(AssertionError, match="timed out waiting for the page"):
+        wait_for(never, "the page", seconds=0.2)
+
+
+def test_a_question_to_a_page_that_leaves_says_so(own_page):
+    with pytest.raises(PageMovedOn):
+        own_page.run("new Promise(() => { location.href = 'about:blank'; })")
 
 
 def test_preview_code_cannot_reach_the_page_storage_account_or_network(page, site):
