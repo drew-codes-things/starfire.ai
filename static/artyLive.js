@@ -117,6 +117,7 @@ function artyRatingTarget(message) {
   return artyCanRateOnArty({
     isAdmin: artyIsAdmin(), ownTools: modelIsArty(model), temporary: isTemporaryChat(),
     hasText: typeof message.content === 'string' && message.content.length > 0,
+    changedByPlugins: !!(message.plugins && message.plugins.reply),
   });
 }
 
@@ -149,7 +150,7 @@ async function keepRatingInChat(sessionId, message) {
   return keepRatingInClosedChat(sessionId, message);
 }
 
-async function sendArtyRating(message, chatMessages) {
+async function sendArtyRating(message, chatMessages, sessionId) {
   const value = message.rating;
   if (!value) {
     if (!message.artyRatingId) return;
@@ -159,7 +160,7 @@ async function sendArtyRating(message, chatMessages) {
     return;
   }
   const sent = artyRatingRequest(chatMessages, message, value, withoutCutOffNote);
-  if (sent) message.artyRatingId = (await artyLiveAsk('/api/arty-live/ratings', 'POST', sent)).id;
+  if (sent) message.artyRatingId = (await artyLiveAsk('/api/arty-live/ratings', 'POST', { ...sent, session_id: sessionId || '' })).id;
 }
 
 function syncArtyRating(message) {
@@ -168,7 +169,7 @@ function syncArtyRating(message) {
   const chatMessages = messages;
   artyRatingQueue = artyRatingQueue.then(async () => {
     try {
-      await sendArtyRating(message, chatMessages);
+      await sendArtyRating(message, chatMessages, sessionId);
     } catch (e) {
       printLine("Arty didn't keep that rating: " + e.message, 'info');
     }

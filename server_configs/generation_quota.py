@@ -21,6 +21,23 @@ def _seconds_to_next_utc_day(now: float) -> int:
     return max(1, math.ceil(tomorrow.timestamp() - now))
 
 
+class MinuteLimit:
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self._recent: dict[str, deque] = defaultdict(deque)
+
+    def seconds_to_wait(self, account_id: str, per_minute: int) -> int:
+        now = self.clock()
+        recent = self._recent[account_id]
+        while recent and now - recent[0] >= MINUTE_SECONDS:
+            recent.popleft()
+        if per_minute > 0 and len(recent) >= per_minute:
+            return max(1, math.ceil(MINUTE_SECONDS - (now - recent[0])))
+        recent.append(now)
+        return 0
+
+
 class GenerationQuota:
 
     def __init__(self, clock=time.time):

@@ -2,7 +2,7 @@ import base64
 import os
 import random
 import sys
-import time
+from functools import partial
 
 import pytest
 
@@ -10,6 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
 import auto_model
+from measured_time import assert_grows_with_its_length
 
 VISION, GENERAL, SMALL, CODER, ARTY, RESTRICTED = (
     "vision-vl:7b", "general:14b", "small-chat:9b", "coder:7b", "Arty", "restricted-abl")
@@ -131,14 +132,12 @@ def base64url_paste(chars):
 
 
 LINEAR_PATTERN_INPUT_CHARS = 64_000
-SECONDS_FOR_ONE_PATTERN = 0.5
-SECONDS_FOR_ONE_MESSAGE = 0.25
 HOSTILE_PATTERN_INPUTS = {
-    "words joined by hyphens": "a-" * (LINEAR_PATTERN_INPUT_CHARS // 2),
-    "path-like text": "a/" * (LINEAR_PATTERN_INPUT_CHARS // 2),
-    "blank lines": "\n" * LINEAR_PATTERN_INPUT_CHARS,
-    "spaces and newlines": " \n" * (LINEAR_PATTERN_INPUT_CHARS // 2),
-    "base64url paste": base64url_paste(LINEAR_PATTERN_INPUT_CHARS),
+    "words joined by hyphens": lambda chars: "a-" * (chars // 2),
+    "path-like text": lambda chars: "a/" * (chars // 2),
+    "blank lines": lambda chars: "\n" * chars,
+    "spaces and newlines": lambda chars: " \n" * (chars // 2),
+    "base64url paste": base64url_paste,
 }
 ALL_PATTERNS = [*auto_model.CODE_SIGNS, auto_model.AGENT_SIGNS, auto_model.ADDRESSED_TO_ARTY]
 
@@ -146,24 +145,30 @@ ALL_PATTERNS = [*auto_model.CODE_SIGNS, auto_model.AGENT_SIGNS, auto_model.ADDRE
 @pytest.mark.parametrize("label", HOSTILE_PATTERN_INPUTS)
 @pytest.mark.parametrize("pattern", ALL_PATTERNS, ids=lambda pattern: pattern.pattern[:24])
 def test_every_classifier_pattern_takes_time_in_step_with_the_text_length(pattern, label):
-    started = time.perf_counter()
-    pattern.search(HOSTILE_PATTERN_INPUTS[label])
-    assert time.perf_counter() - started < SECONDS_FOR_ONE_PATTERN
+    assert_grows_with_its_length(lambda chars: partial(pattern.search, HOSTILE_PATTERN_INPUTS[label](chars)),
+                                 LINEAR_PATTERN_INPUT_CHARS)
 
 
 REVIEWERS_MESSAGES = {
-    "24,000 times a-": "a-" * 24_000,
-    "blank lines": "\n" * 48_000,
-    "200,000 characters of base64url": base64url_paste(200_000),
-    "470 KB": "a-" * (470 * 1024 // 2),
+    "24,000 times a-": (lambda chars: "a-" * (chars // 2), 48_000),
+    "blank lines": (lambda chars: "\n" * chars, 48_000),
+    "200,000 characters of base64url": (base64url_paste, 200_000),
+    "470 KB": (lambda chars: "a-" * (chars // 2), 470 * 1024),
 }
 
 
 @pytest.mark.parametrize("label", REVIEWERS_MESSAGES)
-def test_auto_classifies_a_huge_or_hostile_message_in_milliseconds(label):
-    started = time.perf_counter()
-    assert auto_model.prompt_role(REVIEWERS_MESSAGES[label], set()) == auto_model.CHAT
-    assert time.perf_counter() - started < SECONDS_FOR_ONE_MESSAGE
+def test_auto_classifies_a_huge_or_hostile_message_in_step_with_its_length(label):
+    text_of, most = REVIEWERS_MESSAGES[label]
+
+    def classifying(chars):
+        text = text_of(chars)
+
+        def classify():
+            assert auto_model.prompt_role(text, set()) == auto_model.CHAT
+        return classify
+
+    assert_grows_with_its_length(classifying, most)
 
 
 def test_only_the_start_and_the_end_of_a_long_message_decide_its_role():

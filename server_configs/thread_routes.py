@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -28,6 +29,7 @@ from chat_stream import _sse_line, fixed_context_for
 from context_budget import trim_to_budget
 from project_store import Project, with_instructions
 from reply_runs import TooManyReplies
+from withheld_messages import checked_conversation, what_may_leave
 
 logger = logging.getLogger(__name__)
 
@@ -224,21 +226,26 @@ async def _answering_model(asked, body: QuestionBody, question: str):
     raise HTTPException(400, NO_ANSWERING_MODEL)
 
 
-async def _answer(endpoint, model: str, asked, project: Project | None, messages: list[dict]) -> str:
-    instructions = with_instructions(project, asked.system_prompt)
-    system = "\n\n".join(part for part in (instructions, chat_questions.RELAY_NOTE) if part)
-    leaving = await routes._what_may_leave(endpoint, model, system, messages, asked.id,
+async def answer_without_tools(endpoint, model: str, system: str, messages: list[dict], session_id: str,
+                               may_go_on: Callable[[], bool]) -> str:
+    leaving = await routes._what_may_leave(endpoint, model, system, messages, session_id,
                                            remote_rules.applies_to(endpoint, routes._all_endpoints))
     if leaving.declined:
         return leaving.declined
     api_key = routes._api_key_for(endpoint.id, endpoint.provider)
     text = await run_chat_collected(endpoint.base_url, api_key, model, leaving.messages, system=leaving.system)
-    if not _may_still_ask(_account()):
+    if not may_go_on():
         raise RuntimeError(routes.CLOSED_ACCOUNT_STOPPED_REPLY)
     routes.usage.record(endpoint.provider, model, "\n".join(m["content"] for m in leaving.messages), text)
     if leaving.ruled:
         return await routes._reply_under_the_rules(text, leaving.ruled, leaving.caller, messages)
     return await asyncio.to_thread(screen_checks.checked_text, text, messages)
+
+
+async def _answer(endpoint, model: str, asked, project: Project | None, messages: list[dict]) -> str:
+    instructions = with_instructions(project, asked.system_prompt)
+    system = "\n\n".join(part for part in (instructions, chat_questions.RELAY_NOTE) if part)
+    return await answer_without_tools(endpoint, model, system, messages, asked.id, lambda: _may_still_ask(_account()))
 
 
 async def _answer_stream(endpoint, model: str, asked, project: Project | None, messages: list[dict]):
@@ -276,6 +283,12 @@ async def ask_a_chat(body: QuestionBody, request: Request):
     _settle_lost_records()
     _checked_chain(body)
     asked = _chat_or_refused(body.to_chat)
+    plugins = routes._plugins_of_this_account()
+    instructions = with_instructions(routes._project_of_chat(asked), asked.system_prompt) or ""
+    checked = await checked_conversation([{"role": "user", "content": question}], plugins, routes._marked_chat(""), instructions)
+    if checked.refusal:
+        raise HTTPException(400, checked.refusal.reason)
+    told = await what_may_leave(asked.messages, plugins, routes._marked_chat(asked.id))
     endpoint, model = await _answering_model(asked, body, question)
     routes._require_model(model, endpoint)
     await routes._require_connection_up(endpoint)
@@ -288,7 +301,7 @@ async def ask_a_chat(body: QuestionBody, request: Request):
         asked = _chat_or_refused(body.to_chat)
         project = routes._project_of_chat(asked)
         window = chat_context.trim_window(fixed_context_for(endpoint.base_url, model), asked.params)
-        messages = trim_to_budget(chat_questions.transcript_for(asked.messages, question), window)
+        messages = trim_to_budget(chat_questions.transcript_for(told, question), window)
         run = routes.reply_runs.start(
             _account(), f"question:{uuid.uuid4().hex}", -1,
             _answer_stream(endpoint, model, asked, project, messages),

@@ -1,8 +1,11 @@
 import contextlib
 import logging
+import os
+from collections.abc import Iterator
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import Field
 
 from auth import (ACCOUNT_LOCKOUT_SECONDS, ACCOUNT_MAX_FAILED_LOGINS, LOGIN_ATTEMPT_WINDOW_SECONDS,
                   LOGIN_ATTEMPTS_PER_ADDRESS, MAX_FIELD_CHARS, SESSION_COOKIE, WRONG_CURRENT_PASSWORD,
@@ -13,12 +16,16 @@ from auth import (ACCOUNT_LOCKOUT_SECONDS, ACCOUNT_MAX_FAILED_LOGINS, LOGIN_ATTE
 import access
 import account_work
 import account_creation
+import channel_live
+import channel_owners
 import permissions
 import server_events
 from app_keys import AppKeyStore
 from atomic_io import StoreBusy
+from channel_store import Channel, ChannelIsShared, ChannelStore, NoSuchChannel, OpenChannel
 from config import config
 from passkeys import PasskeyStore, end_every_sign_in
+from writable_text import WritableBody
 
 router = APIRouter(prefix="/api/auth")
 users = UserStore(config.data_dir)
@@ -44,12 +51,12 @@ MAX_FIELD_LENGTH = MAX_FIELD_CHARS
 PASSWORD_CHANGED_LOG_IN_AGAIN = "your password was changed - log in again with the new one"
 
 
-class LoginRequest(BaseModel):
+class LoginRequest(WritableBody):
     email: str
     password: str
 
 
-class SetupRequest(BaseModel):
+class SetupRequest(WritableBody):
     email: str
     name: str = ""
     password: str
@@ -57,27 +64,35 @@ class SetupRequest(BaseModel):
     code: str = ""
 
 
-class PasswordRequest(BaseModel):
+class PasswordRequest(WritableBody):
     current: str
     password: str
     confirm: str
 
 
-class NewUserRequest(BaseModel):
+class NewUserRequest(WritableBody):
     email: str
     name: str = ""
     password: str
     role: str = "user"
 
 
-class UpdateUserRequest(BaseModel):
+class UpdateUserRequest(WritableBody):
     name: str | None = None
     role: str | None = None
     disabled: bool | None = None
 
 
-class ResetPasswordRequest(BaseModel):
+class ResetPasswordRequest(WritableBody):
     password: str
+
+
+class DeleteUserRequest(WritableBody):
+    channels: dict[str, str] = Field(default_factory=dict)
+
+
+class NewOwnerRequest(WritableBody):
+    account: str
 
 
 class SignInEnded(AccountError):
@@ -90,6 +105,7 @@ def managing(request: Request):
 
 HOLDS_MORE = "that account holds"
 GIVES_MORE = "that would give"
+ONLY_AN_ADMIN_SETTLES = "only an admin can give channels to a new owner or delete them for their owner"
 
 
 def reachable(actor: access.Actor, user_id: str) -> User | None:
@@ -279,6 +295,7 @@ def update_user(user_id: str, body: UpdateUserRequest, request: Request):
         if user.role != before.role:
             actor.record("changed account %s from role %s to %s", user.id, before.role, user.role)
             account_work.end_what_lost_its_rights()
+            channel_live.recheck_everyone()
     return user.public()
 
 
@@ -303,12 +320,12 @@ def reset_user_password(user_id: str, body: ResetPasswordRequest, request: Reque
 
 
 @router.delete("/users/{user_id}")
-def delete_user(user_id: str, request: Request):
+def delete_user(user_id: str, request: Request, body: DeleteUserRequest | None = None):
     with managing(request) as actor:
         if user_id == actor.user.id:
             raise HTTPException(status_code=400, detail="you can't delete your own account")
         reachable(actor, user_id)
-        return _delete_account(user_id)
+        return _delete_account(user_id, actor, body.channels if body else {})
 
 
 def _nothing_new_for(user_id: str):
@@ -316,7 +333,67 @@ def _nothing_new_for(user_id: str):
     return contextlib.nullcontext() if registry is None else registry.deleting(user_id)
 
 
-def _delete_account(user_id: str) -> dict:
+def _shared_channels_of(user_id: str) -> list[Channel]:
+    accounts = users.list()
+    return [channel for channel in ChannelStore(config.data_dir).owned_by(user_id)
+            if channel.others_than(user_id, accounts)]
+
+
+def _refuse_while_channels_are_shared(user_id: str, actor: access.Actor) -> JSONResponse:
+    accounts, shared = users.list(), _shared_channels_of(user_id)
+    names = ", ".join(f'"{channel.name}"' for channel in shared)
+    detail = f"this account owns channels with other members: {names}; "
+    detail += "give each to one of its members or delete it" if access.is_full_admin(actor.user) else ONLY_AN_ADMIN_SETTLES
+    views = [channel_owners.view(channel, accounts) for channel in shared] if access.is_full_admin(actor.user) else []
+    return JSONResponse({"detail": detail, "channels": views}, status_code=409)
+
+
+def _settle(channel_id: str, user_id: str, choice: str, actor: access.Actor) -> None:
+    store = ChannelStore(config.data_dir)
+    try:
+        with store.changing(channel_id) as opened:
+            if opened.channel.owner != user_id:
+                return
+            if choice == channel_owners.DELETE_IT:
+                closed = store.close(channel_id)
+            else:
+                channel_owners.give(opened.channel, choice, users.list())
+    except NoSuchChannel:
+        return
+    if choice == channel_owners.DELETE_IT:
+        actor.record("deleted channel %s with its owner %s", channel_id, user_id)
+    else:
+        actor.record("gave channel %s of account %s to account %s", channel_id, user_id, choice)
+    channel_live.announce(channel_id)
+    if choice == channel_owners.DELETE_IT:
+        store.remove_closed(closed)
+
+
+def _settle_channels(user_id: str, actor: access.Actor, choices: dict[str, str]) -> None:
+    shared = _shared_channels_of(user_id)
+    if any(channel.id not in choices for channel in shared):
+        raise ChannelIsShared(user_id)
+    if shared:
+        _require_admin(actor)
+    for channel in shared:
+        if choices[channel.id] != channel_owners.DELETE_IT:
+            channel_owners.require_heir(channel, choices[channel.id], users.list())
+    for channel in shared:
+        _settle(channel.id, user_id, choices[channel.id], actor)
+
+
+def _why_the_account_stays(error: OSError, actor: access.Actor) -> str:
+    path = getattr(error, "path", None) or error.filename
+    data_dir = os.path.realpath(config.data_dir)
+    if not path or not access.is_full_admin(actor.user) or not os.path.realpath(path).startswith(data_dir + os.sep):
+        return ("the account could not be fully deleted because a data file could not be read or written; it still "
+                "exists, try again")
+    return (f"the account could not be fully deleted, because {os.path.relpath(os.path.realpath(path), data_dir)} could "
+            f"not be read or written; it still exists. To go on, make sure starfire can read and change it, then "
+            "try again")
+
+
+def _delete_account(user_id: str, actor: access.Actor, choices: dict[str, str]):
     try:
         target = users.deletable(user_id)
     except AccountError as error:
@@ -325,15 +402,73 @@ def _delete_account(user_id: str) -> dict:
         raise HTTPException(status_code=404, detail="no such account")
     try:
         with _nothing_new_for(user_id):
+            _settle_channels(user_id, actor, choices)
             _remove_everything_but_the_login(target)
             users.delete(user_id)
+    except ChannelIsShared:
+        return _refuse_while_channels_are_shared(user_id, actor)
     except AccountError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except OSError as error:
         logger.warning("deleting account %s stopped part way: %s", user_id, error)
-        raise HTTPException(status_code=503, detail="the account could not be fully deleted because a data file "
-                                                    "could not be read or written; it still exists, try again")
+        raise HTTPException(status_code=503, detail=_why_the_account_stays(error, actor)) from error
     return {"ok": True}
+
+
+def _require_admin(actor: access.Actor) -> None:
+    if not access.is_full_admin(actor.user):
+        raise HTTPException(status_code=403, detail=ONLY_AN_ADMIN_SETTLES)
+
+
+@router.get("/ownerless-channels")
+def list_ownerless_channels(request: Request):
+    with managing(request) as actor:
+        _require_admin(actor)
+        accounts = users.list()
+        listed = channel_owners.without_active_owner(ChannelStore(config.data_dir), accounts)
+    return {"channels": [channel_owners.view(channel, accounts) for channel in listed]}
+
+
+@contextlib.contextmanager
+def _changing_ownerless(channel_id: str) -> Iterator[OpenChannel]:
+    try:
+        with ChannelStore(config.data_dir).changing(channel_id) as opened:
+            if channel_owners.has_active_owner(opened.channel, users.list()):
+                raise HTTPException(status_code=409, detail="this channel has an active owner, so it stays with them")
+            yield opened
+    except NoSuchChannel as error:
+        raise HTTPException(status_code=404, detail="there is no such channel") from error
+
+
+@router.put("/ownerless-channels/{channel_id}/owner")
+def appoint_channel_owner(channel_id: str, body: NewOwnerRequest, request: Request):
+    with managing(request) as actor:
+        _require_admin(actor)
+        with _changing_ownerless(channel_id) as opened:
+            former = opened.channel.owner
+            channel_owners.give(opened.channel, body.account, users.list())
+        actor.record("made account %s the owner of channel %s in place of account %s", body.account, channel_id, former)
+    channel_live.announce(channel_id)
+    return {"ok": True}
+
+
+@router.delete("/ownerless-channels/{channel_id}")
+def delete_ownerless_channel(channel_id: str, request: Request):
+    with managing(request) as actor:
+        _require_admin(actor)
+        store = ChannelStore(config.data_dir)
+        store.clear_deleted()
+        with _changing_ownerless(channel_id) as opened:
+            closed = store.close(channel_id)
+            actor.record("deleted channel %s, whose owner %s was not active", channel_id, opened.channel.owner)
+        channel_live.announce(channel_id)
+        channel_owners.finish_deletion(store, closed)
+    return {"ok": True}
+
+
+def _tell_channels(channel_ids: list[str]) -> None:
+    for channel_id in channel_ids:
+        channel_live.announce(channel_id)
 
 
 def _remove_everything_but_the_login(target: User) -> None:
@@ -341,6 +476,7 @@ def _remove_everything_but_the_login(target: User) -> None:
     registry = _registry()
     user_dir = registry.dir_for(target.id) if registry is not None else None
     account_creation.remove_account_leftovers(config.data_dir, target.id, target.email, user_dir)
+    _tell_channels(ChannelStore(config.data_dir).forget_account(target.id, users.list()))
     if registry is not None:
         registry.delete_user_data(target.id)
 

@@ -16,14 +16,27 @@ async function loadArtyBoxAddress() {
   }
 }
 
+async function chatTheServerLetsOut(shown) {
+  const body = { title: currentChatTitle(), session_id: sourceSessionId(), messages: shown };
+  const { title, messages: allowed } = await apiJson('/api/artybox/chat', { method: 'POST', body });
+  return chatForArtyBox(title, allowed);
+}
+
 async function continueInArtyBox() {
   $('exportMenu').hidden = true;
-  const { offer, leftOut, shortened } = chatForArtyBox(currentChatTitle(), withAnswersTold(messages));
+  const shown = visibleMessages(withAnswersTold(withoutStoppedTurns(messages)));
   let outcome = 'empty';
-  if (offer.messages.length) {
-    outcome = window.starfireDesktopApp ? 'desktop' : await handOverToArtyBox({ page: window, address: artyBoxAddress, offer });
+  let cut = {};
+  if (shown.length && window.starfireDesktopApp) outcome = 'desktop';
+  else if (shown.length) {
+    const offer = chatTheServerLetsOut(shown).then(made => {
+      cut = made;
+      return made.offer.messages.length ? made.offer : null;
+    });
+    offer.catch(error => console.warn('starfire.ai: the server did not say what may go to ArtyBox', error));
+    outcome = await handOverToArtyBox({ page: window, address: artyBoxAddress, offer });
   }
-  const told = artyBoxOutcome(outcome, { leftOut, shortened });
+  const told = artyBoxOutcome(outcome, cut);
   showToast(told.text, told.kind);
 }
 

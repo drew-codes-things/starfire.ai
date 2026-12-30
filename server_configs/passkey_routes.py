@@ -15,6 +15,7 @@ from passkeys import (CHALLENGE_SECONDS, OFF_BECAUSE_OF_ADDRESS, REGISTER_TYPE, 
                       ExpiringEntries, PasskeySite, PasskeyStore, check_room_for_one_more, cleaned_name, digest,
                       end_every_sign_in, passkey_site, read_client_data, read_sign_in_answer,
                       verify_registration, verify_sign_in)
+from writable_text import WritableBody
 
 router = APIRouter(prefix="/api/auth")
 logger = logging.getLogger(__name__)
@@ -33,17 +34,17 @@ confirmations = ExpiringEntries(CONFIRMED_SECONDS)
 ceremony_attempts = LoginLimiter(max_failures=CEREMONIES_PER_ADDRESS, lockout_seconds=CEREMONY_WINDOW_SECONDS)
 
 
-class ConfirmRequest(BaseModel):
+class ConfirmRequest(WritableBody):
     password: str
 
 
-class NewPasskeyRequest(BaseModel):
+class NewPasskeyRequest(WritableBody):
     name: str
     client_data: str
     attestation: str
 
 
-class NameRequest(BaseModel):
+class NameRequest(WritableBody):
     name: str
 
 

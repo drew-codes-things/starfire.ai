@@ -988,9 +988,9 @@ test('the data problem banner names each file and what happened, and is empty wh
   assert.equal(logic.dataProblemsText([]), '');
   assert.equal(logic.dataProblemsText(undefined), '');
   assert.equal(logic.dataProblemsText([{ file: 'model_access.json', problem: 'it is not JSON' }]),
-    'Admin: starfire could not read a data file. model_access.json: it is not JSON');
+    'Admin: starfire has a problem with a data file. model_access.json: it is not JSON');
   assert.equal(logic.dataProblemsText([{ file: 'a.json', problem: 'x' }, { file: 'users/u1/notes.json', problem: 'y' }]),
-    'Admin: starfire could not read 2 data files. a.json: x · users/u1/notes.json: y');
+    'Admin: starfire has a problem with 2 data files. a.json: x · users/u1/notes.json: y');
 });
 
 test('a rule that deletes or archives asks first, because it acts on the mail already in the folder', async () => {

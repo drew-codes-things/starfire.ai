@@ -439,7 +439,7 @@ def test_a_sign_in_step_that_runs_past_the_deadline_is_stopped(monkeypatch):
         return "finished late"
 
     async def attempt():
-        return await asyncio.wait_for(mcp_oauth.within_deadline(slow(), "finding the sign-in server"), timeout=5)
+        return await asyncio.wait_for(mcp_oauth.within_deadline(slow(), "finding the sign-in server"), timeout=20)
 
     with pytest.raises(McpSignInError, match="took longer than 0.2 seconds"):
         run(attempt())

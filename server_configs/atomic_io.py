@@ -27,7 +27,9 @@ _locks_by_path_guard = threading.Lock()
 _unopenable_stores: dict[str, str] = {}
 _unopenable_stores_guard = threading.Lock()
 SET_ASIDE_PATTERNS = ("*.unreadable-*", os.path.join("users", "*", "*.unreadable-*"),
-                      os.path.join("users", "*", "projects", "*", "*.unreadable-*"))
+                      os.path.join("users", "*", "projects", "*", "*.unreadable-*"),
+                      os.path.join("channels", "*", "*.unreadable-*"),
+                      os.path.join("channels", "*", "messages", "*.unreadable-*"))
 SET_ASIDE_MARK = ".unreadable-"
 REPLACE_ATTEMPTS = 10
 REPLACE_PAUSE_SECONDS = 0.05
@@ -172,7 +174,7 @@ class UnreadableStoreKept(OSError):
         self.path = path
         self.detail = detail
 
-UNPARSABLE_STORE_ERRORS = (json.JSONDecodeError, UnicodeDecodeError, StoreHasWrongShape)
+UNPARSABLE_STORE_ERRORS = (ValueError, RecursionError)
 
 def _report_store_kept(path: str, reason: str, detail: str) -> UnreadableStoreKept:
     logger.warning("%s; it was left where it is and the request failed", detail)
@@ -183,12 +185,12 @@ def _report_store_kept(path: str, reason: str, detail: str) -> UnreadableStoreKe
 def _store_could_not_be_opened(path: str, error: Exception) -> UnreadableStoreKept:
     return _report_store_kept(path, str(error), f"could not read {path} ({error})")
 
-def json_kept_in_place(path: str, expected_type: type):
+def json_kept_in_place(path: str, expected_type: type, made_from: Callable = lambda raw: raw):
     try:
-        raw = _parsed_store(path, expected_type)
+        raw = made_from(_parsed_store(path, expected_type))
     except FileNotFoundError:
         raise
-    except (OSError, *UNPARSABLE_STORE_ERRORS) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise _store_could_not_be_opened(path, error) from error
     _store_opened(path)
     return raw
@@ -231,10 +233,10 @@ def _parsed_store(path: str, expected_type: type):
         raise StoreHasWrongShape(f"it holds a {type(raw).__name__}, not a {expected_type.__name__}")
     return raw
 
-def _set_aside_if_still_unreadable(path: str, expected_type: type):
+def _set_aside_if_still_unreadable(path: str, expected_type: type, made_from: Callable):
     with lock_for(path):
         try:
-            return _parsed_store(path, expected_type)
+            return made_from(_parsed_store(path, expected_type))
         except FileNotFoundError:
             return None
         except UNPARSABLE_STORE_ERRORS as error:
@@ -250,15 +252,15 @@ def _set_aside_if_still_unreadable(path: str, expected_type: type):
     logger.error("could not read %s (%s), so it was moved to %s and a new empty one is used", path, reason, aside)
     return None
 
-def read_json_store(path: str, expected_type: type):
+def read_json_store(path: str, expected_type: type, made_from: Callable = lambda raw: raw):
     try:
-        parsed = _parsed_store(path, expected_type)
+        parsed = made_from(_parsed_store(path, expected_type))
     except FileNotFoundError:
         _store_opened(path)
         return None
     except UNPARSABLE_STORE_ERRORS:
         _store_opened(path)
-        return _set_aside_if_still_unreadable(path, expected_type)
+        return _set_aside_if_still_unreadable(path, expected_type, made_from)
     except OSError as error:
         raise _store_could_not_be_opened(path, error) from error
     _store_opened(path)

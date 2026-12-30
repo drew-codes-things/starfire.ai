@@ -108,7 +108,8 @@ async function requestCodeFix(model, block, check) {
     body: JSON.stringify({ endpoint_id: model.endpoint_id, model: model.id, prompt }),
   });
   if (!r.ok) return null;
-  const { text } = await r.json();
+  const { text, changed_by_plugins: changedByPlugins } = await r.json();
+  if (changedByPlugins) return null;
   const blocks = extractCodeBlocks(text || '');
   return blocks.length ? blocks[0].code : null;
 }

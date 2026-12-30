@@ -53,6 +53,7 @@ function newPage(overrides = {}) {
     activeSpeaker: null, sideChat: null, prefs: {},
     isTemporaryChat: () => false, printLine: line,
     rerenderAll() { output.innerHTML = ''; page.messages.forEach(message => line(message.content)); },
+    rerenderInPlace() { page.rerenderAll(); }, scrollToNewest: nothing, followTheEnd: nothing, keepThePlaceOfAReaderAbove: nothing,
     refreshSidebar: nothing, onChatChanged: nothing, currentChatControls: () => ({}), closeSettings: nothing,
     showSessionControls: nothing, showModelChoice: nothing, offersArty: () => false, isAutoChoice: () => false,
     removedAnswers: new Set(), addKeptAnswers: () => false, currentProjectId: () => '', takePendingFolderId: () => '',

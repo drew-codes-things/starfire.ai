@@ -13,6 +13,7 @@ import chat_stream
 import routes
 from config import config
 from model_endpoints import ModelEndpointStore
+from withheld_store import WithheldStore
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 
@@ -23,6 +24,7 @@ SECRET_LIKE = ("api_key", "ARTY_ACCESS", "http://", "https://", "/srv/", "passwo
 def sent(tmp_path, monkeypatch):
     systems = []
     monkeypatch.setattr(routes, "endpoints", ModelEndpointStore(str(tmp_path)))
+    monkeypatch.setattr(routes, "withheld", WithheldStore(str(tmp_path)))
     routes.endpoints.add("https://models.example.com/v1", kind="api-key")
 
     async def fake_stream(base_url, api_key, model, messages, system, options):

@@ -6,6 +6,8 @@ import re
 
 import httpx
 
+from logging_setup import with_logged_addresses
+
 TIMEOUT = 60.0
 VALID_VOICES = {"alloy", "echo", "fable", "onyx", "nova", "shimmer"}
 VALID_FORMATS = {"md", "txt", "pdf", "docx"}
@@ -30,7 +32,7 @@ async def generate_audio(text: str, base_url: str, api_key: str, voice: str = "a
     except httpx.HTTPStatusError as e:
         raise RuntimeError(f"audio generation failed ({e.response.status_code}): {e.response.text[:300]}") from e
     except httpx.HTTPError as e:
-        raise RuntimeError(f"audio generation request failed: {e}") from e
+        raise RuntimeError(f"audio generation request failed: {with_logged_addresses(e)}") from e
     return r.content
 
 
@@ -45,7 +47,7 @@ async def generate_image(prompt: str, base_url: str, api_key: str, size: str = "
     except httpx.HTTPStatusError as e:
         raise RuntimeError(f"image generation failed ({e.response.status_code}): {e.response.text[:300]}") from e
     except httpx.HTTPError as e:
-        raise RuntimeError(f"image generation request failed: {e}") from e
+        raise RuntimeError(f"image generation request failed: {with_logged_addresses(e)}") from e
 
     data = r.json()
     try:

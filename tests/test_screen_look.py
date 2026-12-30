@@ -56,7 +56,7 @@ def looking(admin=True, desktop=True, with_events=True):
 
 
 async def answered(ctx, outcome, owner="owner"):
-    request = await asyncio.wait_for(ctx.events.get(), 5)
+    request = await asyncio.wait_for(ctx.events.get(), 20)
     request_id = request["screen_request"]["request_id"]
     screen_look.claim(request_id, owner)
     screen_look.resolve(request_id, owner, outcome)

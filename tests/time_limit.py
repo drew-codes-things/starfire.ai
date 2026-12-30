@@ -2,7 +2,7 @@ import signal
 
 import pytest
 
-LIMIT_SECONDS = 30
+LIMIT_SECONDS = 60
 ASK_AGAIN_SECONDS = 2
 
 

@@ -18,7 +18,9 @@ DEFAULT_BODY_BYTES = 32 * MIB
 CHAT_IMPORT_BODY_BYTES = 128 * MIB
 MEMORY_BODY_BYTES = 256 * KIB
 PROJECT_MEMORY_PATH = re.compile(r"/api/projects/[^/]+/memory(/|$)")
+CHANNEL_FILES_PATH = re.compile(r"/api/channels/[^/]+/files")
 SMALL_BODY_PREFIXES = (
+    ("/api/channels", 1 * MIB),
     ("/api/auth/", 64 * KIB),
     ("/api/memory", MEMORY_BODY_BYTES),
     ("/api/code-check", 1 * MIB),
@@ -48,6 +50,12 @@ def body_caps(settings) -> dict[str, int]:
         ATTACHMENT_PATH: ATTACHMENT_BODY_MB * MIB,
         RESTORE_PATH: (settings.max_restore_mb + 1) * MIB,
     }
+
+
+def upload_cap(path: str, settings) -> int | None:
+    if CHANNEL_FILES_PATH.fullmatch(path):
+        path = ATTACHMENT_PATH
+    return body_caps(settings).get(path)
 
 
 def request_body_cap(path: str) -> int:
@@ -90,10 +98,10 @@ class LimitUploadBodies:
     def _limits(self, scope) -> tuple[int, int | None] | None:
         if scope["type"] != "http" or scope["method"] not in BODY_METHODS:
             return None
-        upload_cap = body_caps(self.settings).get(scope["path"]) if scope["method"] == "POST" else None
-        if upload_cap is None:
+        cap_for_upload = upload_cap(scope["path"], self.settings) if scope["method"] == "POST" else None
+        if cap_for_upload is None:
             return request_body_cap(scope["path"]), None
-        return upload_cap, room_on_disk(self.settings.data_dir, self.settings.min_free_disk_mb)
+        return cap_for_upload, room_on_disk(self.settings.data_dir, self.settings.min_free_disk_mb)
 
     async def __call__(self, scope, receive, send):
         limits = self._limits(scope)

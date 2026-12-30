@@ -121,6 +121,7 @@ class AppConfig(BaseSettings):
     generations_per_minute: int = 20
     generations_per_day: int = 400
     mail_requests_per_minute: int = 60
+    channel_messages_per_minute: int = 60
     app_key_requests_per_minute: int = 30
     desktop_update_check: bool = True
     service_worker: bool = True

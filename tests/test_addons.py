@@ -25,6 +25,7 @@ def missing_addon(name, *rest, **named):
 @pytest.fixture
 def admin_prefixes():
     before = list(auth.admin_only_addon_prefixes)
+    auth.admin_only_addon_prefixes.clear()
     yield auth.admin_only_addon_prefixes
     auth.admin_only_addon_prefixes[:] = before
 

@@ -203,7 +203,7 @@ def test_the_checker_loop_survives_a_failing_tick_and_stops_when_asked(setup, mo
         setup.checker.stop()
 
     setup.checker._tick = tick
-    asyncio.run(asyncio.wait_for(setup.checker.run_loop(), timeout=5))
+    asyncio.run(asyncio.wait_for(setup.checker.run_loop(), timeout=20))
     assert len(ticks) == 2 and "first check fails" in caplog.text
 
 

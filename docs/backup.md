@@ -5,6 +5,9 @@ thing as the manual "back up the whole `data/` directory" step in
 [Data and security](data-and-security.md), through the UI. Restoring **overwrites
 your current data** and can't be undone; back up first if you're not sure.
 
+[Team channels](channels.md) are in the zip with their messages, members and files, and come back with a restore; open
+pages load them again by themselves.
+
 The zip carries no credentials: it leaves out `.key`, `api_keys.json`, `sessions.json`, `passkeys.json`, `outgoing_webhooks.json`, any
 `.env` and any temp or backup copy of these files or of `mcp_servers.json` (such as
 `.sessions.json.*.tmp` or `mcp_servers.json.bak`), and blanks MCP server tokens and header values. Credentials inside MCP server arguments

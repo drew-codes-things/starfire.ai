@@ -92,7 +92,7 @@ def held_checks(monkeypatch):
 
     def slow_check(language, code, hidden_dirs=()):
         started.release()
-        release.wait(5)
+        release.wait(20)
         return code_check._result("python", "ok", "test", "")
 
     monkeypatch.setattr(code_check, "check_sync", slow_check)

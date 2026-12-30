@@ -103,7 +103,7 @@ name, a look in your notes, mail or memory. On the finished reply the line says
 An admin can set the address of an ArtyBox under **Settings > Connections > ArtyBox**. Every chat then has **Continue in
 ArtyBox**, in the download menu of the header and in **Chat controls** (on a phone, only there). It is empty, and the button hidden, by default.
 
-A click opens ArtyBox in a new tab. When that tab says it is ready, starfire gives it the title and the words you see in this
+A click opens ArtyBox in a new tab. The starfire server first leaves out what a [plugin](plugins.md) blocks. When the tab says it is ready, starfire gives it the title and the words you see in this
 chat, and nothing else: no files or pictures, no steps, no system prompt and no key. They go from your browser straight to that
 address and nowhere else. starfire tells you whether ArtyBox took the chat, refused it, or did not answer.
 
@@ -248,7 +248,8 @@ context length, and turns context shift off
 ## Saved chats
 
 Chats are saved automatically after each exchange. Settings → Chats exports every chat as
-JSON, imports a starfire export or an Open WebUI chat export, archives all chats, lists tags,
+JSON, without the messages that a [plugin](plugins.md) blocked, imports a starfire export or an Open WebUI chat export,
+archives all chats, lists tags,
 and has a delete-all (you type "delete all" to confirm). A conversation you haven't sent a
 message in yet is also kept as a local draft (browser `localStorage`) so a crash or an
 offline moment before the first backend save doesn't lose it.

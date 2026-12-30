@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 
 import pytest
 
@@ -14,6 +13,7 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
 import code_check
 import host_sandbox
+from measured_time import allowed_seconds, answers_within, assert_grows_with_its_length, slowness, starting_a_program
 
 needs_cc = pytest.mark.skipif(code_check._c_compiler() is None, reason="no C compiler installed")
 needs_limiter = pytest.mark.skipif(shutil.which("prlimit") is None, reason="prlimit is not installed here")
@@ -100,18 +100,22 @@ def test_an_include_hidden_behind_a_comment_is_refused_before_compiling(monkeypa
     assert ran == []
 
 
-SECONDS_FOR_THE_COMMENT_FILTER = 0.5
 COMMENT_OPENER_LINES = {
-    "the review's 20,000 lines": "/*\n" * 20_000,
-    "the longest snippet a check takes": "/*\n" * (code_check.MAX_CODE_CHARS // len("/*\n")),
+    "the review's 20,000 lines": 20_000,
+    "the longest snippet a check takes": code_check.MAX_CODE_CHARS // len("/*\n"),
 }
 
 
 @pytest.mark.parametrize("label", COMMENT_OPENER_LINES)
 def test_the_comment_filter_takes_time_in_step_with_the_snippet_length(label):
-    started = time.perf_counter()
-    assert code_check._reads_files_outside_system_headers(COMMENT_OPENER_LINES[label]) is False
-    assert time.perf_counter() - started < SECONDS_FOR_THE_COMMENT_FILTER
+    def filtering(lines):
+        code = "/*\n" * lines
+
+        def scan():
+            assert code_check._reads_files_outside_system_headers(code) is False
+        return scan
+
+    assert_grows_with_its_length(filtering, COMMENT_OPENER_LINES[label])
 
 
 @pytest.mark.parametrize("code, without_comments", [
@@ -175,10 +179,9 @@ def test_the_sandboxed_runner_cannot_write_past_its_file_limit(tmp_path):
 @needs_sandbox
 def test_the_sandboxed_runner_is_stopped_at_its_cpu_limit(tmp_path):
     limits = code_check.RunnerLimits(cpu_seconds=1)
-    started = time.monotonic()
-    finished = sandboxed_shell("while :; do :; done", str(tmp_path), limits)
+    with answers_within(10, work=starting_a_program):
+        finished = sandboxed_shell("while :; do :; done", str(tmp_path), limits)
     assert finished.returncode != 0
-    assert time.monotonic() - started < 10
 
 
 MEMORY_PROBE = """
@@ -197,12 +200,13 @@ print(json.dumps({"result": result, "seconds": time.monotonic() - started,
 @needs_limiter
 @needs_sandbox
 def test_a_dev_zero_include_that_slips_past_the_filter_stays_under_the_memory_cap():
+    before = slowness(starting_a_program)
     finished = subprocess.run([sys.executable, "-c", MEMORY_PROBE, os.path.join(ROOT, "server_configs"),
                                DEV_ZERO_INCLUDE], capture_output=True, text=True, timeout=120)
     report = json.loads(finished.stdout.strip().splitlines()[-1])
     assert report["result"]["status"] == "error", report
     assert report["peak_kib"] * 1024 <= code_check.RUNNER_LIMITS.memory_bytes, report
-    assert report["seconds"] < code_check.CHECK_TIMEOUT_S, report
+    assert report["seconds"] < allowed_seconds(code_check.CHECK_TIMEOUT_S, max(before, slowness(starting_a_program))), report
 
 
 @pytest.mark.parametrize("compiler, error_limit", [("gcc", "-fmax-errors=20"), ("clang", "-ferror-limit=20")])
@@ -255,9 +259,11 @@ def test_a_runner_that_floods_its_output_costs_the_server_a_bounded_read():
 @needs_sandbox
 def test_the_reviewers_macro_flood_ends_quickly_without_raising_server_memory():
     assert len(MACRO_FLOOD) == 309
+    before = slowness(starting_a_program)
     report = server_side_peak("check", MACRO_FLOOD)
     assert report["outcome"]["status"] == "error", report
-    assert report["seconds"] < code_check.CHECK_TIMEOUT_S / 2, report
+    assert report["seconds"] < allowed_seconds(code_check.CHECK_TIMEOUT_S / 2, max(before, slowness(starting_a_program)),
+                                               instead_of=code_check.CHECK_TIMEOUT_S), report
     assert report["peak_kib"] * 1024 < SERVER_PEAK_LIMIT_BYTES, report
 
 

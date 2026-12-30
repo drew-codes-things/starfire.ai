@@ -19,8 +19,11 @@ OWN_KEYS = "keys.own"
 FULL_ADMIN_AREA = "arty.manage"
 MANAGE_WEBHOOKS = "webhooks.manage"
 SEE_ANALYTICS = "analytics.read"
+MANAGE_PLUGINS = "plugins.manage"
 HOST_CONTROL = "host.control"
 MAKE_MEDIA = "media.write"
+USE_CHANNELS = "channels.use"
+MAKE_CHANNELS = "channels.create"
 MCP_TOOL_PREFIX = "mcp__"
 
 
@@ -47,6 +50,8 @@ PERMISSIONS = _by_name(
     Permission(MODELS_API, "Use models through an app key at /v1", "Chat"),
     Permission("chats.read", "Read saved chats and folders", "Chat"),
     Permission("chats.write", "Change and delete saved chats and folders", "Chat"),
+    Permission(USE_CHANNELS, "Take part in team channels", "Chat", for_keys=False),
+    Permission(MAKE_CHANNELS, "Make team channels", "Chat", everyone=False, for_keys=False),
     Permission("knowledge.read", "Read knowledge documents", "Workspace"),
     Permission("knowledge.write", "Add and delete knowledge documents", "Workspace"),
     Permission("library.read", "Read prompts and presets", "Workspace"),
@@ -74,6 +79,7 @@ PERMISSIONS = _by_name(
     Permission("backup.manage", "Back up and restore everything", "Full admin", False, False, False),
     Permission(MANAGE_WEBHOOKS, "Send events to outgoing webhooks", "Full admin", False, False, False),
     Permission(SEE_ANALYTICS, "See usage figures of every account", "Full admin", False, False, False),
+    Permission(MANAGE_PLUGINS, "Install plugins that change requests and replies", "Full admin", False, False, False),
     Permission(FULL_ADMIN_AREA, "Use and manage Arty", "Full admin", False, False, False),
 )
 EVERYTHING = frozenset(PERMISSIONS)
@@ -101,7 +107,7 @@ ROUTES_BY_NEED = {
         "POST /api/chat_stream", "GET /api/chat/replies/{run_id}/events", "POST /api/chat/replies/{run_id}/stop",
         "POST /api/chat/turns/{turn_id}/stop", "POST /api/quick-complete", "POST /api/code-check",
         "GET /api/model-capabilities", "GET /api/model-choice", "PUT /api/model-choice", "GET /api/approval-policy",
-        "GET /api/artybox",
+        "GET /api/artybox", "POST /api/artybox/chat",
         "GET /api/pending-shell", "POST /api/pending-shell/{pending_id}/approve",
         "POST /api/pending-shell/{pending_id}/reject", "GET /api/pending-edits",
         "POST /api/pending-edits/{edit_id}/reject", "GET /api/comfyui/status", "GET /api/custom-workflows",
@@ -112,6 +118,7 @@ ROUTES_BY_NEED = {
     ("chats.read",): (
         "GET /api/chat/sessions", "GET /api/chat/sessions/export", "GET /api/chat/tags",
         "GET /api/chat/sessions/{session_id}/branches", "GET /api/chat/sessions/{session_id}", "GET /api/folders",
+        "GET /api/chat/sessions/{session_id}/export",
         "GET /api/projects", "GET /api/chat/sessions/{session_id}/project",
     ),
     ("chats.read", CHAT): (
@@ -132,6 +139,23 @@ ROUTES_BY_NEED = {
     ("chats.read", "chats.write", CHAT): (
         "POST /api/chat/sessions/{session_id}/compact", "POST /api/threads/{thread_id}/deliver",
     ),
+    (USE_CHANNELS,): (
+        "GET /api/channels", "GET /api/channels/events", "GET /api/channels/search", "GET /api/channels/export",
+        "GET /api/channels/{channel_id}", "PATCH /api/channels/{channel_id}", "DELETE /api/channels/{channel_id}",
+        "POST /api/channels/{channel_id}/join", "POST /api/channels/{channel_id}/leave",
+        "PUT /api/channels/{channel_id}/marks", "GET /api/channels/{channel_id}/candidates",
+        "POST /api/channels/{channel_id}/members", "DELETE /api/channels/{channel_id}/members/{member_id}",
+        "PUT /api/channels/{channel_id}/moderators/{member_id}",
+        "DELETE /api/channels/{channel_id}/moderators/{member_id}",
+        "GET /api/channels/{channel_id}/export", "GET /api/channels/{channel_id}/changes",
+        "POST /api/channels/{channel_id}/files", "GET /api/channels/{channel_id}/messages",
+        "POST /api/channels/{channel_id}/messages", "PATCH /api/channels/{channel_id}/messages/{message_id}",
+        "DELETE /api/channels/{channel_id}/messages/{message_id}",
+        "GET /api/channels/{channel_id}/messages/{message_id}/thread",
+        "POST /api/channels/{channel_id}/messages/{message_id}/stop",
+        "GET /api/channels/{channel_id}/messages/{message_id}/files/{file_id}",
+    ),
+    (USE_CHANNELS, MAKE_CHANNELS): ("POST /api/channels",),
     ("knowledge.read",): (
         "GET /api/documents", "GET /api/documents/{document_id}/text", "GET /api/documents/{document_id}/passage",
         "GET /api/documents/{document_id}/file", "GET /api/projects/{project_id}/documents",
@@ -198,6 +222,10 @@ ROUTES_BY_NEED = {
         "POST /api/auth/users/{user_id}/password", "DELETE /api/auth/users/{user_id}",
         "DELETE /api/auth/users/{user_id}/passkeys",
     ),
+    (MANAGE_ACCOUNTS, "backup.manage"): (
+        "GET /api/auth/ownerless-channels", "PUT /api/auth/ownerless-channels/{channel_id}/owner",
+        "DELETE /api/auth/ownerless-channels/{channel_id}",
+    ),
     (MANAGE_ROLES,): ("GET /api/roles", "POST /api/roles", "PATCH /api/roles/{role_id}", "DELETE /api/roles/{role_id}"),
     (MANAGE_ROLES, "backup.manage"): ("POST /api/roles/repair",),
     (OWN_KEYS,): (
@@ -226,6 +254,10 @@ ROUTES_BY_NEED = {
         "POST /api/webhooks/{webhook_id}/test", "GET /api/webhooks/{webhook_id}/deliveries",
     ),
     (SEE_ANALYTICS,): ("GET /api/analytics",),
+    (MANAGE_PLUGINS,): (
+        "GET /api/plugins", "POST /api/plugins/check", "POST /api/plugins", "PATCH /api/plugins/{plugin_id}",
+        "DELETE /api/plugins/{plugin_id}",
+    ),
     ("backup.manage",): ("GET /api/backup", "POST /api/restore"),
     (FULL_ADMIN_AREA,): (
         "GET /api/arty-devices", "GET /api/arty-devices/status", "GET /api/arty-devices/pending",

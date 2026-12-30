@@ -9,8 +9,10 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import routes
 from atomic_io import atomic_write_json, holds_file_lock, read_json_store
 from config import config
+from withheld_messages import what_may_leave
 
 SETTINGS_FILE = "artybox.json"
 MAX_ADDRESS_CHARS = 500
@@ -88,6 +90,12 @@ class ArtyBoxBody(BaseModel):
     address: str
 
 
+class ArtyBoxChatBody(BaseModel):
+    title: str = ""
+    messages: list[dict]
+    session_id: str = ""
+
+
 @router.get("/artybox")
 async def get_artybox_address():
     return {"address": ArtyBoxLink(config.data_dir).address()}
@@ -99,3 +107,12 @@ async def set_artybox_address(body: ArtyBoxBody):
         return {"address": ArtyBoxLink(config.data_dir).set_address(body.address)}
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
+
+
+@router.post("/artybox/chat")
+async def chat_that_may_leave(body: ArtyBoxChatBody):
+    plugins = routes._plugins_of_this_account()
+    marked = routes._marked_chat(body.session_id)
+    messages = await what_may_leave(body.messages, plugins, marked)
+    is_title_stopped = await plugins.refusal_of(body.title)
+    return {"title": "" if is_title_stopped else marked.title_that_may_leave(body.title, body.messages), "messages": messages}

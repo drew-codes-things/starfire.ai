@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import permissions
 from atomic_io import atomic_write_json, holds_file_lock, json_kept_in_place, set_aside_unreadable
+from writable_text import with_whole_texts
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ def _stored_role(item) -> Role | None:
         return None
     if not all(isinstance(name, str) for name in held):
         return None
-    return Role(id=item["id"], name=item["name"], permissions=held, created=item.get("created", 0.0))
+    return Role(**with_whole_texts({"id": item["id"], "name": item["name"]}), permissions=held, created=item.get("created", 0.0))
 
 
 def _id_of(entry) -> str | None:

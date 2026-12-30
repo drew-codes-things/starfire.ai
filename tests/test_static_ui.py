@@ -8,13 +8,14 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(ROOT, "static")
 PAGES = ["index.html", "login.html", "setup.html", "offline.html"]
-APP_JS_PARTS = ["appState.js", "artyLiveLogic.js", "artyLive.js", "chatMessages.js", "codeBlocks.js", "chatCards.js", "desktopFilesLogic.js",
+APP_JS_PARTS = ["appState.js", "artyLiveLogic.js", "artyLive.js", "pluginNotes.js", "chatMessages.js", "codeBlocks.js", "chatCards.js", "desktopFilesLogic.js",
                 "desktopFiles.js", "chatSend.js", "helperTasks.js",
                 "settings.js", "settingsMemoryTasks.js", "taskWatch.js", "settingsArtyMemory.js", "settingsArtyLater.js",
                 "settingsRoles.js", "settingsAppKeys.js", "settingsWebhooks.js", "settingsAnalytics.js",
+                "settingsPlugins.js",
                 "settingsEmail.js", "settingsNotes.js", "settingsModelAccess.js",
-                "settingsSystem.js", "compare.js", "palette.js",
-                "threadsLogic.js", "threads.js", "app.js"]
+                "settingsSystem.js", "settingsChannels.js", "compare.js", "palette.js",
+                "threadsLogic.js", "threads.js", "channelsLogic.js", "channels.js", "channelDetails.js", "app.js"]
 WORKSPACE_JS_PARTS = ["workspaceCore.js", "sidebar.js", "sidebarMenus.js", "projects.js", "chatManagement.js", "prompts.js",
                       "modelPicker.js", "chatControls.js", "artyboxContinueLogic.js", "artyboxContinue.js",
                       "composerTools.js", "attachments.js", "composerPopup.js",
@@ -211,6 +212,21 @@ def test_text_colours_meet_wcag_aa_on_every_surface(selector):
             ratio = contrast(tokens[text], tokens[surface])
             assert ratio >= minimum, f"{selector}: {text} on {surface} is {ratio:.2f}:1"
     assert contrast(tokens["--on-accent"], tokens["--accent-fill"]) >= minimum
+
+
+def mixed_over(text: str, surface: str, share: float) -> str:
+    channels = [(int(text[i:i + 2], 16), int(surface[i:i + 2], 16)) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(over * share + under * (1 - share)):02x}" for over, under in channels)
+
+
+@pytest.mark.parametrize("selector", [":root", "html.light"])
+def test_text_stays_readable_on_a_row_or_button_under_the_pointer(selector):
+    tokens = {**theme_tokens(":root"), **theme_tokens(selector)}
+    pressed = mixed_over(tokens["--text"], tokens["--surface"], .12)
+    hovered = mixed_over(tokens["--text"], tokens["--bg-sunken"], .07)
+    for row in (pressed, hovered):
+        assert contrast(tokens["--faint"], row) >= 4.5, f"{selector}: --faint on {row}"
+    assert contrast(tokens["--on-accent"], tokens["--accent-fill-hover"]) >= 4.5
 
 
 def test_whether_a_model_brings_its_own_tools_comes_from_the_servers_model_list():

@@ -4,13 +4,13 @@ import logging
 from contextlib import contextmanager
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
 
 import access
 import account_work
 import auth_routes
 import permissions
 from role_store import NoSuchRole, Role, RoleError
+from writable_text import WritableBody
 
 router = APIRouter(prefix="/api/roles")
 HOLDS_MORE = "that role holds"
@@ -19,12 +19,12 @@ NOT_SET_ASIDE = "the roles file could not be set aside, so nothing was changed; 
 logger = logging.getLogger(__name__)
 
 
-class NewRoleBody(BaseModel):
+class NewRoleBody(WritableBody):
     name: str
     permissions: list[str]
 
 
-class RoleChangeBody(BaseModel):
+class RoleChangeBody(WritableBody):
     name: str | None = None
     permissions: list[str] | None = None
 

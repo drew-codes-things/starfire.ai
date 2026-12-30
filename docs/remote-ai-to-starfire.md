@@ -72,6 +72,20 @@ the header `X-Starfire-Client: 1`. For example, a key with only "read notes" can
 - A version of starfire from before areas refuses keys with chosen areas; see
   [Going back to a version without roles](accounts.md#going-back-to-a-version-without-roles).
 
+### Team channels and their owners
+
+No key opens [team channels](channels.md); these addresses need a signed-in admin with the built-in role. A key gets 403.
+
+| Request | Body | Answer |
+|---|---|---|
+| `GET /api/auth/ownerless-channels` | | `{"channels": [...]}`: the channels whose owner cannot act, each with `id`, `name`, `owner`, `members` (names), `last_used` and `heirs` (`id`, `name`, `email` of the members who can become the owner) |
+| `PUT /api/auth/ownerless-channels/{channel_id}/owner` | `{"account": "<account id>"}` | 400 if that account is not a member who can act, 409 if the channel has an active owner |
+| `DELETE /api/auth/ownerless-channels/{channel_id}` | | 409 if the channel has an active owner, 503 if some files could not be removed yet |
+| `DELETE /api/auth/users/{user_id}` | optional: `{"channels": {"<channel id>": "<account id>"}}`, or `"delete"` in place of the account id | 409 with `detail` and `channels` while a channel with other members has no choice; nothing is deleted then |
+
+Any role that may manage accounts can delete an account, but only the built-in admin role can send `channels` for shared
+channels; others get 409 with the names in `detail` and an empty `channels`.
+
 ### When keys stop working
 
 A key is deleted when its account is disabled or deleted, and when an admin resets that account's

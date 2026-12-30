@@ -28,13 +28,16 @@ import user_data
 from app_keys import (EVERY_MODEL, MAX_ENDPOINT_ID_CHARS, MAX_KEY_NAME_CHARS, MAX_MODEL_NAME_CHARS, AppKey,
                       AppKeyError, key_grants)
 from auth import LOCKOUT_SECONDS, LoginLimiter, client_address
-from chat_stream import (CONNECT_PHASE_ERRORS, CUT_OFF_KIND, REPLY_TOO_LONG, BrokenOffAfterSending, NeverReachedServer,
+from chat_stream import (CUT_OFF_KIND, REPLY_TOO_LONG, BrokenOffAfterSending, NeverReachedServer,
                          announce_model_error, failed_connection, failure_facts, stream_chat_once)
 from config import config
 from connection_health import CHECK_EVERY_SECONDS
+from connection_words import CALL_ERRORS
 from generation_quota import GenerationQuota
 from providers import build_chat_url, build_headers
 from reply_runs import MAX_REPLY_BYTES, MAX_RUNNING_PER_ACCOUNT
+from withheld_messages import MarkedChat, checked_conversation
+from writable_text import WritableBody
 
 logger = logging.getLogger(__name__)
 
@@ -577,11 +580,12 @@ def refused_upstream(upstream: httpx.Response, key: AppKey, model: str, sent_at:
     return upstream_refusal(upstream.status_code, answered_quickly(sent_at))
 
 
-def unreachable_upstream(error: httpx.HTTPError, key: AppKey, model: str) -> ApiRefusal:
+def unreachable_upstream(error: Exception, key: AppKey, model: str) -> ApiRefusal:
     logger.warning("app key %r: the model server for %r did not answer (%s)", key.name, model, type(error).__name__)
-    announce_forwarding_failure(key, model, failed_connection(error))
-    never_reached = isinstance(error, CONNECT_PHASE_ERRORS)
-    return ApiRefusal(502, UPSTREAM_FAILED, "upstream_error", gives_back_reply=never_reached)
+    failure = failed_connection(error)
+    announce_forwarding_failure(key, model, failure)
+    return ApiRefusal(502, UPSTREAM_FAILED, "upstream_error",
+                      gives_back_reply=isinstance(failure, NeverReachedServer))
 
 
 def upstream_client() -> httpx.AsyncClient:
@@ -630,27 +634,28 @@ async def forward_whole(endpoint, api_key: str | None, body: dict, key: AppKey) 
                     raise refused_upstream(upstream, key, body["model"], sent_at)
                 content = await capped_reply(upstream)
                 media_type = upstream.headers.get("content-type", "application/json")
-        except httpx.HTTPError as error:
+        except CALL_ERRORS as error:
             raise unreachable_upstream(error, key, body["model"]) from error
     return Response(screen_checks.guarded_openai_whole(content, screen_checks.reply_context(body["messages"]),
                                                       screen_checks.request_of(body["messages"])), media_type=media_type)
 
 
-async def opened_upstream(client: httpx.AsyncClient, sent: httpx.Request, key: AppKey, model: str) -> httpx.Response:
+async def opened_upstream(client: httpx.AsyncClient, endpoint, api_key: str | None, body: dict,
+                          key: AppKey) -> httpx.Response:
     try:
+        sent = client.build_request("POST", build_chat_url(endpoint.base_url),
+                                    headers=upstream_headers(api_key, endpoint.base_url), json=body)
         return await client.send(sent, stream=True)
-    except httpx.HTTPError as error:
-        raise unreachable_upstream(error, key, model) from error
+    except CALL_ERRORS as error:
+        raise unreachable_upstream(error, key, body["model"]) from error
 
 
 async def forward_stream(endpoint, api_key: str | None, body: dict, key: AppKey, request: Request,
                          cleanups: list) -> Response:
     client = upstream_client()
-    sent = client.build_request("POST", build_chat_url(endpoint.base_url),
-                                headers=upstream_headers(api_key, endpoint.base_url), json=body)
     sent_at = time.monotonic()
     try:
-        upstream = await unless_stopped(opened_upstream(client, sent, key, body["model"]), request, key)
+        upstream = await unless_stopped(opened_upstream(client, endpoint, api_key, body, key), request, key)
     except BaseException:
         await client.aclose()
         raise
@@ -871,13 +876,22 @@ async def declined_events(text: str):
     yield "delta", text
 
 
+async def without_blocked_messages(messages: list[dict], tools, key: AppKey) -> tuple[list[dict], str]:
+    told_of_tools = remote_rules.joined_texts(remote_rules.tool_texts(tools or []))
+    with user_data.run_as(key.user_id):
+        checked = await checked_conversation(messages, routes._plugins_of_this_account(), MarkedChat(routes.withheld),
+                                             told_of_tools)
+    return (messages, checked.refusal.reason) if checked.refusal else (checked.messages, "")
+
+
 async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey, request: Request,
                  cleanups: list) -> Response:
     api_key = routes._api_key_for(endpoint.id, endpoint.provider)
     own_tools_fields = getattr(key, "own_tools_fields", {})
     sent = {**({**standard_fields_only(body), **own_tools_fields} if own_tools else body), "model": model}
+    sent["messages"], blocked = await without_blocked_messages(sent["messages"], sent.get("tools"), key)
     said = plain_text_messages(sent["messages"])
-    declined = await screen_checks.declined_request(model, said,
+    declined = blocked or await screen_checks.declined_request(model, said,
                                                    arty_checks_it=remote_rules.applies_to(endpoint, routes._all_endpoints))
     rules = None if declined else await arty_rules(endpoint, model, sent, key)
     if not declined and rules is None and endpoint.provider == OPENAI_PROVIDER:
@@ -1012,7 +1026,7 @@ class GrantBody(BaseModel):
     model: str = Field(min_length=1, max_length=MAX_MODEL_NAME_CHARS)
 
 
-class NewKeyBody(BaseModel):
+class NewKeyBody(WritableBody):
     name: str = Field(min_length=1, max_length=MAX_KEY_NAME_CHARS)
     user_id: str = Field(min_length=1, max_length=MAX_USER_ID_CHARS)
     grants: list[GrantBody] = Field(default_factory=list)
@@ -1028,7 +1042,7 @@ class NewKeyBody(BaseModel):
         return self
 
 
-class KeyChangeBody(BaseModel):
+class KeyChangeBody(WritableBody):
     name: str | None = Field(default=None, min_length=1, max_length=MAX_KEY_NAME_CHARS)
     scopes: list[str] | None = None
 

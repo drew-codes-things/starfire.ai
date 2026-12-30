@@ -30,6 +30,7 @@ import auto_model
 import browser_open
 import builtin_tools
 import change_watch
+import channel_live
 import chat_context
 import chat_session_store
 import citations
@@ -54,13 +55,15 @@ import model_voices
 import ollama_manager
 import pc_session
 import permissions
+import plugin_turn
 import screen_look
 import server_events
 import shell_tool
 import task_scheduler
 import thread_tracking
 from agent_loop import run_chat_with_tools
-from attachments import AttachmentError, AttachmentNoRoom, expand_attachments
+from connection_words import connection_reason
+from attachments import Attachment, AttachmentError, AttachmentNoRoom, expand_attachments
 from api_key_manager import APIKeyManager
 from approval_policy import ApprovalPolicy
 from connection_health import BAD_ANSWER, FAILURE_WORDS, OLLAMA_PROVIDER, ConnectionHealth, models_or_failure
@@ -70,9 +73,12 @@ import reply_keeping
 import reply_steps
 import step_log
 from project_store import Project, ProjectDocuments, with_instructions
+from withheld_messages import MarkedChat, checked_conversation, what_may_leave
 from reply_runs import (ChatHold, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, answered_reply,
                         finished_reply)
 from generation_quota import GenerationQuota
+from channel_store import REPAIR_CHANNEL, ChannelStore, is_channel_state
+from chat_options import ChatOptions
 from chat_stream import _sse_line, announce_model_error, fixed_context_for, stream_chat
 import main_model as main_model_setting
 from main_model import main_model
@@ -100,6 +106,7 @@ import tool_selection
 import user_data
 import work_scope
 from version import VERSION
+from writable_text import holds_lone_surrogate
 
 logger = logging.getLogger(__name__)
 
@@ -135,12 +142,14 @@ chat_sessions = user_data.PerUser("chat_sessions")
 chat_folders = user_data.PerUser("chat_folders")
 prompts = user_data.PerUser("prompts")
 projects = user_data.PerUser("projects")
+withheld = user_data.PerUser("withheld")
 approval_policy = user_data.PerUser("approval_policy")
 account_tool_selection = user_data.PerUser("tool_selection")
 server_tool_selection = tool_selection.ToolSelectionStore(config.data_dir)
 model_access_store = model_access.ModelAccessStore(config.data_dir)
 generation_quota = GenerationQuota()
 model_choice = user_data.PerUser("model_choice")
+channel_marks = user_data.PerUser("channel_marks")
 auto_model_settings = auto_model.AutoModelSettings(config.data_dir)
 
 
@@ -452,7 +461,7 @@ async def _probe_model_list(base_url: str, api_key: str | None) -> tuple[httpx.R
     try:
         r = await _get_with_key(url, base_url, api_key)
     except httpx.HTTPError as e:
-        return None, f"cannot reach {url}: {e}"
+        return None, f"cannot reach {url}: {connection_reason(e)}"
     if r.status_code == HTTP_OK:
         return r, "ok"
     if r.status_code in AUTH_FAILURE_STATUSES:
@@ -477,7 +486,7 @@ async def _ollama_model_list_problem(base_url: str, api_key: str | None, model_l
         except httpx.TimeoutException:
             return f"{tags_url} did not answer within {ENDPOINT_PROBE_SECONDS:g} s"
         except httpx.HTTPError as e:
-            return f"cannot reach {tags_url}: {e}"
+            return f"cannot reach {tags_url}: {connection_reason(e)}"
     if tags.status_code in AUTH_FAILURE_STATUSES:
         return f"authentication failed at {tags_url} - check the API key"
     if tags.status_code != HTTP_OK:
@@ -1215,20 +1224,26 @@ def _attachment_refusal(quota_left: int, disk_left: int) -> HTTPException:
     return HTTPException(413, f"attachments for one account are limited to {config.max_attachments_mb} MB - "
                               "they expire after 30 days")
 
-@router.post("/attachments")
-async def add_attachment(file: UploadFile):
-    quota_left = config.max_attachments_mb * MIB - attachment_store.used_bytes()
+def _attached_bytes() -> int:
+    in_channels = ChannelStore(config.data_dir).used_bytes(user_data.current_user_id.get())
+    return attachment_store.used_bytes() + in_channels
+
+async def save_upload(store, file: UploadFile) -> Attachment:
+    quota_left = config.max_attachments_mb * MIB - _attached_bytes()
     disk_left = room_on_disk(config.data_dir, config.min_free_disk_mb)
     if min(quota_left, disk_left) <= 0:
         raise _attachment_refusal(quota_left, disk_left)
     try:
-        attachment = await attachment_store.save(file.filename or "attachment", file.content_type or "",
-                                                 _upload_chunks(file), room_bytes=min(quota_left, disk_left))
+        return await store.save(file.filename or "attachment", file.content_type or "",
+                                _upload_chunks(file), room_bytes=min(quota_left, disk_left))
     except AttachmentNoRoom:
         raise _attachment_refusal(quota_left, disk_left)
     except AttachmentError as e:
         raise HTTPException(400, str(e))
-    return attachment.public()
+
+@router.post("/attachments")
+async def add_attachment(file: UploadFile):
+    return (await save_upload(attachment_store, file)).public()
 
 VIEWER_TYPES_THAT_BREAK_IN_A_SANDBOX = frozenset({"application/pdf"})
 
@@ -1944,21 +1959,6 @@ async def use_note_template(template_id: str):
     )
     return _note_dict(note)
 
-MAX_CONTEXT_TOKENS = 2_097_152
-
-
-class ChatOptions(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    temperature: float | None = Field(None, ge=0, le=2)
-    top_p: float | None = Field(None, ge=0, le=1)
-    top_k: int | None = Field(None, ge=0)
-    num_predict: int | None = Field(None, ge=1, le=MAX_CONTEXT_TOKENS)
-    num_ctx: int | None = Field(None, ge=256, le=MAX_CONTEXT_TOKENS)
-    repeat_penalty: float | None = Field(None, ge=0)
-    seed: int | None = Field(None, ge=0)
-
-
 def _checked_options(options: dict | None) -> dict | None:
     if options is None:
         return None
@@ -1989,6 +1989,7 @@ class ChatBody(BaseModel):
     switched_on_tools: list[str] = []
     memory_commands: bool = False
     session_id: str = ""
+    source_session_id: str = ""
     project_id: str | None = None
     reply_index: int = -1
     names_a_model: bool = False
@@ -2409,7 +2410,8 @@ def _save_finished_reply(model: str, written_under_arty_s_rules: bool = False, e
         if stopped:
             reply["stopped"] = True
         with user_data.run_as(run.user_id):
-            chat_sessions.place_reply(run.session_id, run.reply_index, reply, trusted=written_under_arty_s_rules,
+            as_arty_wrote_it = written_under_arty_s_rules and not plugin_turn.changed_the_reply(reply)
+            chat_sessions.place_reply(run.session_id, run.reply_index, reply, trusted=as_arty_wrote_it,
                                       run_id=run.id)
     return save
 
@@ -2423,16 +2425,18 @@ def _announcing_the_reply(save, provider: str, model: str, endpoint_id: str):
                 server_events.REPLY_FINISHED,
                 {"account_id": run.user_id, "chat_id": run.session_id, "provider": provider, "model": reply["model"],
                  "duration_ms": run.elapsed_ms()},
-                lambda: {"question": _question_in(chat, run.reply_index), "reply": reply["content"]})
+                lambda: {"question": _question_of(run, chat), "reply": reply["content"]})
     return finish
 
 def _chat_of(run):
     with user_data.run_as(run.user_id):
         return chat_sessions.get(run.session_id)
 
-def _question_in(chat, reply_index: int) -> str:
-    asked = chat.messages[reply_index - 1:reply_index] if reply_index > 0 else []
-    return _message_words(asked[0]) if asked else ""
+def _question_of(run, chat) -> str:
+    asked = chat.messages[run.reply_index - 1:run.reply_index] if run.reply_index > 0 else []
+    with user_data.run_as(run.user_id):
+        leaving = MarkedChat(withheld, chat.id).messages_that_may_leave(chat.messages)
+    return "".join(_message_words(message) for message in asked if any(message is kept for kept in leaving))
 
 def _closing_the_mark(save):
     def finish(run, completed: bool) -> None:
@@ -2526,11 +2530,14 @@ class CheckedRequest:
     declined: str | None = None
 
 async def _what_may_leave(endpoint, model: str, system: str | None, messages: list[dict], session_id: str,
-                          ruled_connection: bool) -> CheckedRequest:
-    declined = await screen_checks.declined_request(model, _with_system(system, messages), arty_checks_it=ruled_connection)
-    if declined:
-        return CheckedRequest(messages, declined=declined)
-    caller = remote_rules.caller_text(messages, also=(system or "",), starfire_wrote=_starfire_replies_in(session_id)) \
+                          ruled_connection: bool, before_plugins: list[dict] | None = None) -> CheckedRequest:
+    for conversation in filter(None, (_with_system(system, messages), before_plugins)):
+        declined = await screen_checks.declined_request(model, conversation, arty_checks_it=ruled_connection)
+        if declined:
+            return CheckedRequest(messages, declined=declined)
+    typed_systems = [m["content"] for m in before_plugins or [] if m.get("role") == "system" and m.get("content")]
+    caller = remote_rules.caller_text(messages, also=(system or "", *typed_systems),
+                                      starfire_wrote=_starfire_replies_in(session_id)) \
         if ruled_connection else remote_rules.CallerText()
     ruled = await _remote_rules_for(endpoint, model, messages, caller)
     kept = remote_rules.kept_messages(messages, ruled)
@@ -2543,9 +2550,29 @@ async def _what_may_leave(endpoint, model: str, system: str | None, messages: li
 RULES_CHANGED_BY_THE_ANSWER = ("Your answer changes the rules this reply is written under, so it ends here. "
                                "Send a message to carry on.")
 
+async def _reason_a_plugin_stops(text: str) -> str | None:
+    refusal = await _plugins_of_this_account().refusal_of(text)
+    return refusal.reason if refusal else None
+
+def _marked_chat(chat_id: str) -> MarkedChat:
+    return MarkedChat(withheld, chat_id if chat_id and chat_sessions.get(chat_id) else "")
+
+def _mark_the_answer(chat_id: str, answer: str, refusal: plugin_turn.Refusal) -> None:
+    session = chat_sessions.get(chat_id)
+    if session:
+        told = [*session.messages, {"role": "user", "content": answer}]
+        _marked_chat(chat_id).withhold(told, len(told) - 1, refusal)
+
 def _check_for_answers(body: ChatBody, endpoint, model: str, messages: list[dict], ruled_connection: bool,
-                       ruled: remote_rules.ArtyRules | None, ctx: builtin_tools.ToolContext):
+                       ruled: remote_rules.ArtyRules | None, ctx: builtin_tools.ToolContext,
+                       before_plugins: list[dict] | None, plugins: plugin_turn.PluginRun):
     async def reason_to_end_the_reply(exchanged: list[dict]) -> str | None:
+        answer = exchanged[-1]["content"]
+        refusal = await plugins.refusal_of(answer)
+        if refusal:
+            plugins.note_refusal(refusal)
+            _mark_the_answer(body.session_id, answer, refusal)
+            return refusal.reason
         try:
             _require_model(model, endpoint)
         except HTTPException as refused:
@@ -2553,7 +2580,7 @@ def _check_for_answers(body: ChatBody, endpoint, model: str, messages: list[dict
         if any(_carries_untrusted_content(message) for message in exchanged):
             builtin_tools.mark_untrusted_content_read(ctx)
         checked = await _what_may_leave(endpoint, model, body.system, [*messages, *exchanged], body.session_id,
-                                        ruled_connection)
+                                        ruled_connection, before_plugins and [*before_plugins, *exchanged])
         if checked.declined or not ruled:
             return checked.declined
         same_rules = (checked.ruled.system, checked.ruled.left_out) == (ruled.system, ruled.left_out)
@@ -2568,6 +2595,14 @@ def _keep_answers_in_the_mark(session_id: str):
             _reply_marks(user_id).keep_answer(session_id, run.id, question)
     return keep
 
+def _with_system_and_messages(body: ChatBody) -> list[dict]:
+    return _with_system(body.system, body.messages)
+
+def _guarded(generator, body: ChatBody, exchanged: list[dict]):
+    return content_screen.guarded_stream(generator, screen_checks.reply_context(_with_system_and_messages(body)),
+                                         remote_rules.sse_payload, remote_rules.sse_line,
+                                         screen_checks.request_of(body.messages), _context_after_an_answer(body, exchanged))
+
 def _context_after_an_answer(body: ChatBody, exchanged: list[dict]):
     def context_and_request(payload: dict, written: list[str]) -> tuple[str, str] | None:
         if "question_closed" not in payload or not exchanged:
@@ -2581,13 +2616,19 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
                                    options: dict | None, input_text: str, ruled_connection: bool,
                                    sign_in: reply_keeping.SignIn,
                                    project: Project | None = None,
-                                   hold: ChatHold | None = None) -> StreamingResponse:
-    leaving = await _what_may_leave(endpoint, model, body.system, messages, body.session_id, ruled_connection)
+                                   hold: ChatHold | None = None,
+                                   plugins: plugin_turn.PluginRun | None = None,
+                                   changed_body: ChatBody | None = None) -> StreamingResponse:
+    sent = changed_body or body
+    plugins = plugins or _plugins_of_this_account()
+    before_plugins = _with_system_and_messages(body) if plugins.changed_request else None
+    leaving = await _what_may_leave(endpoint, model, sent.system, messages, body.session_id, ruled_connection,
+                                    before_plugins)
     if leaving.declined:
         return StreamingResponse(_synthetic_reply(leaving.declined), media_type="text/event-stream")
     if body.session_id and not chat_sessions.get(body.session_id):
         raise HTTPException(404, "session not found")
-    asked_messages, exchanged = messages, []
+    asked_messages, exchanged, ctx = messages, [], None
     messages, system, ruled, caller = leaving.messages, leaving.system, leaving.ruled, leaving.caller
     if body.session_id and any(_carries_untrusted_content(m) for m in body.messages):
         _remember_untrusted_content(user_data.current_user_id.get(), body.session_id)
@@ -2637,8 +2678,10 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         ctx.chat_session_id = body.session_id
         ctx.tells_steps = body.show_steps
         ctx.exchanged = exchanged
-        ctx.check_answer = _check_for_answers(body, endpoint, model, asked_messages, ruled_connection, ruled, ctx)
+        ctx.check_answer = _check_for_answers(sent, endpoint, model, asked_messages, ruled_connection, ruled, ctx,
+                                              before_plugins, plugins)
         ctx.keep_answer = _keep_answers_in_the_mark(body.session_id)
+        ctx.reason_to_leave_out = _reason_a_plugin_stops
         ctx.desktop_screen = screen_offered
         ctx.plan_screen_viewing = functools.partial(_plan_screen_viewing, endpoint, api_key, model) \
             if screen_offered else None
@@ -2665,10 +2708,11 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
         hidden = remote_rules.rules_text(ruled, caller.everything(), remote_rules.earlier_replies(messages))
         generator = remote_rules.without_rules_text_in_stream(generator, hidden)
         generator = remote_rules.without_em_dashes_in_stream(generator)
-    generator = content_screen.guarded_stream(generator, screen_checks.reply_context(_with_system(body.system, body.messages)),
-                                           remote_rules.sse_payload,
-                                           remote_rules.sse_line, screen_checks.request_of(body.messages),
-                                           _context_after_an_answer(body, exchanged))
+    generator = _guarded(generator, body, exchanged)
+    if plugins.are_on:
+        generator = plugins.changing_the_reply(generator, lambda: ctx.ends_reply_with if ctx else "")
+    if plugins.may_change_the_answer:
+        generator = _guarded(generator, sent, exchanged)
     if body.show_steps:
         typed = "\n".join(_message_words(message) for message in body.messages if message.get("role") == "user")
         generator = step_log.showing_steps(generator, reply_steps.PrivateText(system or "", typed, (api_key or "",)))
@@ -2761,7 +2805,25 @@ async def _unless_the_account_ends(answering):
     except account_work.Ended as ended:
         raise HTTPException(409, account_work.stopped("reply", ended.change)) from ended
 
+def _names_of_files(message: dict) -> list[str]:
+    names = []
+    for attachment_id in message.get(ATTACHMENTS_FIELD) or []:
+        try:
+            names.append(attachment_store.get(attachment_id).name)
+        except AttachmentError as error:
+            logger.info("the name of an attachment could not be checked, and it cannot be sent either: %s", error)
+    return names
+
 async def _answer_or_remember(body: ChatBody, sign_in: reply_keeping.SignIn) -> StreamingResponse:
+    plugins = _plugins_of_this_account()
+    checked = await checked_conversation(
+        body.messages, plugins, _marked_chat(body.session_id or body.source_session_id),
+        with_instructions(_project_of_turn(body), body.system) or "", _names_of_files)
+    if body.session_id and checked.withheld:
+        chat_sessions.forget_a_title_taken_from(body.session_id, checked.withheld)
+    if checked.refusal:
+        return StreamingResponse(plugins.refused_reply(checked.refusal), media_type="text/event-stream")
+    body.messages = checked.messages
     may_remember = _asks_to_remember(body) and _account_may(user_data.current_user_id.get(), "memory.write")
     saved = _saved_from_command(body, _project_of_turn(body)) if may_remember else None
     if saved:
@@ -2770,23 +2832,57 @@ async def _answer_or_remember(body: ChatBody, sign_in: reply_keeping.SignIn) -> 
     if reply_runs.turn_was_stopped(user_data.current_user_id.get(), body.turn_id):
         return _event_stream(_stopped_turn_stream())
     if not body.session_id:
-        return await _answer_turn(body, None, sign_in)
+        return await _answer_turn(body, None, sign_in, plugins)
     hold = _hold_open_chat(body)
     try:
-        return await _answer_turn(body, hold, sign_in)
+        return await _answer_turn(body, hold, sign_in, plugins)
     finally:
         if not hold.outlives_the_request:
             reply_runs.release_chat(hold)
 
-async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_keeping.SignIn) -> StreamingResponse:
+async def _model_for_a_plugin(body: ChatBody, project: Project | None, wanted: str) -> NamedPick | None:
+    offered = [m for m in await _usable_models() if m["id"] == wanted]
+    listed = next((m for m in offered if m["endpoint_id"] == body.endpoint_id), offered[0] if offered else None)
+    endpoint = endpoints.get(listed["endpoint_id"]) if listed else None
+    if endpoint is None:
+        raise plugin_turn.PluginProblem(f"the model {wanted} is not offered to the account that wrote")
+    pick = await _pick_without_plugins(body, project, await _model_named_in(body))
+    picked_id, picked_model = (pick.endpoint_id, pick.model) if pick else (body.endpoint_id, body.model)
+    if (endpoint.id, wanted) == (picked_id, picked_model):
+        return None
+    if project and _keeps_its_own_memory(endpoint, wanted):
+        raise plugin_turn.PluginProblem(f"the model {wanted} keeps its own memory, so a project chat cannot use it")
+    if _is_checked_less(endpoints.get(picked_id), picked_model, endpoint, wanted):
+        raise plugin_turn.PluginProblem(f"the model {wanted} is checked less strictly than the one that was picked")
+    return NamedPick(endpoint.id, wanted)
+
+async def _pick_without_plugins(body: ChatBody, project: Project | None, named) -> NamedPick | auto_model.AutoPick | None:
+    if named:
+        return named[1]
+    return await _auto_pick(body.messages, bool(project)) if body.model == auto_model.AUTO else None
+
+def _is_checked_less(picked, picked_model: str, endpoint, model: str) -> bool:
+    leaves_the_rules = (picked is not None and remote_rules.applies_to(picked, _all_endpoints)
+                        and not remote_rules.applies_to(endpoint, _all_endpoints))
+    return leaves_the_rules or (remote_rules.is_unrestricted(model) and not remote_rules.is_unrestricted(picked_model))
+
+def _plugins_of_this_account() -> plugin_turn.PluginRun:
+    return plugin_turn.PluginRun(config.data_dir, user_data.current_user_id.get())
+
+async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_keeping.SignIn,
+                       plugins: plugin_turn.PluginRun) -> StreamingResponse:
     project = _project_of_turn(body)
     body.endpoint_id, body.model = _renamed_or_refused(body.endpoint_id, body.model)
-    named = await _model_named_in(body)
+    body.system = with_instructions(project, body.system)
+    asked = plugin_turn.TurnRequest(body.system, body.messages, _checked_options(body.options))
+    changed = await plugins.change_request(asked, functools.partial(_model_for_a_plugin, body, project))
+    sent = body.model_copy(update={"system": changed.system, "messages": changed.messages})
+    named = None if changed.model else await _model_named_in(body)
     if named and not named[1]:
         return StreamingResponse(_synthetic_reply(named[0].reply), media_type="text/event-stream")
     if named:
         logger.info("the message names %s, so this reply runs on it", named[1].model)
-    pick = named[1] if named else await _auto_pick(body.messages, bool(project)) if body.model == auto_model.AUTO else None
+    pick = changed.model or await _pick_without_plugins(body, project, named)
     endpoint_id, model = (pick.endpoint_id, pick.model) if pick else (body.endpoint_id, body.model)
     endpoint = endpoints.get(endpoint_id)
     if not endpoint:
@@ -2794,8 +2890,7 @@ async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_kee
     _require_model(model, endpoint)
     if project:
         _require_no_own_memory(endpoint, model)
-    body.system = with_instructions(project, body.system)
-    options = _checked_options(body.options)
+    options = changed.options
     _take_generation()
     try:
         await _require_connection_up(endpoint)
@@ -2810,7 +2905,7 @@ async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_kee
     api_key = _api_key_for(endpoint.id, endpoint.provider)
 
     num_ctx = chat_context.trim_window(fixed_context_for(endpoint.base_url, model), options)
-    messages = _message_times_for(endpoint, trim_to_budget(body.messages, num_ctx))
+    messages = _message_times_for(endpoint, trim_to_budget(sent.messages, num_ctx))
     ruled_connection = remote_rules.applies_to(endpoint, _all_endpoints)
     if ruled_connection:
         messages = remote_rules.ruled_messages(messages, kept_fields=(ATTACHMENTS_FIELD,))
@@ -2824,7 +2919,8 @@ async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_kee
         raise HTTPException(400, str(e))
 
     answering = asyncio.ensure_future(_unless_the_account_ends(_answer_after_the_checks(
-        body, pick, endpoint, model, messages, api_key, options, input_text, ruled_connection, sign_in, project, hold)))
+        body, pick, endpoint, model, messages, api_key, options, input_text, ruled_connection, sign_in, project, hold,
+        plugins, sent)))
     if hold:
         reply_runs.release_chat_after(hold, answering)
     return await _response_or_heartbeats(answering, keeps_going=bool(hold))
@@ -2886,6 +2982,8 @@ def _running_reply_ms(session_id: str) -> int:
     return run.elapsed_ms() if run else 0
 
 HIDDEN_SOURCES_FIELD = "hidden_sources"
+HOLDS_A_BLOCKED_MESSAGE = ("a plugin blocked a message of this chat and an app does not get to see it, so an app cannot "
+                           "replace the messages either: change this chat in starfire")
 
 def _without_document_sources(message):
     if not isinstance(message, dict) or not isinstance(message.get("sources"), list):
@@ -2917,11 +3015,23 @@ def _with_hidden_sources_kept(session_id: str, sent: list) -> list:
     return kept
 
 def _exported_chat(session) -> dict:
-    return {**asdict(session), "messages": _readable_messages(session.messages),
-            "compactions": [{**c, "messages": _readable_messages(c.get("messages") or [])} for c in session.compactions]}
+    marked = MarkedChat(withheld, session.id)
+    return {**asdict(session), "messages": _readable_messages(marked.messages_that_may_leave(session.messages)),
+            "compactions": [{**c, "messages": _readable_messages(marked.messages_that_may_leave(c.get("messages") or []))}
+                            for c in session.compactions]}
+
+def _messages_for_the_reader(session) -> list:
+    is_an_app = access.acting_key.get() is not None
+    return _readable_messages(MarkedChat(withheld, session.id).messages_that_may_leave(session.messages) if is_an_app
+                              else session.messages)
+
+def _refuse_an_app_that_would_drop_blocked_messages(session_id: str) -> None:
+    session = chat_sessions.get(session_id) if access.acting_key.get() is not None else None
+    if session and len(MarkedChat(withheld, session_id).messages_that_may_leave(session.messages)) < len(session.messages):
+        raise HTTPException(409, HOLDS_A_BLOCKED_MESSAGE)
 
 def _session_detail(s) -> dict:
-    return {**_session_summary(s), "messages": _readable_messages(s.messages), "system_prompt": s.system_prompt, "params": s.params,
+    return {**_session_summary(s), "messages": _messages_for_the_reader(s), "system_prompt": s.system_prompt, "params": s.params,
             "running_reply": _running_reply(s.id), "running_reply_ms": _running_reply_ms(s.id),
             "reply_expected": _reply_expected(s.id)}
 
@@ -2939,7 +3049,7 @@ def _imported_controls(item: dict) -> dict:
     return controls
 
 class ImportChatsBody(BaseModel):
-    chats: list[dict]
+    chats: list
 
 MAX_IMPORT_CHATS = 5000
 
@@ -2998,9 +3108,10 @@ async def list_chat_sessions(q: str = "", archived: bool = False):
     return {"sessions": [_session_summary(s) for s in chat_sessions.list(query=q, archived=archived)]}
 
 def _announce_new_chat(session) -> None:
+    title_is_unchecked = _plugins_of_this_account().may_block_a_message()
     server_events.publish(server_events.CHAT_CREATED,
                           {"account_id": user_data.current_user_id.get(), "chat_id": session.id},
-                          lambda: {"title": session.title})
+                          lambda: {} if title_is_unchecked else {"title": session.title})
 
 @router.post("/chat/sessions")
 async def create_chat_session(body: CreateChatSessionBody):
@@ -3008,10 +3119,13 @@ async def create_chat_session(body: CreateChatSessionBody):
     project_id = parent.project_id if parent else body.project_id
     if project_id:
         _project_or_404(project_id)
-    session = chat_sessions.add(title=body.title, messages=reply_steps.with_clean_steps(body.messages),
+    marked = _marked_chat(body.parent_session_id)
+    session = chat_sessions.add(title=marked.title_that_may_leave(body.title, body.messages),
+                                  messages=reply_steps.with_clean_steps(marked.messages_that_may_leave(body.messages)),
                                   project_id=project_id,
                                   parent_session_id=body.parent_session_id, branch_point=body.branch_point,
                                   untrusted_content=_chat_read_untrusted_content_before(body.parent_session_id))
+    marked.pass_marks_to(session.id, body.messages)
     _announce_new_chat(session)
     return {**_session_summary(session), "messages": session.messages}
 
@@ -3047,7 +3161,7 @@ async def delete_all_chat_sessions(confirm: str = ""):
         raise HTTPException(400, "pass confirm=delete-all to delete every chat")
     reply_runs.forget_all(user_data.current_user_id.get())
     deleted = chat_sessions.delete_all()
-    _drop_threads_without_a_chat()
+    _drop_what_deleted_chats_left()
     return {"deleted": deleted}
 
 @router.get("/chat/tags")
@@ -3060,11 +3174,16 @@ async def list_session_branches(session_id: str):
 
 @router.post("/chat/sessions/{session_id}/clone")
 async def clone_chat_session(session_id: str):
-    session = chat_sessions.clone(session_id)
+    source = _own_session_or_404(session_id)
+    session = chat_sessions.clone(session_id, MarkedChat(withheld, session_id).messages_that_may_leave(source.messages))
     if not session:
         raise HTTPException(404, "session not found")
     _announce_new_chat(session)
     return _session_summary(session)
+
+@router.get("/chat/sessions/{session_id}/export")
+async def export_chat_session(session_id: str):
+    return _exported_chat(_own_session_or_404(session_id))
 
 @router.get("/chat/sessions/{session_id}")
 async def get_chat_session(session_id: str):
@@ -3088,6 +3207,8 @@ async def update_chat_session(session_id: str, body: UpdateChatSessionBody):
     if fields.get("folder_id") and not chat_folders.get(fields["folder_id"]):
         raise HTTPException(404, "folder not found")
     _refuse_rewriting_under_a_running_reply(session_id, fields.get("messages"))
+    if fields.get("messages") is not None:
+        _refuse_an_app_that_would_drop_blocked_messages(session_id)
     if fields.get("messages"):
         fields["messages"] = reply_steps.with_clean_steps(_with_hidden_sources_kept(session_id, fields["messages"]))
     kept_answers = chat_sessions.update_keeping_answers(session_id, body.removed_answers, **fields)
@@ -3204,7 +3325,8 @@ async def _compacted(session_id: str, body: CompactBody) -> dict:
     session = _own_session_or_404(session_id)
     _require_no_running_reply(session_id)
     older = chat_context.older_messages(session.messages)
-    if not older or not chat_context.transcript_of(older):
+    told = await what_may_leave(older, _plugins_of_this_account(), _marked_chat(session_id))
+    if not told or not chat_context.transcript_of(told):
         raise HTTPException(400, "there are not enough earlier messages to compact yet")
     endpoint, model = _endpoint_and_model_for(session, body.endpoint_id, body.model)
     if not endpoint or not model:
@@ -3218,7 +3340,7 @@ async def _compacted(session_id: str, body: CompactBody) -> dict:
     await _require_listed_model(endpoint, model)
     _take_generation()
     try:
-        text = await _summary_reply(endpoint, model, [{"role": "user", "content": chat_context.summary_request_for(older)}])
+        text = await _summary_reply(endpoint, model, [{"role": "user", "content": chat_context.summary_request_for(told)}])
     except RuntimeError as failure:
         _give_back_generation()
         raise HTTPException(502, f"the model could not summarise this chat: {failure}") from failure
@@ -3234,7 +3356,7 @@ async def _compacted(session_id: str, body: CompactBody) -> dict:
         summary["untrustedRead"] = True
     if not chat_sessions.compact(session_id, older, summary):
         raise HTTPException(409, "the chat changed while it was being summarised, so nothing was changed")
-    return {"ok": True, "summarised": len(older), "messages": chat_sessions.get(session_id).messages}
+    return {"ok": True, "summarised": len(older), "messages": _messages_for_the_reader(chat_sessions.get(session_id))}
 
 @router.post("/chat/sessions/{session_id}/compact/undo")
 async def undo_chat_compaction(session_id: str):
@@ -3244,22 +3366,24 @@ async def undo_chat_compaction(session_id: str):
     if not restored:
         raise HTTPException(409, "there is no compaction to undo, or the chat has changed since")
     return {"ok": True, "restored": restored,
-            "messages": _readable_messages(chat_sessions.get(session_id).messages)}
+            "messages": _messages_for_the_reader(chat_sessions.get(session_id))}
 
 @router.delete("/chat/sessions/{session_id}")
 async def delete_chat_session(session_id: str):
     if not chat_sessions.delete(session_id):
         raise HTTPException(404, "session not found")
     reply_runs.forget_session(user_data.current_user_id.get(), session_id)
-    _drop_threads_without_a_chat()
+    _drop_what_deleted_chats_left()
     return {"ok": True}
 
 def _stop_dropped_threads(dropped: list) -> None:
     for record in dropped:
         reply_runs.stop(user_data.current_user_id.get(), record.id)
 
-def _drop_threads_without_a_chat() -> None:
-    _stop_dropped_threads(thread_tracking.records.keep_chats({session.id for session in chat_sessions.all()}))
+def _drop_what_deleted_chats_left() -> None:
+    chat_ids = {session.id for session in chat_sessions.all()}
+    withheld.keep_chats(chat_ids)
+    _stop_dropped_threads(thread_tracking.records.keep_chats(chat_ids))
 
 def _drop_questions_of_project(project_id: str, chat_ids: set[str]) -> None:
     _stop_dropped_threads(thread_tracking.records.drop_project_questions(project_id, chat_ids))
@@ -3334,7 +3458,18 @@ class QuickCompleteBody(BaseModel):
     endpoint_id: str
     model: str
     prompt: str
+    messages: list[dict] | None = None
     helper: bool = False
+    source_session_id: str = ""
+
+QUICK_EXCERPT_CHARS = 2000
+
+async def _quick_prompt(body: QuickCompleteBody, plugins: plugin_turn.PluginRun) -> str:
+    if body.messages is None:
+        return body.prompt
+    told = await what_may_leave(body.messages, plugins, _marked_chat(body.source_session_id))
+    excerpt = "\n".join(f"{message.get('role')}: {_message_words(message)}" for message in told)[:QUICK_EXCERPT_CHARS]
+    return f"{body.prompt}\n\n{excerpt}" if excerpt else ""
 
 async def _quick_target(body: QuickCompleteBody):
     main = main_model()
@@ -3359,10 +3494,17 @@ async def quick_complete(body: QuickCompleteBody):
 async def _quickly_completed(body: QuickCompleteBody) -> dict:
     from agent_loop import run_chat_collected
 
+    plugins = _plugins_of_this_account()
+    prompt = await _quick_prompt(body, plugins)
+    if not prompt:
+        return {"text": ""}
+    refusal = await plugins.refusal_of(prompt)
+    if refusal:
+        raise HTTPException(400, refusal.reason)
     endpoint, model, options, think = await _quick_target(body)
     _take_generation()
     api_key = _api_key_for(endpoint.id, endpoint.provider)
-    messages = [{"role": "user", "content": body.prompt}]
+    messages = [{"role": "user", "content": prompt}]
     try:
         if remote_rules.applies_to(endpoint, _all_endpoints):
             text = await _ruled_collected(endpoint, api_key, model, messages, options=options, think=think,
@@ -3373,8 +3515,11 @@ async def _quickly_completed(body: QuickCompleteBody) -> dict:
     except (RuntimeError, ValueError) as e:
         raise HTTPException(502, str(e))
     text = helper_tasks.clean_reply(text)
-    usage.record(endpoint.provider, model, body.prompt, text)
-    return {"text": text}
+    usage.record(endpoint.provider, model, prompt, text)
+    changed = await plugins.changed_text(text)
+    if changed == text:
+        return {"text": text}
+    return {"text": await asyncio.to_thread(screen_checks.checked_text, changed, messages), "changed_by_plugins": True}
 
 class CodeCheckBody(BaseModel):
     language: str = ""
@@ -3455,13 +3600,23 @@ async def pull_model(body: dict):
                     if r.is_error and not reported_error:
                         yield _sse_line({"error": f"the model server answered {r.status_code} to the pull"})
         except httpx.HTTPError as e:
-            yield _sse_line({"error": str(e)})
+            yield _sse_line({"error": f"cannot get the model from the model server: {connection_reason(e)}"})
 
     return _download_stream(stream())
 
 def _require_host_tool_access(action: str) -> None:
     if not _current_user_is_active_admin():
         raise HTTPException(403, f"only an admin can {action}")
+
+def _until_it_is_fixed(path: str) -> str:
+    if is_channel_state(path):
+        return f"its channel is left out, and the next deletion of an account moves the file aside; {REPAIR_CHANNEL}"
+    return "requests that need it fail until it is fixed"
+
+def _what_stands_in_for(path: str) -> str:
+    if is_channel_state(path):
+        return "its channel is closed; repair the moved copy and give it its old name, or remove the folder it is in"
+    return "starfire started a new empty one; restore or remove the moved copy"
 
 def _data_problems() -> list[dict]:
     data_dir = os.path.realpath(config.data_dir)
@@ -3470,14 +3625,19 @@ def _data_problems() -> list[dict]:
         return os.path.relpath(os.path.realpath(path), data_dir)
 
     problems = [{"file": shown(original),
-                 "problem": f"it could not be read, so it was moved to {os.path.basename(aside)} and starfire "
-                            "started a new empty one; restore or remove the moved copy"}
+                 "problem": f"it could not be read, so it was moved to {os.path.basename(aside)} and "
+                            f"{_what_stands_in_for(original)}"}
                 for aside, original in atomic_io.set_aside_copies(data_dir)]
     problems += [{"file": shown(path),
                   "problem": f"it could not be opened or read ({reason}), so it was left as it is; "
-                             "requests that need it fail until it is fixed"}
+                             f"{_until_it_is_fixed(path)}"}
                  for path, reason in atomic_io.stores_that_could_not_be_opened().items()
                  if path.startswith(data_dir + os.sep) and os.path.lexists(path)]
+    channel_store = ChannelStore(config.data_dir)
+    problems += [{"file": shown(os.path.join(channel_store.root, name)),
+                  "problem": "this is what is left of a deleted channel; starfire tries to remove it with each deletion of "
+                             "a channel or an account and when it starts; make sure it may, or remove the folder yourself"}
+                 for name in channel_store.closed()]
     try:
         model_access_store.check_readable()
     except model_access.ModelAccessUnreadable as error:
@@ -4031,13 +4191,14 @@ def _restored_mcp_servers(zf: zipfile.ZipFile, members: list) -> list | None:
 
 ACCOUNTS_FILE = "users.json"
 NO_ADMIN_IN_BACKUP = "refusing to restore: the accounts in that backup have no active admin, so nobody could manage starfire"
+HALF_A_CHARACTER_IN_BACKUP = "refusing to restore: an account in that backup holds half of a character in its name or another text"
 
 def _names_an_active_admin(accounts) -> bool:
     return isinstance(accounts, list) and any(
         isinstance(account, dict) and account.get("role") == permissions.ADMIN_ROLE and not account.get("disabled")
         for account in accounts)
 
-def _require_an_admin_in_restored_accounts(zf: zipfile.ZipFile, members: list) -> None:
+def _require_usable_accounts_in_backup(zf: zipfile.ZipFile, members: list) -> None:
     for info in members:
         if _extracted_name(info.filename).lower() != ACCOUNTS_FILE:
             continue
@@ -4047,6 +4208,8 @@ def _require_an_admin_in_restored_accounts(zf: zipfile.ZipFile, members: list) -
             accounts = None
         if not _names_an_active_admin(accounts):
             raise HTTPException(400, NO_ADMIN_IN_BACKUP)
+        if holds_lone_surrogate(accounts):
+            raise HTTPException(400, HALF_A_CHARACTER_IN_BACKUP)
 
 def _add_to_backup(zf: zipfile.ZipFile, full_path: str, relative_path: str) -> None:
     if _holds_credentials(relative_path):
@@ -4104,7 +4267,7 @@ async def restore_data(file: UploadFile):
             skipped = sorted(info.filename for info in zf.infolist() if _holds_credentials(info.filename))
             unpacked = sum(info.file_size for info in kept)
             require_room(data_dir, unpacked, config.min_free_disk_mb, "that backup")
-            _require_an_admin_in_restored_accounts(zf, kept)
+            _require_usable_accounts_in_backup(zf, kept)
             restored_servers = _restored_mcp_servers(zf, kept)
             if restored_servers is not None:
                 kept = [info for info in kept if _extracted_name(info.filename) != MCP_SERVERS_FILE]
@@ -4114,4 +4277,5 @@ async def restore_data(file: UploadFile):
     if skipped:
         logger.info("restore kept this install's keys and sessions and left out these files from the backup: %s",
                     ", ".join(skipped))
+    channel_live.recheck_everyone()
     return {"ok": True}

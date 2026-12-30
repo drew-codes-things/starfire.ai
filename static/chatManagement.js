@@ -30,6 +30,7 @@ function setHint(el, text, kind) {
 }
 
 $('exportAllChatsBtn').onclick = () => downloadAddress('/api/chat/sessions/export');
+$('exportAllChannelsBtn').onclick = () => downloadAddress('/api/channels/export');
 
 $('importChatsBtn').onclick = async () => {
   const result = $('importChatsResult');

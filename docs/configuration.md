@@ -27,7 +27,7 @@
 | `TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated addresses or networks of proxies in front of starfire. The login lockout follows `X-Forwarded-For` back through these hops to the visitor; when every hop is trusted (a Cloudflare tunnel's `cloudflared` included), the visitor's address is read from `CLIENT_IP_HEADER`. List only machines that set those headers themselves |
 | `CLIENT_IP_HEADER` | `CF-Connecting-IP` | Header holding the visitor's address, read only when the request came through trusted proxies alone |
 | `MAX_DOCUMENT_MB` | `20` | Largest knowledge document one upload may be |
-| `MAX_ATTACHMENTS_MB` | `1024` | Total size of one account's chat attachments (each kept 30 days) |
+| `MAX_ATTACHMENTS_MB` | `1024` | Total size of one account's chat and channel attachments (each kept 30 days) |
 | `MAX_DOCUMENTS_MB` | `512` | Total size of one account's knowledge documents once their text is stored |
 | `MAX_RESTORE_MB` | `1024` | Largest backup zip Settings → Data will restore |
 | `MIN_FREE_DISK_MB` | `512` | Uploads, restores and backups are refused when they would leave less free disk than this next to `DATA_DIR` |
@@ -39,6 +39,7 @@
 | `REMOTE_TOOLS` | `search_web,deep_research,find_image` | Built-in tools a `REMOTE_RULES_CONNECTIONS` model may be offered; nothing else (no connectors, no desktop, no files or shell). On `/v1` it is also the list of caller tools passed on by name, so add the names an app sends for its own web search (Arty sends `research__web_search`) |
 | `GENERATIONS_PER_MINUTE` | `20` | Model replies an ordinary account may ask for in a minute (chats, helper calls, email AI actions); `0` turns the limit off. Admins are not limited |
 | `MAIL_REQUESTS_PER_MINUTE` | `60` | Mail requests (email pages and the email tool) one account may make in a minute, admins included; `0` turns the limit off. Two mail calls per account run at once, each cut off after 60 seconds |
+| `CHANNEL_MESSAGES_PER_MINUTE` | `60` | Messages, edits, uploads and changes one account may send to [team channels](channels.md) in a minute, admins included; `0` turns the limit off |
 | `APP_KEY_REQUESTS_PER_MINUTE` | `30` | Requests a minute each app key may make to `/v1`, admin accounts included; `0` turns the limit off. See [App keys and the API](remote-ai-to-starfire.md) |
 | `DESKTOP_UPDATE_CHECK` | `true` | Inside starfire Desktop, show "Version X is available" when a newer `desktop-v*` release is on GitHub. The server asks the GitHub releases API for drew-codes-things/starfire.ai at most once every 6 hours for signed-in pages that ask: pages of 20 releases (usually one request, at most 5 when no desktop release is among the newest), a 5 second limit in all, a 256 KB cap per page counted before any decoding, compressed answers refused, no cookies or account details. When GitHub can't be reached the last answer is kept and the server tries again after 15 minutes. `false` turns the check and the notice off for everyone; each starfire Desktop also has its own switch, **Tell me when a new starfire Desktop is out** |
 | `SERVICE_WORKER` | `true` | On phones, keep starfire's own static files and an offline page (see [Phone app](phone.md#what-the-phone-keeps)). `false` switches it off: each phone removes the worker and its files the next time it opens starfire |

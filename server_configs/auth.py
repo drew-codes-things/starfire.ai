@@ -24,6 +24,8 @@ import permissions
 import user_data
 from atomic_io import ProcessLock, StoreBusy, atomic_write_json, json_kept_in_place
 from config import config
+from withheld_store import MarksUnreadable
+from writable_text import require_writable, with_whole_texts
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +163,7 @@ def _account_for_file(user: User) -> dict:
 
 
 def _account_from_file(item: dict) -> User:
-    user = User(**item)
+    user = User(**with_whole_texts(item))
     if isinstance(user.role, str) and user.role.endswith(SIGNS_IN_MARK):
         user.role = user.role.removesuffix(SIGNS_IN_MARK)
         user.disabled = False
@@ -235,7 +237,9 @@ class UserStore:
         return sum(1 for u in self.list() if u.role == "admin" and not u.disabled)
 
     def _write(self, users: list[User]) -> None:
-        atomic_write_json(self.path, [_account_for_file(u) for u in users])
+        stored = [_account_for_file(u) for u in users]
+        require_writable(stored)
+        atomic_write_json(self.path, stored)
         os.chmod(self.path, 0o600)
 
     def _require_known_role(self, role: str) -> None:
@@ -722,6 +726,10 @@ def install(app: FastAPI, users: UserStore, sessions: SessionStore, answer_for_k
     async def say_login_files_are_busy(_request: Request, error: StoreBusy):
         logger.error("a request gave up waiting for a login file: %s", error)
         return JSONResponse({"detail": LOGIN_FILES_BUSY}, status_code=503)
+
+    @app.exception_handler(MarksUnreadable)
+    async def say_why_nothing_of_the_chat_leaves(_request: Request, error: MarksUnreadable):
+        return JSONResponse({"detail": str(error)}, status_code=503)
 
     @app.middleware("http")
     async def require_login(request: Request, call_next):

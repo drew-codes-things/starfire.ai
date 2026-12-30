@@ -25,8 +25,10 @@ import auth
 import auth_routes
 import chat_stream
 import permissions
+import plugin_routes
 import routes
 import server_events
+import test_plugins
 import test_reply_rejoin as rejoin
 import webhook_routes
 import webhook_sender
@@ -97,6 +99,7 @@ def app(plain_app, monkeypatch, pauses):
     hashed = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode()
     auth_routes.users.upsert("admin@example.com", "Admin", "admin", hashed)
     plain_app.include_router(webhook_routes.router)
+    plain_app.include_router(plugin_routes.router)
 
     @asynccontextmanager
     async def lifespan(_):
@@ -272,6 +275,38 @@ def test_a_ticked_webhook_does_not_open_the_text_to_one_without_the_tick(admin, 
     assert settled(admin, ticked) and settled(admin, plain)
     titles = {body["id"]: body["data"].get("title") for body in receiver.bodies("chat.created")}
     assert titles == {deliveries(admin, ticked)[0]["id"]: "Private plans", deliveries(admin, plain)[0]["id"]: None}
+
+
+def test_the_title_of_a_new_chat_stays_here_while_a_plugin_blocks_messages(admin, receiver):
+    webhook = add_webhook(admin, receiver.url, ["chat.created"], include_private_text=True)
+    block = {"do": "block", "pattern": "4111", "reason": "No card numbers."}
+    test_plugins.switched_on(admin, test_plugins.plugin("Cards", request=[block]))
+    chat = admin.post("/api/chat/sessions", json={"title": "my card is 4111 2222"}).json()
+    admin.post(f"/api/chat/sessions/{chat['id']}/clone")
+    admin.post("/api/chat/sessions", json={"title": "my card is 411"})
+    assert settled(admin, webhook, 3)
+    assert [body["data"].get("title") for body in receiver.bodies("chat.created")] == [None] * 3
+    assert not [body for _, body in receiver.calls if b"411" in body]
+
+
+def test_the_title_of_a_new_chat_stays_here_while_a_rule_cannot_be_used(admin, receiver, tmp_path):
+    webhook = add_webhook(admin, receiver.url, ["chat.created"], include_private_text=True)
+    test_plugins.switched_on(admin, test_plugins.replacing("Tidy", "a", "b"))
+    path = tmp_path / test_plugins.plugin_store.PLUGINS_FILE
+    held = json.loads(path.read_text(encoding="utf-8"))
+    held[0]["content"]["reply"] = [{"do": "hide", "pattern": 5}]
+    path.write_text(json.dumps(held), encoding="utf-8")
+    admin.post("/api/chat/sessions", json={"title": "my card is 4111"})
+    assert settled(admin, webhook)
+    assert receiver.bodies("chat.created")[0]["data"].get("title") is None
+
+
+def test_a_plugin_that_only_changes_replies_keeps_the_title_in_a_webhook(admin, receiver):
+    webhook = add_webhook(admin, receiver.url, ["chat.created"], include_private_text=True)
+    test_plugins.switched_on(admin, test_plugins.replacing("Tidy", "a", "b"))
+    admin.post("/api/chat/sessions", json={"title": "Private plans"})
+    assert settled(admin, webhook)
+    assert receiver.bodies("chat.created")[0]["data"]["title"] == "Private plans"
 
 
 def test_a_ticked_webhook_gets_the_error_text_without_keys(admin, receiver):

@@ -23,7 +23,8 @@ function chatPage(messages, putAnswer = { ok: true, kept_answers: [] }) {
     localStorage: { setItem: nothing, removeItem: nothing }, els: { output: {} }, prefs: {}, window: {}, performance,
     leavingPage: false, activeSpeaker: null, currentModel: () => null, isTemporaryChat: () => false,
     currentChatControls: () => ({}), refreshSidebar: nothing, onChatChanged: nothing, takePendingFolderId: () => '',
-    rerenderAll: () => { page.redrawn += 1; }, addKeptAnswers: logic.addKeptAnswers,
+    rerenderAll: () => { page.redrawn += 1; }, rerenderInPlace: () => { page.redrawn += 1; }, addKeptAnswers: logic.addKeptAnswers,
+    scrollToNewest: nothing, followTheEnd: nothing,
     fetch: async (url, options) => {
       page.puts.push(JSON.parse(options.body));
       return { ok: true, json: async () => putAnswer };

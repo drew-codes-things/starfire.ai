@@ -28,6 +28,7 @@ import shell_tool
 import tool_selection
 import user_data
 from app_keys import AppKeyStore
+from measured_time import answers_within
 from test_reply_keeps_going import client_for, connection, running_reply
 from test_reply_rejoin import HEADERS, MODEL, WAIT_SECONDS, chat_with_question, saved_messages, signed_in, wait_for
 from test_tool_selection import chat, login, reply_with_call, reply_with_text, sent_tools
@@ -342,9 +343,8 @@ def test_signing_out_ends_a_silent_reply_within_about_a_second(app, held_replies
         reading = rejoin.ask_in_thread(sam, connection(), session_id, question, "turn-a", {})
         run = reply_of(sam, session_id)
         sam.post("/api/auth/logout")
-        signed_out_at = time.monotonic()
-        assert wait_for(lambda: run.finished)
-        assert time.monotonic() - signed_out_at < 2.5
+        with answers_within(2.5, instead_of=WAIT_SECONDS):
+            assert wait_for(lambda: run.finished)
         reading.join(WAIT_SECONDS)
     assert run.closed_because == reply_keeping.SIGNED_OUT_STOPPED_REPLY
 

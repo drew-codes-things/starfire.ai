@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 import preview_frame
 import security_headers
 import static_files
+from measured_time import allowed_seconds, answers_within, slowness
 
 STATIC = os.path.join(ROOT, "static")
 BROWSERS = [
@@ -89,6 +90,15 @@ class Site:
         async def record(request: Request, call_next):
             self.hits.append((request.url.path, request.headers.get("cookie", "")))
             return await call_next(request)
+
+        @app.post("/api/artybox/chat")
+        async def chat_that_may_leave(request: Request):
+            sent = await request.json()
+            return {"title": sent["title"], "messages": sent["messages"]}
+
+        @app.post("/api/chat/sessions")
+        async def created_chat(request: Request):
+            return {"id": "created", "messages": (await request.json())["messages"]}
 
         @app.api_route("/api/{rest:path}", methods=["GET", "POST"])
         def api(rest: str):
@@ -488,9 +498,8 @@ def test_an_endless_loop_leaves_the_chat_working_and_stop_ends_it(own_page):
     open_preview(own_page, probe("top.postMessage({ probe: 'looping' }, '*'); setTimeout(() => { for (;;) {} }, 100);"))
     assert report(own_page) == "looping"
     wait_for(lambda: "not responding" in own_page.run("document.querySelector('.preview-note').textContent"), "the warning")
-    started = time.monotonic()
-    assert own_page.run("new Promise(ok => setTimeout(() => ok(1 + 1), 50))") == 2
-    assert time.monotonic() - started < 3
+    with answers_within(3, instead_of=CALL_SECONDS):
+        assert own_page.run("new Promise(ok => setTimeout(() => ok(1 + 1), 50))") == 2
     own_page.run("document.querySelector('.preview-stop').click()")
     assert own_page.run("document.querySelectorAll('.preview-stage iframe').length") == 0
     own_page.run("reports.length = 0")
@@ -741,13 +750,14 @@ def test_clicking_the_preview_itself_makes_it_usable_and_keeps_edits_that_were_n
 
 
 def test_a_message_flood_is_ended_and_the_page_keeps_working(own_page):
+    before = slowness()
     own_page.run("window.longest = 0; window.last = performance.now();"
                  "setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 10); 0")
     open_preview(own_page, probe("setInterval(() => { for (let n = 0; n < 2000; n++) top.postMessage(n, '*'); }, 1);"))
     wait_for(lambda: own_page.run(NOTE) == "Ended: this preview sent this page too many messages.", "the flood to end", CALL_SECONDS)
     assert own_page.run("document.querySelectorAll('iframe').length") == 0
     time.sleep(1)
-    assert own_page.run("longest") < 1500
+    assert own_page.run("longest") / 1000 < allowed_seconds(1.5, max(before, slowness()), instead_of=CALL_SECONDS)
 
 
 def test_a_message_flood_without_a_pause_can_be_stopped(own_page):

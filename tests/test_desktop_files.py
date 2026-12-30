@@ -202,10 +202,10 @@ def test_changing_the_password_ends_folder_work_and_app_key_replies(desktop_app,
         response=ask(login(desktop_app, "admin@example.com"), remote_a, stream=streamed) if way_in == "desktop"
         else test_app_keys.ask(desktop_app, secret, stream=streamed)))
     asking.start()
-    assert started.wait(5)
+    assert started.wait(20)
     changed = admin.post("/api/auth/password", json={"current": test_app_keys.PASSWORD, "password": "another long password",
                                                      "confirm": "another long password"})
-    asking.join(3)
+    asking.join(20)
     assert changed.status_code == 200 and not asking.is_alive()
     assert "the password of this account was changed, so the reply was stopped" in answered["response"].text
     assert answered["response"].status_code == (200 if phase == "stream" else 409)

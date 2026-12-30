@@ -42,7 +42,7 @@ async function persistSession() {
     if (!r.ok) return;
     removed.forEach(id => removedAnswers.delete(id));
     const { kept_answers: kept } = await r.json();
-    if (messages === saved && sessionId === currentSessionId && addKeptAnswers(messages, kept)) rerenderAll();
+    if (messages === saved && sessionId === currentSessionId && addKeptAnswers(messages, kept)) rerenderInPlace();
   } catch (_) {
 
   }
@@ -172,8 +172,17 @@ function assistantMessage(text, model, readUntrusted, record) {
   return message;
 }
 
+function replyAsWritten(message) {
+  const text = withoutCutOffNote(message.content);
+  return message.plugins ? withoutPluginFooter(message.plugins, text) : text;
+}
+
+function sourceSessionId() {
+  return (sideChat ? sideChat.mainSessionId : currentSessionId) || '';
+}
+
 function apiMessages(list) {
-  return withAnswersTold(list).map(m => {
+  return withAnswersTold(list).map(m => (m.plugins ? { ...m, content: replyAsWritten(m) } : m)).map(m => {
     const message = { role: m.role, content: m.role === 'assistant' ? withoutCutOffNote(m.content) : m.content };
     if (m.attachments && m.attachments.length) message.attachments = m.attachments.map(a => a.id);
     const sent = sentSeconds(m.created);
@@ -281,7 +290,7 @@ async function sendWhileBusy(text, model, extra) {
         ...(desktopControl.off ? { desktop_control_off: desktopControl.off } : {}),
         memory_commands: !isTemporaryChat(),
         project_id: currentProjectId(),
-        ...(sessionId ? { session_id: sessionId, reply_index: aiIdx } : {}),
+        ...(sessionId ? { session_id: sessionId, reply_index: aiIdx } : { source_session_id: sourceSessionId() }),
       }),
     }),
   });
@@ -293,6 +302,7 @@ function followRunningReply(running, runningMs = 0) {
   els.sendBtn.disabled = true;
   els.input.disabled   = true;
   els.stopBtn.hidden    = false;
+  keepThePlaceOfAReaderAbove();
   streamReply({
     turn: beginTurn({ replyId: running.id }),
     model: currentModel() || autoModelEntry(), aiIdx: running.reply_index, startsNewChat: running.reply_index === 1,
@@ -367,7 +377,7 @@ function endTurnStoppedBeforeReply(model) {
 
 function showReplyWithoutText(index, message) {
   messages[index] = message;
-  rerenderAll();
+  rerenderInPlace();
 }
 
 async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, earlierMs = 0 }) {
@@ -404,6 +414,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
   let sawDone = false;
   let stoppedElsewhere = false;
   const asked = {};
+  let plugins = null;
 
   const onEvent = obj => {
     if (turn.stopped) return;
@@ -438,13 +449,14 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
         const created = appendMessageRow('ai', aiIdx, replyLabel(), null, [], new Date().toISOString());
         aiLine = created.content; aiActions = created.actions; aiRow = created.row;
         liveSteps.moveInto(aiRow, aiLine);
+        if (plugins) showPluginNote(aiRow, aiLine, { plugins });
         aiRow.classList.add('fresh');
         aiLine.classList.add('streaming');
         renderer = createStreamRenderer(aiLine, { render: markdownRender });
       }
       renderer.push(obj.delta);
       if (speaker && !isCutOffNote(obj.delta)) speaker.push(obj.delta);
-      els.output.scrollTop = els.output.scrollHeight;
+      scrollToNewest();
       noteText(replyMeter, obj.delta.length, performance.now());
       liveChatStats.follow(replyMeter);
     } else if (obj.tool_start) {
@@ -473,6 +485,9 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
       sources.push(...obj.sources);
     } else if (obj.untrusted_read) {
       readUntrusted = true;
+    } else if (obj.plugins) {
+      plugins = obj.plugins;
+      if (aiRow) showPluginNote(aiRow, aiLine, { plugins });
     } else if (obj.error) {
       streamError = obj.error;
     }
@@ -481,7 +496,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
     const cited = citedSources(renderer ? renderer.text() : '', sources);
     const stepList = liveSteps.record();
     return { ...replyRecord(replyMeter), ...(autoRole ? { auto: autoRole } : {}),
-      ...(cited.length ? { sources: cited } : {}), ...(stepList ? { stepList } : {}), ...asked };
+      ...(cited.length ? { sources: cited } : {}), ...(stepList ? { stepList } : {}), ...(plugins ? { plugins } : {}), ...asked };
   };
 
   try {
@@ -511,6 +526,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
     const fullText = renderer ? renderer.text() : '';
     if (fullText) {
       messages[aiIdx] = assistantMessage(fullText, replyModel, readUntrusted, replyRecordNow());
+      if (plugins) showPluginNote(aiRow, aiLine, messages[aiIdx]);
       if (aiActions) addActionButtons('ai', aiRow, aiActions, aiIdx);
       if (speaker) speaker.finish().then(() => { if (callModeActive() && activeSpeaker === speaker) setTimeout(listenForCallTurn, 250); });
       else if (callModeActive()) speakThenListen(withoutCutOffNote(fullText));
@@ -559,6 +575,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
     }
     if (callModeActive()) setTimeout(() => speakThenListen("Sorry, that didn't work. Try again."), 0);
   } finally {
+    followTheEnd();
     typing.remove();
     liveSteps.end();
     forgetOpenQuestions();
@@ -592,7 +609,8 @@ async function continueResponse(idx) {
   contentEl.classList.add('streaming');
   setStatus('loading', 'continuing...');
   let streamError = null;
-  const kept = withoutCutOffNote(target.content);
+  const kept = replyAsWritten(target);
+  let plugins = null;
   const separator = /\s$/.test(kept) ? '' : ' ';
   let added = '';
   const continueMeter = createReplyMeter({ countsSteps: false });
@@ -608,6 +626,7 @@ async function continueResponse(idx) {
         system: els.sysPrompt.value.trim() || undefined,
         options: chatOptions(),
         project_id: currentProjectId(),
+        source_session_id: sourceSessionId(),
       }),
     });
     if (!r.ok) {
@@ -617,6 +636,7 @@ async function continueResponse(idx) {
     await readProgressStream(r, obj => {
       if (obj.error) { streamError = obj.error; return; }
       if (obj.usage) noteRoundUsage(continueMeter, obj.usage);
+      if (obj.plugins) plugins = obj.plugins;
       if (!obj.delta) return;
       noteText(continueMeter, obj.delta.length, performance.now());
       liveChatStats.follow(continueMeter);
@@ -639,6 +659,7 @@ async function continueResponse(idx) {
     if (added) {
       target.content = kept + separator + added;
       delete target.code_checks;
+      if (target.plugins || plugins) target.plugins = joinedPlugins(target.plugins, plugins);
       const { usage } = replyRecord(continueMeter);
       if (usage) target.usage = usage;
     }
@@ -658,18 +679,29 @@ function downloadText(filename, text, type) {
   return saveFile(new Blob([text], { type }), filename);
 }
 
-function exportChat(format = 'md') {
+function shownChat() {
+  const model = currentModel();
+  return { title: currentChatTitle(), messages, model: model ? model.id : '', project_id: currentProjectId() };
+}
+
+async function exportChat(format = 'md') {
   if (!messages.length) return;
+  try {
+    downloadChatAs(format, currentSessionId ? await apiJson('/api/chat/sessions/' + currentSessionId + '/export') : shownChat());
+  } catch (e) {
+    showToast('not exported: ' + e.message, 'error');
+  }
+}
+
+function downloadChatAs(format, chat) {
   const base = 'starfire-' + Date.now();
   if (format === 'json') {
-    const model = currentModel();
-    const chat = { title: currentChatTitle(), messages, model: model ? model.id : '', project_id: currentProjectId() };
     downloadText(base + '.json', JSON.stringify([chat], null, 2), 'application/json');
     return;
   }
   const separator = format === 'md' ? '\n\n---\n\n' : '\n\n';
   const heading = m => format === 'md' ? '### ' + m.role : m.role.toUpperCase() + ':';
-  const text = withAnswersTold(messages).map(m => heading(m) + '\n\n' + (m.display ?? m.content)).join(separator);
+  const text = withAnswersTold(chat.messages).map(m => heading(m) + '\n\n' + (m.display ?? m.content)).join(separator);
   downloadText(base + '.' + format, text, 'text/plain');
 }
 

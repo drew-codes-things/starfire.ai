@@ -3,6 +3,7 @@
 const COPY_FEEDBACK_MS = 1200;
 const CONTROLS_SAVE_DEBOUNCE_MS = 600;
 const NEAR_BOTTOM_PX = 40;
+const SERVER_NOT_REACHED = 'starfire cannot be reached. Check your connection and try again.';
 const DATA_PROBLEMS_CHECK_MS = 5 * 60 * 1000;
 
 function icon(name, extraClass = '') {
@@ -23,7 +24,9 @@ window.fetch = async (input, init = {}) => {
   if (method !== 'GET' && method !== 'HEAD') {
     init = { ...init, headers: { ...(init.headers || {}), 'X-Starfire-Client': '1' } };
   }
-  const response = await _rawFetch(input, init);
+  const response = await _rawFetch(input, init).catch(error => {
+    throw error.name === 'TypeError' ? new Error(SERVER_NOT_REACHED, { cause: error }) : error;
+  });
   const path = new URL(typeof input === 'string' ? input : input.url, window.location.href).pathname;
   if (response.status === 401 && path.startsWith('/api/') && !path.startsWith('/api/auth/')) {
     window.location.replace('/login.html');
@@ -75,6 +78,7 @@ async function setUpLogout() {
   if (!response.ok) return;
   const user = await response.json();
   applyUserScope(user);
+  if (typeof refreshActiveTools === 'function') refreshActiveTools();
   showAccount(user);
   if (user.role === 'admin') watchDataProblems();
   button.title = `Logged in as ${user.email}`;

@@ -19,11 +19,16 @@ const TOOL_TOGGLES = [
   ['toggleRunShell', 'run shell (no sandbox)'],
 ];
 
+function toolSwitch(id) {
+  const source = $(id);
+  return source && !source.closest('.admin-only') ? source : null;
+}
+
 function renderPlusMenuTools() {
   const box = $('plusMenuTools');
   box.innerHTML = '';
   for (const [id, label] of TOOL_TOGGLES) {
-    const source = $(id);
+    const source = toolSwitch(id);
     if (!source) continue;
     const row = document.createElement('label');
     row.innerHTML = `<input type="checkbox" ${source.checked ? 'checked' : ''} /> <span>${escapeHtml(sentenceCase(label))}</span>`;
@@ -37,7 +42,7 @@ function refreshActiveTools() {
   box.innerHTML = '';
   appendFolderChip(box);
   for (const [id, label] of TOOL_TOGGLES) {
-    const source = $(id);
+    const source = toolSwitch(id);
     if (!source || !source.checked) continue;
     const chip = document.createElement('span');
     chip.className = 'chip tool';

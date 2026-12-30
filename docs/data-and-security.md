@@ -26,10 +26,19 @@
   removed with the project). The passages a reply cited are kept in `chat_sessions.json` and stay there after the
   document or its project is deleted, until the chat is deleted. The [steps of a reply](chat.md#the-steps-of-a-reply) are
   kept there too: short labels, search words and page addresses, never the system prompt or a key. They go with the reply.
+- `data/channels/<id>/` - one folder per [team channel](channels.md): `channel.json` (name, members, settings), `messages/`
+  (100 messages in each file) and `files/`. Which messages an account has read, and what it muted, is in that account's
+  own `channel_marks.json`. Whoever can read the server's disk or a backup can read every channel, private ones too.
 - `data/outgoing_webhooks.json` - webhooks made under Settings → Webhooks (`chmod 600`); the address and the signing secret
   are encrypted with the same key as `api_keys.json`. It is left out of backups.
 - `data/webhook_deliveries.json` - the last 50 deliveries of each webhook: event, time, tries and result, never what was sent.
 - `data/model_errors.json` - how many calls to each model failed on each of the last 90 days, for Settings → Analytics.
+- `data/plugins.json` - the installed [plugins](plugins.md), their order, their switches and the accounts they work for, and
+  `data/plugin_problems.json` - the last error of each plugin and how often it failed, never the text of a chat.
+- `data/plugins.last-good.json` - the last good copy of that list, used when `plugins.json` cannot be read.
+- `data/users/<account>/withheld_messages.json` - marks of the messages a plugin blocked in saved chats. A mark is made with the
+  secret key of this installation (`data/.key`), so without that key no text can be guessed from it. Marks are removed with
+  their chat, account or plugin. Restored on another installation, they match nothing.
 - `data/artybox.json` - the address for **Continue in ArtyBox**; non-secret, and every signed-in account that may chat can read it.
 - `data/comfyui_config.json` / `data/piper_config.json` / `data/custom_workflows.json` - local
   image/audio/video generation config (see [local generation](media-generation.md)); non-secret, no API keys
@@ -42,17 +51,22 @@ request fails and the file is left alone. A file that cannot be opened at all (n
 open files, a disk error) is never moved: the request fails, the log says why, and the file is read again
 on the next request. `data/model_access.json` is the exception: while it cannot be read it stays where it
 is, accounts other than admins may use no model, and changes to it are refused until it is fixed. An
-account whose entry in it is not a list may use no model until an admin saves its list again. The login
+account whose entry in it is not a list may use no model until an admin saves its list again. A damaged `channel.json` also
+stays where it is until an account is deleted, and its channel is left out. The login
 files (`users.json`, `sessions.json`, `login_addresses.json`, `passkeys.json`) are never moved either: if one cannot be read,
 requests that need it fail until it is fixed. The answer, a task run's output, a tool's error to the model
 and the email AI action all say only "a data file could not be opened; an admin has been told", with no
 file name or path.
 
-While any of this is the case (a moved-aside copy is still next to a store, a store or login file cannot be opened or read, or
-`model_access.json` cannot be read), admins see a warning banner at the top of the chat page naming each
+A name in `users.json` that holds half of a character (a lone surrogate) is shown with a replacement character until an
+admin renames the account. No account takes such a text any more, and a backup whose accounts hold one is not restored.
+
+While any of this is the case (a moved-aside copy is still next to a store, a store or login file cannot be opened or read,
+`model_access.json` cannot be read, or files of a deleted channel could not be removed), admins see a warning banner at the top of the chat page naming each
 file under `data/` and what happened, checked when the page loads and every five minutes; the server log
 has a WARNING or ERROR line for each. The banner comes from `GET /api/admin/data-problems`, which answers
-403 to other accounts, and their own error answers never name a file or path.
+403 to other accounts, and their own error answers never name a file or path. Only an admin who deletes an account is told in the answer
+which file stopped it.
 
 When the server log or start-up output names a model, embedding, image, Arty or MCP server address, it shows
 only `scheme://host:port/path`: a `user:password@` part and the query (where `?api_key=` style keys go) are left

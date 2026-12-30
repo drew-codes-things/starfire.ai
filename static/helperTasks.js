@@ -5,18 +5,22 @@ const MAX_TAG_CHARS = 24;
 const MAX_FOLLOW_UPS = 3;
 const MAX_FOLLOW_UP_CHARS = 140;
 
-async function askHelper(model, prompt) {
+async function askHelper(model, prompt, conversation) {
   const r = await fetch('/api/quick-complete', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ endpoint_id: model.endpoint_id, model: model.id, prompt, helper: true }),
+    body: JSON.stringify({ endpoint_id: model.endpoint_id, model: model.id, prompt, messages: conversation, helper: true,
+      source_session_id: currentSessionId || '' }),
   });
   if (!r.ok) throw new Error(`helper request failed (${r.status})`);
   const { text } = await r.json();
   return (text || '').trim();
 }
 
-function conversationExcerpt(count) {
-  return withAnswersTold(messages.slice(-count)).map(m => `${m.role}: ${m.content}`).join('\n').slice(0, 2000);
+function latestConversation(count) {
+  return withAnswersTold(messages.slice(-count)).map(({ role, content, created }) => {
+    const sent = sentSeconds(created);
+    return { role, content, ...(sent === null ? {} : { time: sent }) };
+  });
 }
 
 async function describeNewSession(sessionId, model) {
@@ -35,7 +39,7 @@ async function updateSession(sessionId, fields) {
 async function generateSessionTitle(sessionId, model) {
   try {
     const text = await askHelper(model,
-      `Give this conversation a short title (3-6 words, no quotes, no trailing punctuation):\n\n${conversationExcerpt(2)}`);
+      'Give this conversation a short title (3-6 words, no quotes, no trailing punctuation):', latestConversation(2));
     const title = text.replace(/^["']|["']$/g, '').replace(/[.!?]+$/, '').slice(0, 60);
     if (title) await updateSession(sessionId, { title });
   } catch (e) {
@@ -53,8 +57,8 @@ function parseTags(text) {
 async function generateSessionTags(sessionId, model) {
   try {
     const text = await askHelper(model,
-      `Give 1 to 3 short, lowercase topic tags for this conversation (for example: networking, cooking, python). ` +
-      `Reply with only the tags, separated by commas.\n\n${conversationExcerpt(2)}`);
+      'Give 1 to 3 short, lowercase topic tags for this conversation (for example: networking, cooking, python). ' +
+      'Reply with only the tags, separated by commas.', latestConversation(2));
     const tags = parseTags(text);
     if (tags.length) await updateSession(sessionId, { tags });
   } catch (e) {
@@ -78,7 +82,7 @@ async function showFollowUps(row, model) {
   try {
     const text = await askHelper(model,
       `Suggest ${MAX_FOLLOW_UPS} short follow-up questions the user might ask next, written as the user, ` +
-      `one per line, with no numbering or extra text.\n\n${conversationExcerpt(4)}`);
+      'one per line, with no numbering or extra text.', latestConversation(4));
     const questions = parseFollowUps(text);
     if (!questions.length || busy || messages.length !== messageCount || !row.isConnected) return;
     clearFollowUps();

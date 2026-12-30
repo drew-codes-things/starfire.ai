@@ -14,6 +14,7 @@ ADDRESS_START = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 AUTHORITY_END = re.compile(r"[/?#\n]|$")
 HOST_AND_PATH = re.compile(r"[^\s'\"<>?#]*")
 QUERY_OR_FRAGMENT = re.compile(r"[?#]\S*")
+ILLEGAL_HEADER = re.compile(r"(illegal header (?:name|value|line)).*", re.IGNORECASE)
 
 
 def logged_address(url) -> str:
@@ -50,7 +51,7 @@ def with_logged_addresses(text) -> str:
         shown += [text[position:start.start()], logged_address(text[start.start():end])]
         position = end
     shown.append(text[position:])
-    return "".join(shown)
+    return ILLEGAL_HEADER.sub(r"\1 (left out)", "".join(shown))
 
 
 def _redact_addresses(record: logging.LogRecord) -> None:

@@ -16,6 +16,7 @@ function buildPaletteActions() {
     { label: 'Archived chats', run: openArchived },
     { label: 'New folder', run: createFolder },
     { label: 'New project', run: createProject },
+    ...(holdsAny(currentUser, 'channels.use') ? [{ label: 'Channels', run: openChannels }] : []),
     { label: 'Open settings', run: openSettings },
     { label: 'Compare models', run: openCompare },
     { label: 'Toggle light/dark theme', run: toggleLightDark },

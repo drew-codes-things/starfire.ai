@@ -11,6 +11,7 @@ tokens (colours, radii, spacing, shadows) in `static/style.css`, with a dark and
   grouped Today, Yesterday, Previous 7 days, Previous 30 days and then by month. Each chat's
   `···` menu has pin, rename, clone, tags, move to folder, download (.json/.md), archive and
   delete (with a confirmation). On phones the sidebar is a slide-over drawer with a scrim.
+- **Channels** in the sidebar opens your [team channels](channels.md), with a count of unread messages. Escape closes them.
 - **Account menu** (bottom of the sidebar): Settings, Archived chats, Keyboard shortcuts and
   Log out, under your name and email.
 - **Model picker**: searchable; **Arty Auto** first, then every model you may use, each listed
@@ -44,7 +45,7 @@ tokens (colours, radii, spacing, shadows) in `static/style.css`, with a dark and
   (System, Light or Dark theme; chat bubbles; wide chat), Account (who you are, change
   password), Chats and Usage; then Workspace (Models, Knowledge, Prompts, Tools), Personal
   (Memory, Notes, Automations, Email) and, for admins, Admin (Connections, Audio & Images,
-  Hardware, Data, Accounts, Roles, Webhooks, Analytics). Each tab loads its data when you open it.
+  Hardware, Data, Accounts, Roles, Webhooks, Analytics, Plugins). Each tab loads its data when you open it.
 - **Themes**: the stored theme is applied before the page paints, so there is no flash; System
   follows the operating system and switches live. The login and setup pages use the same theme.
 - **Feedback**: copy, save and error messages show as short toasts. Confirmations use

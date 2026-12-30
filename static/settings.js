@@ -16,6 +16,7 @@ const SETTINGS_TAB_LISTS = {
   accounts: ['accountList', 'appKeyList'],
   roles: ['roleList'],
   webhooks: ['webhookList'],
+  plugins: ['pluginList'],
 };
 
 const SETTINGS_TAB_LOADERS = {
@@ -38,6 +39,7 @@ const SETTINGS_TAB_LOADERS = {
   roles: () => { refreshRoles(); },
   webhooks: () => { refreshWebhooks(); },
   analytics: () => { refreshAnalytics(); },
+  plugins: () => { refreshPlugins(); },
 };
 
 function showSettingsTab(tab) {
@@ -46,6 +48,7 @@ function showSettingsTab(tab) {
     if (t === tab) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
   });
   settingsEls.panels.forEach(p => { p.hidden = p.dataset.panel !== tab.dataset.tab; });
+  tab.scrollIntoView({ block: 'nearest', inline: 'center' });
   (SETTINGS_TAB_LISTS[tab.dataset.tab] || []).forEach(id => showListLoading(document.getElementById(id)));
   const load = SETTINGS_TAB_LOADERS[tab.dataset.tab];
   if (load) load();
@@ -60,6 +63,12 @@ function openSettings(tabName) {
   tab.focus();
   startNoteReminderTimer();
 }
+
+function askFor(field, resultEl, text) {
+  setHint(resultEl, text, 'error');
+  field.focus();
+}
+
 function closeSettings() {
   settingsEls.modal.hidden = true;
   stopNoteReminderTimer();
@@ -225,7 +234,7 @@ settingsEls.discoverBtn.onclick = async () => {
 
 settingsEls.testLocalBtn.onclick = async () => {
   const base_url = settingsEls.localBaseUrl.value.trim();
-  if (!base_url) return;
+  if (!base_url) return askFor(settingsEls.localBaseUrl, settingsEls.localTestResult, 'Enter the address of the model server first.');
   settingsEls.localTestResult.textContent = 'testing…';
   settingsEls.localTestResult.className = 'settings-hint';
   try {
@@ -245,7 +254,7 @@ settingsEls.testLocalBtn.onclick = async () => {
 
 settingsEls.addLocalBtn.onclick = async () => {
   const base_url = settingsEls.localBaseUrl.value.trim();
-  if (!base_url) return;
+  if (!base_url) return askFor(settingsEls.localBaseUrl, settingsEls.localTestResult, 'Enter the address of the model server first.');
   try {
     const r = await fetch('/api/model-endpoints', {
       method: 'POST',
@@ -276,7 +285,7 @@ settingsEls.apiBaseUrl.value = settingsEls.apiProviderSelect.selectedOptions[0]?
 settingsEls.testApiBtn.onclick = async () => {
   const base_url = settingsEls.apiBaseUrl.value.trim();
   const api_key  = settingsEls.apiKeyInput.value.trim();
-  if (!base_url) return;
+  if (!base_url) return askFor(settingsEls.apiBaseUrl, settingsEls.apiTestResult, 'Enter the address of the provider first.');
   settingsEls.apiTestResult.textContent = 'testing…';
   settingsEls.apiTestResult.className = 'settings-hint';
   try {
@@ -297,7 +306,7 @@ settingsEls.testApiBtn.onclick = async () => {
 settingsEls.addApiBtn.onclick = async () => {
   const base_url = settingsEls.apiBaseUrl.value.trim();
   const api_key  = settingsEls.apiKeyInput.value.trim();
-  if (!base_url) return;
+  if (!base_url) return askFor(settingsEls.apiBaseUrl, settingsEls.apiTestResult, 'Enter the address of the provider first.');
   const providerName = settingsEls.apiProviderSelect.selectedOptions[0]?.textContent || base_url;
   try {
     const r = await fetch('/api/model-endpoints', {
@@ -446,7 +455,8 @@ async function startMcpSignIn(body, button) {
 
 settingsEls.mcpSignInUrlBtn.onclick = () => {
   const url = settingsEls.mcpSignInUrl.value.trim();
-  if (url) startMcpSignIn({ url }, settingsEls.mcpSignInUrlBtn);
+  if (!url) return askFor(settingsEls.mcpSignInUrl, settingsEls.mcpSignInResult, 'Enter the address of the MCP server first.');
+  startMcpSignIn({ url }, settingsEls.mcpSignInUrlBtn);
 };
 
 async function listedMcpServers() {
@@ -616,7 +626,8 @@ settingsEls.addMcpCustomBtn.onclick = async () => {
   const args = settingsEls.mcpArgs.value.trim().split(/\s+/).filter(Boolean);
   const url = settingsEls.mcpUrl.value.trim();
   const auth = settingsEls.mcpAuthHeader.value.trim();
-  if (transport === 'stdio' ? !command : !url) return;
+  if (transport === 'stdio' && !command) return askFor(settingsEls.mcpCommand, settingsEls.mcpCustomResult, 'Enter the command that starts the server first.');
+  if (transport !== 'stdio' && !url) return askFor(settingsEls.mcpUrl, settingsEls.mcpCustomResult, 'Enter the address of the server first.');
   settingsEls.mcpCustomResult.textContent = transport === 'stdio' ? 'starting…' : 'connecting…';
   settingsEls.mcpCustomResult.className = 'settings-hint';
   try {

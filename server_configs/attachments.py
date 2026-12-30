@@ -127,6 +127,11 @@ class AttachmentStore:
         attachment.remote_ids[base_url] = {"id": remote_id, "at": time.time()}
         atomic_write_json(self._paths(attachment.id)[1], asdict(attachment))
 
+    def remove(self, attachment_id: str) -> None:
+        for path in self._paths(attachment_id):
+            if os.path.exists(path):
+                os.remove(path)
+
     def prune(self, now: float | None = None) -> int:
         now = now or time.time()
         removed = 0
@@ -141,9 +146,7 @@ class AttachmentStore:
                 continue
             if now - attachment.created < KEEP_SECONDS:
                 continue
-            for path in self._paths(attachment_id):
-                if os.path.exists(path):
-                    os.remove(path)
+            self.remove(attachment_id)
             removed += 1
         return removed
 

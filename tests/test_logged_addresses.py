@@ -42,7 +42,8 @@ def unreachable(monkeypatch):
 
 @pytest.fixture
 def logs(caplog):
-    caplog.set_level(logging.DEBUG)
+    for name in (None, *logging_setup.app_logger_names()):
+        caplog.set_level(logging.DEBUG, logger=name)
     return caplog
 
 

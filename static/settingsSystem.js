@@ -32,7 +32,7 @@ async function refreshPresetList() {
 
 settingsEls.savePresetBtn.onclick = async () => {
   const name = settingsEls.presetName.value.trim();
-  if (!name) return;
+  if (!name) return askFor(settingsEls.presetName, settingsEls.presetSaveResult, 'Give the setup a name first.');
   const model = currentModel();
   try {
     const r = await fetch('/api/presets', {
@@ -250,9 +250,9 @@ settingsEls.comfySaveBtn.onclick = async () => {
 settingsEls.comfyPullBtn.onclick = async () => {
   const url = settingsEls.comfyPullUrl.value.trim();
   const filename = settingsEls.comfyPullFilename.value.trim();
-  if (!url || !filename) return;
+  if (!url || !filename) return askFor(url ? settingsEls.comfyPullFilename : settingsEls.comfyPullUrl, settingsEls.comfyPullStatus, 'Enter the address and the file name first.');
   settingsEls.comfyPullBtn.disabled = true;
-  settingsEls.comfyPullStatus.textContent = 'starting…';
+  setHint(settingsEls.comfyPullStatus, 'starting…');
   try {
     const r = await fetch('/api/comfyui/pull-checkpoint', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -332,9 +332,9 @@ settingsEls.piperPullBtn.onclick = async () => {
   const voiceName = settingsEls.piperVoiceName.value.trim();
   const quality = settingsEls.piperVoiceQuality.value;
   const voicesDir = settingsEls.piperVoicesDirForPull.value.trim();
-  if (!voiceName || !voicesDir) return;
+  if (!voiceName || !voicesDir) return askFor(voiceName ? settingsEls.piperVoicesDirForPull : settingsEls.piperVoiceName, settingsEls.piperPullStatus, 'Enter the voice and the folder first.');
   settingsEls.piperPullBtn.disabled = true;
-  settingsEls.piperPullStatus.textContent = 'starting…';
+  setHint(settingsEls.piperPullStatus, 'starting…');
   try {
     await fetch('/api/piper/config', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -441,7 +441,7 @@ settingsEls.downloadBackupBtn.onclick = () => downloadAddress('/api/backup');
 
 settingsEls.restoreBackupBtn.onclick = async () => {
   const file = settingsEls.restoreFile.files[0];
-  if (!file) return;
+  if (!file) return askFor(settingsEls.restoreFile, settingsEls.restoreResult, 'Choose a backup file first.');
   const confirmed = await showDialog({
     title: 'Restore this backup?',
     text: 'This overwrites your current data with the contents of this backup. This cannot be undone.',
@@ -481,7 +481,7 @@ async function accountRequest(method, url, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.detail || `failed (${r.status})`);
+  if (!r.ok) throw Object.assign(new Error(data.detail || `failed (${r.status})`), { channels: data.channels });
   return data;
 }
 
@@ -501,6 +501,7 @@ if ($('newAccountModelsBtn')) {
 
 async function refreshAccounts() {
   if (!holdsAny(currentUser, 'accounts.manage') || !accountEls.list) return;
+  refreshOwnerlessChannels();
   try {
     const { users, roles, roles_problem: rolesProblem } = await accountRequest('GET', '/api/auth/users');
     const chosenRole = accountEls.role.value;
@@ -515,6 +516,7 @@ async function refreshAccounts() {
       li.innerHTML =
         `<span class="endpoint-label">${escapeHtml(user.name)} <span class="endpoint-meta">${escapeHtml(user.email)}${isSelf ? ' · you' : ''}${user.disabled ? ' · disabled' : ''}${when ? ' · since ' + escapeHtml(when) : ''}</span></span>` +
         `<select class="account-role" aria-label="${escapeHtml(`Role of ${user.email}`)}"></select>` +
+        `<button class="btn ghost account-rename" type="button">rename</button>` +
         `<button class="btn ghost account-models" type="button">models</button>` +
         `<button class="btn ghost account-reset" type="button">reset password</button>` +
         `<button class="btn ghost account-passkeys" type="button">remove passkeys</button>` +
@@ -527,6 +529,15 @@ async function refreshAccounts() {
       role.disabled = isSelf || !user.may_change;
       role.onchange = async () => {
         try { await accountRequest('PATCH', `/api/auth/users/${user.id}`, { role: role.value }); setAccountResult(`${user.email} is now ${role.selectedOptions[0].text}`, 'ok'); }
+        catch (e) { setAccountResult(e.message, 'error'); }
+        refreshAccounts();
+      };
+      const rename = li.querySelector('.account-rename');
+      rename.disabled = !user.may_change;
+      rename.onclick = async () => {
+        const name = await showDialog({ title: `new name for ${user.email}`, input: user.name, okLabel: 'rename' });
+        if (!name) return;
+        try { await accountRequest('PATCH', `/api/auth/users/${user.id}`, { name }); setAccountResult(`${user.email} is now called ${name}`, 'ok'); }
         catch (e) { setAccountResult(e.message, 'error'); }
         refreshAccounts();
       };
@@ -559,10 +570,7 @@ async function refreshAccounts() {
       remove.disabled = isSelf || !user.may_change;
       remove.onclick = async () => {
         const ok = await showDialog({ title: `delete ${user.email}?`, text: 'Their chats, memory, knowledge, notes, automations, email accounts and prompts are deleted with the account. This cannot be undone.', okLabel: 'delete account', danger: true });
-        if (!ok) return;
-        try { await accountRequest('DELETE', `/api/auth/users/${user.id}`); setAccountResult(`${user.email} deleted`, 'ok'); }
-        catch (e) { setAccountResult(e.message, 'error'); }
-        refreshAccounts();
+        if (ok) await deleteAccount(li, user);
       };
       accountEls.list.appendChild(li);
     }

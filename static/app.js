@@ -9,7 +9,9 @@ function closeTopmostLayer() {
   }
   if (!$('shortcutsModal').hidden) { closeShortcuts(); return true; }
   if (!compareEls.modal.hidden) { closeCompare(); return true; }
+  if (!$('channelsModal').hidden) { closeChannels(); return true; }
   if (!archivedEls.modal.hidden) { archivedEls.modal.hidden = true; return true; }
+  if (!modelAccessEls.modal.hidden) { closeModelAccess(); return true; }
   if (!settingsEls.modal.hidden) { closeSettings(); return true; }
   if (!$('controlsPanel').hidden) { toggleControls(false); return true; }
   return false;
@@ -35,7 +37,7 @@ document.addEventListener('keydown', e => {
 
 const LAYER_SELECTOR = '.palette-overlay:not([hidden]), .modal-overlay:not([hidden])';
 const FOCUSABLE_SELECTOR = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
-const LAYER_ORDER = ['settingsModal', 'archivedModal', 'compareModal', 'shortcutsModal', 'dialogModal', 'paletteOverlay'];
+const LAYER_ORDER = ['channelsModal', 'settingsModal', 'modelAccessModal', 'archivedModal', 'compareModal', 'shortcutsModal', 'dialogModal', 'paletteOverlay'];
 let focusBeforeLayers = null;
 const focusInsideLayer = {};
 
@@ -179,4 +181,4 @@ everyScriptHasRun.then(() => loadAppConfig()).then(() => loadModels()).then(() =
   restorePendingApprovals();
 });
 
-setUpLogout().catch(error => console.error('starfire.ai: could not check the login', error));
+setUpLogout().then(watchChannels).catch(error => console.error('starfire.ai: could not check the login', error));

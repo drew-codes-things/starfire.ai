@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import arty_live
 import auth
 import test_arty_devices
+import user_data
 from test_arty_devices import ARTY_KEY, client_for
 
 setup = test_arty_devices.setup
@@ -42,7 +43,8 @@ FACTS = {"facts": [
 
 
 @pytest.fixture
-def live_app(setup):
+def live_app(setup, tmp_path, monkeypatch):
+    monkeypatch.setattr(user_data, "registry", user_data.UserDataRegistry(str(tmp_path)))
     setup["app"].include_router(arty_live.router)
     setup["app"].include_router(arty_live.wait_router)
     arty_live.wait_cache.update(at=None, answer=arty_live.NOT_BUSY)

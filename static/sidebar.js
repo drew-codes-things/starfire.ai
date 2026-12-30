@@ -291,7 +291,7 @@ async function deleteChat(session) {
 
 async function downloadChat(session, format) {
   try {
-    const full = await apiJson('/api/chat/sessions/' + session.id);
+    const full = await apiJson('/api/chat/sessions/' + session.id + '/export');
     const base = 'starfire-' + (full.title || 'chat').replace(/[^\w-]+/g, '_').slice(0, 40);
     if (format === 'json') {
       downloadText(base + '.json', JSON.stringify([full], null, 2), 'application/json');

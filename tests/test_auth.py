@@ -3,6 +3,7 @@ import os
 import stat
 import sys
 import threading
+import time
 
 import bcrypt
 import pytest
@@ -300,8 +301,9 @@ def test_wrong_setup_codes_sent_at_once_cannot_pass_the_limit(setup_client, monk
     for thread in threads:
         thread.start()
     compared = 0
-    while compared + statuses.count(429) < burst and entered.acquire(timeout=2):
-        compared += 1
+    deadline = time.monotonic() + 20
+    while compared + statuses.count(429) < burst and time.monotonic() < deadline:
+        compared += entered.acquire(timeout=0.05)
     release.set()
     for thread in threads:
         thread.join(timeout=10)

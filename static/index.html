@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="vendor/fonts.css" />
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="threads.css" />
+  <link rel="stylesheet" href="channels.css" />
   <link rel="stylesheet" href="preview.css" />
   <link rel="stylesheet" href="vendor/highlight-themes.css" />
   <link rel="stylesheet" href="citations.css" />
@@ -72,6 +73,7 @@
     <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4.5 9.5v5h3l4.5 4v-13l-4.5 4zM16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
     <symbol id="i-forward" viewBox="0 0 24 24"><path d="M6 6l6 6-6 6M13 6l6 6-6 6"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></symbol>
+    <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9.5 4 7.5 20M16.5 4l-2 16M4.5 9h15.5M4 15h15.5"/></symbol>
     <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="7" height="15" rx="2"/><rect x="13.5" y="4.5" width="7" height="15" rx="2"/></symbol>
     <symbol id="i-temp" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" stroke-dasharray="3 3.7"/><path d="M12 8v4.5l2.5 1.5"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="11" rx="2.5"/><path d="M6.5 10.5h.01M10 10.5h.01M13.5 10.5h.01M17 10.5h.01M7.5 14h9"/></symbol>
@@ -101,13 +103,14 @@
           <button class="sidebar-link" type="button" data-open-tab="presets"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>Workspace</span></button>
           <button class="sidebar-link" type="button" data-open-tab="notes"><svg class="icon" aria-hidden="true"><use href="#i-note"/></svg><span>Notes</span></button>
           <button class="sidebar-link" type="button" id="threadsBtn" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-columns"/></svg><span>Threads</span></button>
+          <button class="sidebar-link" type="button" id="channelsBtn" aria-haspopup="dialog" data-needs="channels.use"><svg class="icon" aria-hidden="true"><use href="#i-hash"/></svg><span>Channels</span><span class="channels-badge" id="channelsBadge" hidden></span></button>
           <a class="sidebar-link admin-only" href="/arty-cli.html"><svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg><span>Arty CLI</span></a>
         </nav>
       </div>
 
       <div class="sidebar-search">
         <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-        <input id="sidebarSearch" type="search" placeholder="Search chats (tag:name)" aria-label="Search chats. Type tag:name to filter by tag" autocomplete="off" spellcheck="false" />
+        <input id="sidebarSearch" type="search" placeholder="Search chats" title="Type tag:name to filter by tag" aria-label="Search chats. Type tag:name to filter by tag" autocomplete="off" spellcheck="false" />
       </div>
 
       <div class="sidebar-scroll" id="sidebarScroll">
@@ -332,6 +335,7 @@
           <button class="settings-tab admin-only" type="button" data-tab="roles" data-needs="roles.manage">Roles</button>
           <button class="settings-tab admin-only" type="button" data-tab="webhooks" data-needs="webhooks.manage">Webhooks</button>
           <button class="settings-tab admin-only" type="button" data-tab="analytics" data-needs="analytics.read">Analytics</button>
+          <button class="settings-tab admin-only" type="button" data-tab="plugins" data-needs="plugins.manage">Plugins</button>
           <button class="settings-tab admin-only" type="button" data-tab="artymemory">Arty memory</button>
           <button class="settings-tab admin-only" type="button" data-tab="artylater">Arty later</button>
           <template data-addon-slot="settings-tabs"></template>
@@ -498,6 +502,7 @@
               <p class="settings-hint">Exports every chat (archived ones too) as JSON. Import takes a starfire export or an Open WebUI chat export.</p>
               <div class="settings-row">
                 <button class="btn ghost" id="exportAllChatsBtn" type="button">Export all chats</button>
+                <button class="btn ghost" id="exportAllChannelsBtn" type="button" data-needs="channels.use">Export all channels</button>
               </div>
               <div class="settings-row">
                 <input aria-label="Chat export file" id="importChatsFile" type="file" accept=".json,application/json" />
@@ -584,7 +589,7 @@
                   <span>Search the web</span>
                 </label>
               </div>
-              <div class="settings-row">
+              <div class="settings-row admin-only" data-needs="host.control">
                 <label class="theme-toggle">
                   <input type="checkbox" id="toggleGithubCli" />
                   <span>GitHub (gh CLI) - scoped to the gh binary only</span>
@@ -614,7 +619,7 @@
                   <span>Generate speech audio (local Piper if set up in Audio &amp; Images, else OpenAI)</span>
                 </label>
               </div>
-              <div class="settings-row">
+              <div class="settings-row admin-only" data-needs="host.control">
                 <label class="theme-toggle">
                   <input type="checkbox" id="toggleGenerateVideo" />
                   <span>Generate video, admin accounts only (needs a custom ComfyUI workflow saved in Audio &amp; Images)</span>
@@ -632,25 +637,25 @@
                   <span>Let the model ask you one question during a reply (saved chats only)</span>
                 </label>
               </div>
-              <div class="settings-row">
+              <div class="settings-row admin-only" data-needs="host.control">
                 <label class="theme-toggle warning">
                   <input type="checkbox" id="toggleEditFile" />
                   <span>Edit files (writes to disk, with a diff shown in chat)</span>
                 </label>
               </div>
-              <div class="settings-row" id="editApprovalRow" hidden>
+              <div class="settings-row admin-only" data-needs="host.control" id="editApprovalRow" hidden>
                 <label class="theme-toggle">
                   <input type="checkbox" id="toggleEditApproval" />
                   <span>Require my approval before an edit is written (default: on, saved on the server)</span>
                 </label>
               </div>
-              <div class="settings-row">
+              <div class="settings-row admin-only" data-needs="host.control">
                 <label class="theme-toggle warning">
                   <input type="checkbox" id="toggleRunShell" />
                   <span>Run shell commands - no sandbox, executes directly on this machine</span>
                 </label>
               </div>
-              <div class="settings-row" id="shellApprovalRow" hidden>
+              <div class="settings-row admin-only" data-needs="host.control" id="shellApprovalRow" hidden>
                 <label class="theme-toggle">
                   <input type="checkbox" id="toggleShellApproval" />
                   <span>Ask me before each command runs - the command waits in the chat for approve/reject (default: on, saved on the server)</span>
@@ -665,7 +670,7 @@
               <p class="settings-hint">Pick a service and starfire takes you to its own sign-in page. Approve there and you come back here with its tools connected. Nothing to paste.</p>
               <div class="mcp-service-grid" id="mcpServiceGrid"></div>
               <div class="settings-row">
-                <input id="mcpSignInUrl" type="text" aria-label="Any MCP server URL that signs in through the browser" placeholder="Or any MCP server URL, e.g. https://mcp.example.com/mcp" autocomplete="off" spellcheck="false" />
+                <input id="mcpSignInUrl" type="text" aria-label="Any MCP server URL that signs in through the browser" placeholder="Or a server URL" autocomplete="off" spellcheck="false" />
                 <button type="button" class="btn ghost" id="mcpSignInUrlBtn">Sign in</button>
               </div>
               <p class="settings-hint" id="mcpSignInResult"></p>
@@ -675,7 +680,7 @@
               <h3>Quick add (official MCP reference servers)</h3>
               <p class="settings-hint">Fetch and Memory are already installed and connected below - enable their checkbox to use them. Filesystem needs a directory choice, so it stays a manual add. Requires Node.js (npx) installed locally.</p>
               <div class="settings-row">
-                <input id="filesystemPath" type="text" aria-label="Allowed directory (for filesystem)" placeholder="Allowed directory (for filesystem)" autocomplete="off" spellcheck="false" />
+                <input id="filesystemPath" type="text" aria-label="Allowed directory (for filesystem)" placeholder="Allowed directory" autocomplete="off" spellcheck="false" />
                 <button class="btn ghost" id="browseDirBtn" type="button">Browse…</button>
               </div>
               <div class="dir-browser" id="dirBrowserBox" hidden>
@@ -730,7 +735,7 @@
                 <input id="mcpUrl" type="text" aria-label="MCP server URL" placeholder="http://localhost:3001/mcp" autocomplete="off" spellcheck="false" />
               </div>
               <div class="settings-row" id="mcpAuthRow" hidden>
-                <input id="mcpAuthHeader" type="password" aria-label="Authorization header value, e.g. Bearer … (optional)" placeholder="Authorization header value, e.g. Bearer … (optional)" autocomplete="off" spellcheck="false" />
+                <input id="mcpAuthHeader" type="password" aria-label="Authorization header value, e.g. Bearer … (optional)" placeholder="Authorization header (optional)" autocomplete="off" spellcheck="false" />
               </div>
               <div class="settings-row">
                 <button type="button" class="btn send" id="addMcpCustomBtn">Add</button>
@@ -792,7 +797,7 @@
             <div class="settings-card">
               <h3>What Arty remembers</h3>
               <div class="settings-row">
-                <input id="artyMemorySearch" type="search" aria-label="Search Arty's memory" placeholder="Search names, kinds and facts" autocomplete="off" spellcheck="false" />
+                <input id="artyMemorySearch" type="search" aria-label="Search Arty's memory" placeholder="Search this memory" autocomplete="off" spellcheck="false" />
                 <button type="button" class="btn ghost" id="refreshArtyMemoryBtn">Reload</button>
               </div>
               <p class="settings-hint" id="artyMemoryStatus" role="status"></p>
@@ -867,7 +872,7 @@
                 </div>
               </div>
               <div class="settings-row">
-                <input id="noteDueDate" type="text" aria-label="Due date" placeholder="Due date - e.g. &quot;tomorrow at 9am&quot;, &quot;next friday&quot;, or YYYY-MM-DD" autocomplete="off" spellcheck="false" />
+                <input id="noteDueDate" type="text" aria-label="Due date, such as tomorrow at 9am, next friday or YYYY-MM-DD" placeholder="Due, e.g. tomorrow at 9am" autocomplete="off" spellcheck="false" />
                 <select aria-label="Repeat" id="noteRepeat">
                   <option value="none">No repeat</option>
                   <option value="daily">Daily</option>
@@ -920,7 +925,7 @@
                   <option value="cron">Cron</option>
                 </select>
                 <input id="taskTime" type="text" aria-label="Time (HH:MM)" placeholder="HH:MM" class="field-narrow" autocomplete="off" spellcheck="false" />
-                <input id="taskDay" type="text" aria-label="Weekday" placeholder="Weekday (weekly)" class="field-medium" autocomplete="off" spellcheck="false" />
+                <input id="taskDay" type="text" aria-label="Weekday" placeholder="Weekday" class="field-medium" autocomplete="off" spellcheck="false" />
                 <input id="taskCron" type="text" aria-label="Cron expression" placeholder="Cron expression" autocomplete="off" spellcheck="false" />
               </div>
               <div class="settings-row">
@@ -931,7 +936,7 @@
                   <option value="webhook">Only when a webhook value changes</option>
                 </select>
                 <input id="taskWatchUrl" type="text" aria-label="Address to check" placeholder="https://address to check" autocomplete="off" spellcheck="false" hidden />
-                <input id="taskWatchField" type="text" aria-label="Field to compare" placeholder="Field, e.g. data.price" class="field-medium" autocomplete="off" spellcheck="false" hidden />
+                <input id="taskWatchField" type="text" aria-label="Field to compare" placeholder="data.price" class="field-medium" autocomplete="off" spellcheck="false" hidden />
               </div>
               <div id="taskWatchChoices" hidden>
                 <label class="theme-toggle"><input type="checkbox" id="taskWatchWeb" />Let it use the web instead of my own data</label>
@@ -1106,7 +1111,7 @@
               </div>
               <p class="settings-hint" id="comfyStatus"></p>
               <div class="settings-row">
-                <input id="comfyCheckpointsDir" type="text" aria-label="Path to ComfyUI/models/checkpoints" placeholder="Path to ComfyUI/models/checkpoints" autocomplete="off" spellcheck="false" />
+                <input id="comfyCheckpointsDir" type="text" aria-label="Path to ComfyUI/models/checkpoints" placeholder="Checkpoints folder" autocomplete="off" spellcheck="false" />
                 <button class="btn ghost" id="comfyBrowseBtn" type="button">Browse…</button>
               </div>
               <div class="dir-browser" id="comfyDirBrowserBox" hidden>
@@ -1144,7 +1149,7 @@
               <h3>Local speech generation (Piper)</h3>
               <p class="settings-hint">No API key - runs as a local process, not a server.</p>
               <div class="settings-row">
-                <input id="piperVoicePath" type="text" aria-label="Path to voice .onnx file - filled in automatically after a pull below" placeholder="Path to voice .onnx file - filled in automatically after a pull below" autocomplete="off" spellcheck="false" />
+                <input id="piperVoicePath" type="text" aria-label="Path to voice .onnx file - filled in automatically after a pull below" placeholder="Path to the voice .onnx file" autocomplete="off" spellcheck="false" />
               </div>
               <div class="settings-row">
                 <button class="btn send" id="piperSaveBtn" type="button">Save</button>
@@ -1185,7 +1190,7 @@
                 <textarea id="workflowJson" aria-label="Paste exported workflow JSON here" placeholder="Paste exported workflow JSON here" rows="4" class="settings-textarea code"></textarea>
               </div>
               <div class="settings-row">
-                <input id="workflowPromptNode" type="text" aria-label="Prompt node id, e.g. 6" placeholder="Prompt node id, e.g. 6" class="field-medium" autocomplete="off" spellcheck="false" />
+                <input id="workflowPromptNode" type="text" aria-label="Prompt node id, e.g. 6" placeholder="Prompt node" class="field-medium" autocomplete="off" spellcheck="false" />
                 <input id="workflowPromptKey" type="text" aria-label="Input key, e.g. text" placeholder="Input key, e.g. text" value="text" autocomplete="off" spellcheck="false" />
               </div>
               <div class="settings-row">
@@ -1246,6 +1251,12 @@
               <div class="settings-row admin-only"><button class="btn ghost" id="newAccountModelsBtn" type="button">Default models for new accounts</button></div>
               <ul class="endpoint-list" id="accountList"></ul>
             </div>
+            <div class="settings-card admin-only" data-needs="backup.manage">
+              <h3>Channels without an active owner</h3>
+              <p class="settings-hint">Their owner is disabled, gone or has no right to channels. Members can go on writing; what only an owner may do waits until you give the channel to a member or its owner can act again.</p>
+              <p class="settings-hint" id="ownerlessChannelsNote" role="status"></p>
+              <ul class="endpoint-list" id="ownerlessChannels"></ul>
+            </div>
             <div class="settings-card admin-only" data-needs="keys.own">
               <h3>App keys</h3>
               <p class="settings-hint">A key lets an app such as Arty or ArtyCode use starfire's models through the OpenAI-compatible API at /v1, acting as the account you pick and under that account's rules. A key for your own account can also open the areas you tick, such as notes; it never does more than the account can do at that moment. starfire shows the key once and keeps only a hash of it.</p>
@@ -1264,8 +1275,8 @@
                 </div>
                 </div>
                 <div class="settings-row">
-                  <input id="appKeyDailyLimit" type="number" min="1" step="1" value="500" aria-label="Replies a day (empty for no daily limit)" placeholder="Replies a day" />
-                  <input id="appKeyExpiryDays" type="number" min="1" max="3650" step="1" value="90" aria-label="Expires after this many days (empty for never)" placeholder="Expires after days" />
+                  <label class="settings-field"><span>Replies a day</span><input id="appKeyDailyLimit" type="number" min="1" step="1" value="500" aria-label="Replies a day (empty for no daily limit)" placeholder="Replies a day" /></label>
+                  <label class="settings-field"><span>Expires after this many days</span><input id="appKeyExpiryDays" type="number" min="1" max="3650" step="1" value="90" aria-label="Expires after this many days (empty for never)" placeholder="Expires after days" /></label>
                   <button class="btn send" type="submit" id="createAppKeyBtn">Make key</button>
                 </div>
               </form>
@@ -1286,7 +1297,7 @@
             </div>
             <div class="settings-card">
               <h3 id="roleFormHeading">Make a role</h3>
-              <p class="settings-hint">A role is a list of what its accounts may do. You can only give what you hold yourself. Server tools, backups, model limits, webhooks, analytics and Arty stay with the built-in admin role.</p>
+              <p class="settings-hint">A role is a list of what its accounts may do. You can only give what you hold yourself. Server tools, backups, model limits, webhooks, analytics, plugins and Arty stay with the built-in admin role.</p>
               <form id="roleForm" novalidate>
                 <div class="settings-row"><input id="roleName" type="text" maxlength="80" aria-label="Role name" placeholder="Name, such as Reader" autocomplete="off" spellcheck="false" /></div>
                 <div id="rolePermissions"></div>
@@ -1331,6 +1342,29 @@
             <div class="settings-card">
               <h3>Webhooks</h3>
               <ul class="endpoint-list" id="webhookList"></ul>
+            </div>
+          </div>
+
+          <div class="settings-panel" data-panel="plugins" hidden>
+            <div class="settings-card">
+              <h3>Install a plugin</h3>
+              <p class="settings-hint">A plugin is a small file that changes what a chat sends or what a reply shows. It holds no code, and it sees no keys, files, approvals or other chats. Pick a file to read what it would change before you install it.</p>
+              <div class="settings-row"><input id="pluginFile" type="file" accept=".json,application/json" aria-label="Plugin file" /></div>
+              <div id="pluginPreview" hidden>
+                <h4 id="pluginPreviewTitle"></h4>
+                <p class="settings-hint" id="pluginTouches"></p>
+                <ul class="plugin-changes" id="pluginChanges"></ul>
+                <div class="settings-row">
+                  <button class="btn send" type="button" id="installPluginBtn">Install, switched off</button>
+                  <button class="btn ghost" type="button" id="cancelPluginBtn">Cancel</button>
+                </div>
+              </div>
+              <p class="settings-hint" id="pluginResult" role="status"></p>
+            </div>
+            <div class="settings-card">
+              <h3>Plugins</h3>
+              <p class="settings-hint">They run from top to bottom, each on what the one above it left. An error never stops a chat: it shows here.</p>
+              <ul class="endpoint-list" id="pluginList"></ul>
             </div>
           </div>
 
@@ -1401,6 +1435,90 @@
     </div>
   </div>
 
+  <div class="modal-overlay" id="channelsModal" data-view="list" hidden>
+    <div class="modal channels-modal" role="dialog" aria-modal="true" aria-labelledby="channelsTitle">
+      <div class="modal-header">
+        <span id="channelsTitle">Channels</span>
+        <button class="btn ghost modal-close" id="channelsCloseBtn" type="button" title="Close" aria-label="Close channels"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="channels-layout">
+        <nav class="channels-side" aria-label="Channels">
+          <form class="channels-search" id="channelsSearchForm" role="search">
+            <input id="channelsSearch" type="search" maxlength="200" placeholder="Search messages" aria-label="Search the messages of your channels" autocomplete="off" />
+          </form>
+          <ul class="channels-list" id="channelsList"></ul>
+          <p class="channels-hint" id="channelsEmpty" hidden>You are in no channel yet.</p>
+          <button class="btn ghost" id="channelsNewBtn" type="button" hidden>New channel</button>
+        </nav>
+        <section class="channels-main" id="channelMain" aria-labelledby="channelTitle">
+          <div class="channel-head">
+            <button class="btn ghost channel-back" id="channelBackBtn" type="button">Back</button>
+            <div class="channel-names">
+              <h2 id="channelTitle" tabindex="-1">Pick a channel</h2>
+              <p class="channels-hint" id="channelTopic"></p>
+            </div>
+            <button class="btn ghost" id="channelMuteBtn" type="button" aria-pressed="false" hidden>Mute</button>
+            <button class="btn ghost" id="channelDetailsBtn" type="button" aria-expanded="false" aria-controls="channelDetails" hidden>Details</button>
+          </div>
+          <p class="channels-hint channel-problem" id="channelProblem" role="alert"></p>
+          <div class="channel-talk" id="channelTalk" hidden>
+            <div class="channel-scroll" id="channelScroll">
+              <button class="btn ghost" id="channelEarlierBtn" type="button" hidden>Show earlier messages</button>
+              <ol class="channel-messages" id="channelMessages" aria-label="Messages"></ol>
+            </div>
+            <form class="channel-editor" id="channelEditor">
+              <p class="channels-hint" id="channelEditing" hidden>Editing your message</p>
+              <div class="chips channel-files" id="channelFiles"></div>
+              <textarea id="channelText" rows="2" maxlength="16000" aria-label="Message" aria-describedby="channelTextHint"></textarea>
+              <div class="channel-editor-row">
+                <label class="btn ghost channel-attach" id="channelAttach">Attach<input class="sr-only" id="channelFileInput" type="file" multiple /></label>
+                <span class="channels-hint" id="channelTextHint"></span>
+                <button class="btn ghost" id="channelEditCancelBtn" type="button" hidden>Cancel</button>
+                <button class="btn send" id="channelSendBtn" type="submit">Send</button>
+              </div>
+            </form>
+          </div>
+          <div class="channel-found" id="channelFound" hidden>
+            <p class="channels-hint" id="channelFoundNote"></p>
+            <ul class="channel-messages" id="channelFoundList" aria-label="Messages found"></ul>
+          </div>
+          <div class="channel-details" id="channelDetails" hidden>
+            <form class="channel-form" id="channelForm">
+              <label for="channelNameInput">Name</label>
+              <input id="channelNameInput" type="text" maxlength="80" required />
+              <label for="channelTopicInput">Topic</label>
+              <input id="channelTopicInput" type="text" maxlength="500" />
+              <fieldset class="channel-owner-fields" id="channelOwnerFields">
+                <legend>For the owner</legend>
+                <label class="channel-check"><input id="channelOpenInput" type="checkbox" /> Open: anyone who may use channels can find and join it</label>
+                <label for="channelModelSelect">Model that answers here</label>
+                <select id="channelModelSelect"></select>
+                <label for="channelModelName">Its name, written as @name to ask it</label>
+                <input id="channelModelName" type="text" maxlength="40" autocomplete="off" spellcheck="false" />
+                <label for="channelInstructions">Instructions for the model</label>
+                <textarea id="channelInstructions" rows="4" maxlength="32000"></textarea>
+              </fieldset>
+              <button class="btn send" type="submit">Save</button>
+            </form>
+            <h3>Members</h3>
+            <ul class="channel-people" id="channelPeople"></ul>
+            <div id="channelAdding">
+              <label for="channelAddSearch">Add people or roles</label>
+              <input id="channelAddSearch" type="search" autocomplete="off" placeholder="Name" />
+              <ul class="channel-people" id="channelCandidates" aria-label="People and roles to add"></ul>
+            </div>
+            <div class="channel-actions">
+              <button class="btn ghost" id="channelExportBtn" type="button">Export</button>
+              <button class="btn ghost" id="channelLeaveBtn" type="button">Leave</button>
+              <button class="btn ghost" id="channelDeleteBtn" type="button">Delete channel</button>
+            </div>
+          </div>
+        </section>
+      </div>
+      <div class="sr-only" id="channelsAnnouncer" role="status"></div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="dialogModal" hidden>
     <div class="modal dialog-modal" role="alertdialog" aria-modal="true" aria-labelledby="dialogTitle" aria-describedby="dialogText">
       <div class="modal-header"><span id="dialogTitle"></span></div>
@@ -1452,7 +1570,7 @@
       </div>
       <div class="compare-body">
         <form class="compare-prompt-row" id="compareForm">
-          <input id="comparePromptInput" type="text" placeholder="One prompt, sent to every column…" aria-label="Prompt to send to every column" autocomplete="off" spellcheck="false" />
+          <input id="comparePromptInput" type="text" placeholder="Prompt for every column" aria-label="Prompt to send to every column" autocomplete="off" spellcheck="false" />
           <button class="btn send" type="submit" id="compareSendBtn">Send</button>
         </form>
         <div class="compare-columns" id="compareColumns"></div>
@@ -1533,6 +1651,7 @@
   <script src="appState.js"></script>
   <script src="artyLiveLogic.js"></script>
   <script src="artyLive.js"></script>
+  <script src="pluginNotes.js"></script>
   <script src="chatMessages.js"></script>
   <script src="codeBlocks.js"></script>
   <script src="chatCards.js"></script>
@@ -1550,14 +1669,19 @@
   <script src="settingsAppKeys.js"></script>
   <script src="settingsWebhooks.js"></script>
   <script src="settingsAnalytics.js"></script>
+  <script src="settingsPlugins.js"></script>
   <script src="settingsEmail.js"></script>
   <script src="settingsNotes.js"></script>
   <script src="settingsModelAccess.js"></script>
   <script src="settingsSystem.js"></script>
+  <script src="settingsChannels.js"></script>
   <script src="compare.js"></script>
   <script src="palette.js"></script>
   <script src="threadsLogic.js"></script>
   <script src="threads.js"></script>
+  <script src="channelsLogic.js"></script>
+  <script src="channels.js"></script>
+  <script src="channelDetails.js"></script>
   <script src="app.js"></script>
   <script src="workspaceCore.js"></script>
   <script src="sidebar.js"></script>

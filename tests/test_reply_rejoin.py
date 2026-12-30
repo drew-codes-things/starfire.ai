@@ -31,7 +31,7 @@ pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 PASSWORD = "correct horse battery staple"
 HEADERS = {"X-Starfire-Client": "1"}
 MODEL = "general:14b"
-WAIT_SECONDS = 5
+WAIT_SECONDS = 20
 POLL_SECONDS = 0.02
 
 

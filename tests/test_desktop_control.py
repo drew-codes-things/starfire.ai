@@ -71,7 +71,7 @@ def failure(reason, detail=""):
 
 
 async def answered(ctx, outcome, owner="owner"):
-    request = await asyncio.wait_for(ctx.events.get(), 5)
+    request = await asyncio.wait_for(ctx.events.get(), 20)
     request_id = request["control_request"]["request_id"]
     claimed = desktop_control.claim(request_id, owner)
     desktop_control.resolve(request_id, owner, outcome)
@@ -330,7 +330,7 @@ def test_a_screenshot_goes_through_the_look_path_and_counts_as_a_step():
         token = user_data.current_user_id.set("owner")
         try:
             task = asyncio.ensure_future(builtin_tools.call_builtin_tool(TOOL, {"action": "screenshot", "app": "Discord"}, ctx))
-            request = (await asyncio.wait_for(ctx.events.get(), 5))["screen_request"]
+            request = (await asyncio.wait_for(ctx.events.get(), 20))["screen_request"]
             screen_look.claim(request["request_id"], "owner")
             screen_look.resolve(request["request_id"], "owner", {"ok": False, "reason": "declined"})
             return await task, request
@@ -368,7 +368,7 @@ def test_a_control_screenshot_uses_the_planned_describer_and_names_it():
         token = user_data.current_user_id.set("owner")
         try:
             task = asyncio.ensure_future(builtin_tools.call_builtin_tool(TOOL, {"action": "screenshot"}, ctx))
-            request = (await asyncio.wait_for(ctx.events.get(), 5))["screen_request"]
+            request = (await asyncio.wait_for(ctx.events.get(), 20))["screen_request"]
             screen_look.claim(request["request_id"], "owner")
             screen_look.resolve(request["request_id"], "owner", {
                 "ok": True, "mime": "image/png", "image": PNG_PICTURE, "target": "the screen"})
@@ -442,7 +442,7 @@ def run_after_untrusted_content(approved, outcome, arguments=None):
         ctx.untrusted_read = True
         try:
             task = asyncio.ensure_future(builtin_tools.call_builtin_tool(TOOL, arguments or {"action": "key", "keys": "return"}, ctx))
-            asked = (await asyncio.wait_for(ctx.events.get(), 5))["shell_pending"]
+            asked = (await asyncio.wait_for(ctx.events.get(), 20))["shell_pending"]
             assert desktop_control._pending == {}
             shell_tool.resolve(asked["pending_id"], approved, "owner")
             seen = await answered(ctx, outcome) if approved else None

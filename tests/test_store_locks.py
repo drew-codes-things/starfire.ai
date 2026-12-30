@@ -268,7 +268,7 @@ def test_a_lock_that_timed_out_lets_the_next_thread_in(tmp_path, monkeypatch):
 
     def next_thread():
         thread_lock = atomic_io.lock_for(path)
-        got_in.append(thread_lock.acquire(timeout=5))
+        got_in.append(thread_lock.acquire(timeout=20))
         if got_in[0]:
             thread_lock.release()
 

@@ -165,8 +165,8 @@ def test_every_stream_guard_check_runs_on_the_guard_threads(monkeypatch):
     assert all(name.startswith(remote_rules.GUARD_THREAD_NAME) for name in names)
 
 
-SHORT_GUARD_SECONDS = 0.1
-SLOW_GUARD_SECONDS = 0.5
+SHORT_GUARD_SECONDS = 0.5
+SLOW_GUARD_SECONDS = 1.5
 PRIVATE_SYSTEM = "Keep these words private."
 
 

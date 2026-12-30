@@ -56,10 +56,12 @@ import auth
 import auth_routes
 import caller_watch
 import change_hooks
+import channel_routes
 import desktop_files
 import desktop_updates
 import key_access
 import passkey_routes
+import plugin_routes
 import project_routes
 import remote_rules
 import role_routes
@@ -90,6 +92,11 @@ async def start_installed_ollama(backend_address: str | None = None) -> bool:
     started, message = await ollama_manager.start(backend_address)
     print(f"  starfire.ai  ->  Ollama installed but not running, tried to start it: {message}")
     return started
+
+def tidy_channels() -> int:
+    channels = channel_routes.channels()
+    channels.clear_deleted()
+    return channels.prune_files()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -129,6 +136,7 @@ async def lifespan(app: FastAPI):
                 thread_routes.forget_threads_of_deleted_chats()
             except AccountIsClosed as error:
                 logger.info("account %s was not tidied: %s", user_id, error)
+    pruned += tidy_channels()
     if pruned:
         print(f"  starfire.ai  ->  removed {pruned} attachment(s) older than 30 days")
 
@@ -193,6 +201,7 @@ app.include_router(routes.router)
 app.include_router(ask_user.router)
 app.include_router(thread_routes.router)
 app.include_router(change_hooks.router)
+app.include_router(channel_routes.router)
 app.include_router(project_routes.router)
 app.include_router(arty_devices.router)
 app.include_router(arty_cli_remote.router)
@@ -209,6 +218,7 @@ app.include_router(app_key_api.openai_router)
 app.include_router(role_routes.router)
 app.include_router(webhook_routes.router)
 app.include_router(analytics_routes.router)
+app.include_router(plugin_routes.router)
 app.mount("/", static_files.compressed_static("static", service_worker=config.service_worker), name="static")
 
 if __name__ == "__main__":

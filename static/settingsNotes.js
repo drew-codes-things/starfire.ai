@@ -113,7 +113,7 @@ settingsEls.saveAsTemplateBtn.onclick = async () => {
 
 settingsEls.createNoteBtn.onclick = async () => {
   const title = settingsEls.noteTitle.value.trim();
-  if (!title) return;
+  if (!title) return askFor(settingsEls.noteTitle, settingsEls.noteCreateResult, 'Give the note a title first.');
   try {
     const r = await fetch('/api/notes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -128,8 +128,9 @@ settingsEls.createNoteBtn.onclick = async () => {
       const { detail } = await r.json().catch(() => ({}));
       throw new Error(detail || 'create failed');
     }
-    settingsEls.noteCreateResult.textContent = 'added';
-    settingsEls.noteCreateResult.className = 'settings-hint ok';
+    const { due_date: due } = await r.json();
+    const isDueReadable = !due || !isNaN(new Date(due));
+    setHint(settingsEls.noteCreateResult, isDueReadable ? 'added' : unreadableDueDate(due), isDueReadable ? 'ok' : 'error');
     settingsEls.noteTitle.value = '';
     settingsEls.noteContent.value = '';
     settingsEls.noteDueDate.value = '';
@@ -145,6 +146,10 @@ settingsEls.createNoteBtn.onclick = async () => {
 };
 
 settingsEls.showArchivedNotes.addEventListener('change', refreshNoteList);
+
+function unreadableDueDate(due) {
+  return `Added, but starfire cannot read the due date "${due}". Try tomorrow at 9am, next friday or 2026-12-31.`;
+}
 
 function noteDueBadge(dueDate) {
   if (!dueDate) return '';
@@ -209,8 +214,9 @@ async function refreshNoteList() {
               body: JSON.stringify({ endpoint_id: model.endpoint_id, model: model.id, prompt }),
             });
             if (!r.ok) throw new Error('request failed');
-            const { text } = await r.json();
-            await fetch(`/api/notes/${n.id}`, {
+            const { text, changed_by_plugins: changedByPlugins } = await r.json();
+            if (changedByPlugins) showToast('A plugin changed the answer, so your note stays as it was', 'error');
+            else await fetch(`/api/notes/${n.id}`, {
               method: 'PUT', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ content: text.trim() }),
             });

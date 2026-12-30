@@ -94,7 +94,7 @@ async def delete_project(project_id: str, chats: Literal["keep", "delete", ""] =
     routes._drop_questions_of_project(project_id, chat_ids)
     if chats == "delete":
         deleted = routes.chat_sessions.delete_project_chats(project_id)
-        routes._drop_threads_without_a_chat()
+        routes._drop_what_deleted_chats_left()
         return {"ok": True, "deleted_chats": deleted, "kept_chats": 0}
     return {"ok": True, "deleted_chats": 0, "kept_chats": routes.chat_sessions.release_project(project_id)}
 

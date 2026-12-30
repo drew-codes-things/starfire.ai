@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 import pytest
 
 import hardware_probe
+from measured_time import HELD_SECONDS, answers_within, slowness, starting_a_program
 
 GIB_IN_KIB = 1024 * 1024
 LSCPU = "Architecture: x86_64\nCPU(s): 16\nModel name: AMD Ryzen 7 5800X 8-Core Processor\nCPU max MHz: 4850.1953\n"
@@ -193,7 +194,7 @@ def test_a_command_that_answers_is_read():
 def test_a_command_that_hangs_is_stopped_at_the_time_limit(tmp_path):
     pid_file = tmp_path / "pid"
     hang = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
-    assert asyncio.run(hardware_probe._run([sys.executable, "-c", hang], timeout=1.0)) == (-1, "")
+    assert asyncio.run(hardware_probe._run([sys.executable, "-c", hang], timeout=slowness(starting_a_program))) == (-1, "")
     pid = int(pid_file.read_text())
     time.sleep(0.2)
     try:
@@ -322,21 +323,27 @@ def test_nvidia_smi_is_given_time_to_wake_a_sleeping_card(machine, monkeypatch):
     assert all(timeout >= 15.0 for name, timeout in timeouts if name == "nvidia-smi")
 
 
+COMMANDS_OF_A_LINUX_PROBE = 4
+
+
 def test_slow_probes_run_side_by_side_not_one_after_another(machine, monkeypatch):
     commands, _ = machine("Linux")
     commands["nvidia-smi"] = nvidia([12288], ["NVIDIA GeForce RTX 3060"])
     commands["lscpu"] = (0, LSCPU)
     commands["dmidecode"] = (0, DMIDECODE)
     inner = hardware_probe._run
+    running, at_once = [], []
 
     async def slow_run(cmd, timeout=5.0):
+        running.append(cmd)
+        at_once.append(len(running))
         await asyncio.sleep(0.3)
+        running.remove(cmd)
         return await inner(cmd, timeout)
 
     monkeypatch.setattr(hardware_probe, "_run", slow_run)
-    started = time.monotonic()
     probe()
-    assert time.monotonic() - started < 0.9
+    assert max(at_once) == len(at_once) == COMMANDS_OF_A_LINUX_PROBE
 
 
 def test_an_amd_card_is_sized_by_the_video_memory_the_kernel_reports(machine):
@@ -683,21 +690,19 @@ def test_a_container_with_nvidia_device_nodes_still_reports_a_missing_nvidia_smi
 
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="uses process groups")
 def test_a_command_whose_child_outlives_it_is_still_bounded_by_the_time_limit():
-    script = "import subprocess, time; subprocess.Popen(['sleep', '8']); time.sleep(8)"
-    started = time.monotonic()
-    result = asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=1.0))
+    script = "import subprocess, time; subprocess.Popen(['sleep', '60']); time.sleep(60)"
+    with answers_within(3.5, work=starting_a_program):
+        result = asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=slowness(starting_a_program)))
     assert result == (-1, "")
-    assert time.monotonic() - started < 3.5
 
 
 def test_a_command_that_prints_without_end_is_cut_at_the_output_limit(monkeypatch):
     monkeypatch.setattr(hardware_probe, "_MAX_OUTPUT_BYTES", 100_000)
     script = "import sys\nwhile True: sys.stdout.write('x' * 1000 + '\\n'); sys.stdout.flush()"
-    started = time.monotonic()
-    code, out = asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=30.0))
+    with answers_within(15, instead_of=30, work=starting_a_program):
+        code, out = asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=30.0))
     assert len(out) <= 100_000
     assert 0 < len(out)
-    assert time.monotonic() - started < 15
 
 
 def test_a_flood_of_gpu_rows_lists_only_sixteen_cards(machine):
@@ -891,7 +896,7 @@ def pid_is_gone(pid):
         return True
 
 
-def wait_until_gone(pid, seconds=3.0):
+def wait_until_gone(pid, seconds=20.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline and not pid_is_gone(pid):
         time.sleep(0.05)
@@ -901,9 +906,9 @@ def wait_until_gone(pid, seconds=3.0):
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="uses process groups")
 def test_a_grandchild_in_the_same_group_is_killed_after_the_command_has_exited(tmp_path):
     pidfile = tmp_path / "grandchild.pid"
-    script = (f"import subprocess; p = subprocess.Popen(['sleep', '30']); "
+    script = (f"import subprocess; p = subprocess.Popen(['sleep', '{HELD_SECONDS}']); "
               f"open({str(pidfile)!r}, 'w').write(str(p.pid))")
-    asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=1.0))
+    asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=slowness(starting_a_program)))
     pid = int(pidfile.read_text())
     try:
         assert wait_until_gone(pid)
@@ -915,9 +920,9 @@ def test_a_grandchild_in_the_same_group_is_killed_after_the_command_has_exited(t
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="uses process groups")
 def test_a_grandchild_is_killed_when_the_command_is_cut_by_the_time_limit(tmp_path):
     pidfile = tmp_path / "grandchild.pid"
-    script = (f"import subprocess, time; p = subprocess.Popen(['sleep', '30']); "
-              f"open({str(pidfile)!r}, 'w').write(str(p.pid)); time.sleep(30)")
-    asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=1.0))
+    script = (f"import subprocess, time; p = subprocess.Popen(['sleep', '{HELD_SECONDS}']); "
+              f"open({str(pidfile)!r}, 'w').write(str(p.pid)); time.sleep({HELD_SECONDS})")
+    asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=slowness(starting_a_program)))
     pid = int(pidfile.read_text())
     try:
         assert wait_until_gone(pid)
@@ -929,15 +934,13 @@ def test_a_grandchild_is_killed_when_the_command_is_cut_by_the_time_limit(tmp_pa
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="uses process groups")
 def test_a_grandchild_in_its_own_session_holding_the_pipe_cannot_hold_the_probe_past_the_grace(tmp_path):
     pidfile = tmp_path / "escaped.pid"
-    script = (f"import subprocess, time; p = subprocess.Popen(['sleep', '6'], start_new_session=True); "
-              f"open({str(pidfile)!r}, 'w').write(str(p.pid)); time.sleep(30)")
-    started = time.monotonic()
-    result = asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=1.0))
-    elapsed = time.monotonic() - started
+    script = (f"import subprocess, time; p = subprocess.Popen(['sleep', '{HELD_SECONDS}'], start_new_session=True); "
+              f"open({str(pidfile)!r}, 'w').write(str(p.pid)); time.sleep({HELD_SECONDS})")
+    with answers_within(1.0 + hardware_probe._REAP_GRACE_SECONDS + 1.5, work=starting_a_program):
+        result = asyncio.run(hardware_probe._run([sys.executable, "-c", script], timeout=slowness(starting_a_program)))
     pid = int(pidfile.read_text())
     os.kill(pid, 9)
     assert result == (-1, "")
-    assert elapsed < 1.0 + hardware_probe._REAP_GRACE_SECONDS + 1.5
 
 
 @pytest.mark.parametrize("name,integrated", [

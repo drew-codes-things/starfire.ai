@@ -987,7 +987,7 @@ function dataProblemsText(problems) {
   if (!Array.isArray(problems) || !problems.length) return '';
   const files = problems.map(found => `${found.file}: ${found.problem}`);
   const count = problems.length === 1 ? 'a data file' : `${problems.length} data files`;
-  return `Admin: starfire could not read ${count}. ${files.join(' · ')}`;
+  return `Admin: starfire has a problem with ${count}. ${files.join(' · ')}`;
 }
 
 function toolNameOfToggle(toggleId) {

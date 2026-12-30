@@ -10,7 +10,7 @@ const ORIGIN = 'https://artybox.example:8443';
 const OFFER = logic.chatForArtyBox('Lighthouses', [{ role: 'user', content: 'hi' }]).offer;
 const READY = { type: 'artybox.continue.ready', version: 1 };
 
-function handOver({ opened = { closed: false }, address = ADDRESS, open = () => opened } = {}) {
+function handOver({ opened = { closed: false }, address = ADDRESS, open = () => opened, offer = OFFER } = {}) {
   const posted = [];
   const timers = new Map();
   let hear = null;
@@ -24,7 +24,7 @@ function handOver({ opened = { closed: false }, address = ADDRESS, open = () => 
     setInterval: (work, ms) => { timers.set(nextTimer, { work, ms }); return nextTimer++; },
     clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
   };
-  const outcome = logic.handOverToArtyBox({ page, address, offer: OFFER });
+  const outcome = logic.handOverToArtyBox({ page, address, offer });
   return {
     outcome, posted, timers, opened: () => wasOpened, isListening: () => hear !== null,
     say: (data, from = {}) => hear && hear({ source: opened, origin: ORIGIN, data, ...from }),
@@ -46,6 +46,23 @@ test('the chat is sent once, only after ArtyBox says it is ready, and only to it
   assert.equal(await hand.outcome, 'taken');
   assert.deepEqual([hand.isListening(), hand.timers.size], [false, 0]);
 });
+
+for (const [name, letsOut, posted, outcome] of [
+  ['lets some out', () => Promise.resolve(OFFER), [[OFFER, ORIGIN]], 'taken'],
+  ['lets nothing out', () => Promise.resolve(null), [], 'empty'],
+  ['does not answer', () => Promise.reject(new Error('offline')), [], 'unchecked'],
+]) {
+  test(`when the server ${name}, ArtyBox gets that and the page says so`, async () => {
+    const offer = letsOut();
+    const hand = handOver({ offer });
+    hand.say(READY);
+    await offer.catch(() => {});
+    await new Promise(setImmediate);
+    assert.deepEqual(hand.posted, posted);
+    if (posted.length) hand.say({ type: 'artybox.continue.taken', version: 1 });
+    assert.equal(await hand.outcome, outcome);
+  });
+}
 
 test('a ready from another window, another origin or another version gets nothing', () => {
   const hand = handOver();

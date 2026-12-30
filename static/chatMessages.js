@@ -5,6 +5,20 @@ function setStatus(state, text) {
   els.statusText.textContent = text;
 }
 
+let followsTheEnd = true;
+
+function followTheEnd() { followsTheEnd = true; }
+
+function isNearTheEnd() {
+  return els.output.scrollHeight - els.output.scrollTop - els.output.clientHeight < NEAR_BOTTOM_PX;
+}
+
+function keepThePlaceOfAReaderAbove() { followsTheEnd = isNearTheEnd(); }
+
+function scrollToNewest() {
+  if (followsTheEnd) els.output.scrollTop = els.output.scrollHeight;
+}
+
 function printLine(text, cls) {
   const w = $('welcome');
   if (w) w.remove();
@@ -13,7 +27,7 @@ function printLine(text, cls) {
   div.className   = cls ? 'line ' + cls : 'line';
   div.textContent = text;
   els.output.appendChild(div);
-  els.output.scrollTop = els.output.scrollHeight;
+  scrollToNewest();
   return div;
 }
 
@@ -51,7 +65,7 @@ function markdownRender(text) {
   return text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 }
 
-function appendMessageRow(role, idx, modelName, files, media = [], created = null) {
+function appendMessageRow(role, idx, modelName, files, media = [], created = null, isScrolledTo = true) {
   const w = $('welcome');
   if (w) w.remove();
 
@@ -89,7 +103,7 @@ function appendMessageRow(role, idx, modelName, files, media = [], created = nul
   row.appendChild(actions);
   els.output.appendChild(row);
   const isNewest = idx >= messages.length - 1;
-  if (isNewest) els.output.scrollTop = els.output.scrollHeight;
+  if (isNewest && isScrolledTo) scrollToNewest();
   return { row, content, actions };
 }
 
@@ -190,7 +204,8 @@ function addRegenerateButton(actions, idx) {
     const overrideModel = regenerateChoice(select.selectedOptions[0]);
     const target = overrideModel ? pickedModel({ endpoint_id: overrideModel.endpoint_id, model: overrideModel.id }) : currentModel();
     if (await refuseOfflineModel(target)) return;
-    await forkSession(userIdx, asked.display ?? asked.content);
+    const failure = await forkSession(userIdx, asked.display ?? asked.content);
+    if (failure) return tellForkFailed(failure);
     messages.push(...again.before);
     rerenderAll();
     send(again.text, overrideModel, extra);
@@ -227,6 +242,7 @@ function startEdit(idx) {
   const ta = document.createElement('textarea');
   ta.className = 'edit-textarea';
   ta.value = original;
+  ta.setAttribute('aria-label', 'Edit your message');
   contentEl.appendChild(ta);
 
   const controls = document.createElement('div');
@@ -247,7 +263,8 @@ function startEdit(idx) {
     if (!newText) return;
     if (await refuseOfflineModel(currentModel())) return;
     const extra = { untrusted: messages[idx].untrustedRead === true };
-    await forkSession(idx, newText);
+    const failure = await forkSession(idx, newText);
+    if (failure) return tellForkFailed(failure);
     rerenderAll();
     send(newText, undefined, extra);
   };
@@ -271,15 +288,18 @@ async function forkSession(uptoIdx, textBeingSent) {
         project_id: currentProjectId(),
       }),
     });
-    if (r.ok) {
-      const session = await r.json();
-      currentSessionId = session.id;
-      try { localStorage.setItem('sf_current_session', currentSessionId); } catch (_) {}
-    }
-  } catch (_) {
-
+    const session = await r.json();
+    if (!r.ok) return session.detail || 'server error ' + r.status;
+    currentSessionId = session.id;
+    messages = session.messages;
+    try { localStorage.setItem('sf_current_session', currentSessionId); } catch (_) {}
+  } catch (e) {
+    return e.message;
   }
-  messages = forkedMessages;
+}
+
+function tellForkFailed(reason) {
+  printLine('error: this chat could not be branched, so nothing was sent: ' + reason, 'err');
 }
 
 const ARTY_MEDIA = { image: /\.(png|jpe?g|gif|webp)$/i, video: /\.(mp4|webm|mov|m4v)$/i };
@@ -493,6 +513,7 @@ function startEditReply(idx) {
   const ta = document.createElement('textarea');
   ta.className = 'edit-textarea';
   ta.value = messages[idx].content;
+  ta.setAttribute('aria-label', 'Edit the reply');
   contentEl.appendChild(ta);
   const controls = document.createElement('div');
   controls.className = 'edit-controls';
@@ -524,10 +545,11 @@ function autosizeEditTextarea(ta) {
 
 function renderStaticMessage(role, msg, idx) {
   const text = role === 'user' ? (msg.display ?? msg.content) : msg.content;
-  const { row, content, actions } = appendMessageRow(role, idx, msg.model ? replyModelLabel({ ...msg, model: nameForModelId(msg.model, models) }) : msg.model, msg.files, msg.attachments, msg.created);
+  const { row, content, actions } = appendMessageRow(role, idx, msg.model ? replyModelLabel({ ...msg, model: nameForModelId(msg.model, models) }) : msg.model, msg.files, msg.attachments, msg.created, false);
   if (role === 'ai') renderAiContent(content, text, msg.code_checks, msg.sources);
   else content.textContent = text;
   if (role === 'ai' && msg.stepList) showSavedSteps(row, content, msg.stepList);
+  if (role === 'ai' && msg.plugins) showPluginNote(row, content, msg);
   if (role === 'ai' && msg.question) row.insertBefore(answeredQuestionElement(document, msg.question), content);
   addActionButtons(role, row, actions, idx);
 }
@@ -664,18 +686,35 @@ function rerenderAll() {
     if (m.role === 'user') renderStaticMessage('user', m, idx);
     else if (m.role === 'assistant') renderStaticMessage('ai', m, idx);
   });
-  if (!messages.length) renderWelcome();
+  if (messages.length) els.output.scrollTop = els.output.scrollHeight;
+  else renderWelcome();
   showOpenApprovals();
   showOpenQuestions();
   liveChatStats.redraw();
   scheduleContextRefresh();
 }
 
+function actionButtonWithFocus() {
+  const button = document.activeElement;
+  if (!button || !els.output.contains(button) || !button.matches('.line-row .line-action-btn')) return null;
+  const { msgIndex } = button.closest('.line-row').querySelector('[data-msg-index]').dataset;
+  return { msgIndex, name: button.getAttribute('aria-label') };
+}
+
+function focusActionButton({ msgIndex, name }) {
+  const content = els.output.querySelector(`[data-msg-index="${msgIndex}"]`);
+  const buttons = content ? [...content.closest('.line-row').querySelectorAll('.line-action-btn')] : [];
+  const button = buttons.find(each => each.getAttribute('aria-label') === name);
+  if (button) button.focus({ preventScroll: true });
+}
+
 function rerenderInPlace() {
-  const scrollTop = els.output.scrollTop;
-  const wasNearBottom = els.output.scrollHeight - scrollTop - els.output.clientHeight < NEAR_BOTTOM_PX;
+  const { scrollTop } = els.output;
+  const wasNearTheEnd = isNearTheEnd();
+  const focused = actionButtonWithFocus();
   rerenderAll();
-  if (!wasNearBottom) els.output.scrollTop = scrollTop;
+  if (!wasNearTheEnd) els.output.scrollTop = scrollTop;
+  if (focused) focusActionButton(focused);
 }
 
 function welcomeBody() {
@@ -712,7 +751,7 @@ function showTypingIndicator(modelName) {
     `<span class="sr-only">${escapeHtml(modelName)} is replying</span>` +
     '<span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
   els.output.appendChild(el);
-  els.output.scrollTop = els.output.scrollHeight;
+  scrollToNewest();
   return el;
 }
 

@@ -1,7 +1,6 @@
 import json
 import os
 import sys
-import time
 
 import httpx
 import pytest
@@ -14,6 +13,7 @@ import named_model
 import routes
 from config import config
 import test_auto_model_routes
+from measured_time import assert_grows_with_its_length
 from test_auto_model_routes import GENERAL, VISION, events, login
 
 app = test_auto_model_routes.app
@@ -358,24 +358,28 @@ def test_a_what_or_where_should_i_question_blocks_the_order(app, listings, repli
     assert replies == [FOURTEEN]
 
 
-LONG_REPEAT_SECONDS = 0.5
-LONG_REPEATS = ["use the remote one" + f"{separator}{word}" * 40 + ending
+LONG_REPEATS = [("use the remote one", f"{separator}{word}", ending, 40)
                 for word in ("please", "thanks", "now", "again", "for this", "from now on")
                 for separator in (" ", ", ") for ending in ("", " x", "!")]
-LONG_REPEATS += ["use the remote one" + " " * 30000 + "x", "use the remote one" + "," * 20000 + "x",
-                 "ok use it" + " now" * 40 + " ok", "please " * 40 + "x"]
-LONG_REPEATS += ["\u201c" * 32000, "\u2018" * 32000, "hello " + "\u2018" * 32000, "hello " + "<file " * 40000,
-                 "hello " + "<context " * 40000, "hello " + "<screen " * 40000]
+LONG_REPEATS += [("use the remote one", " ", "x", 30000), ("use the remote one", ",", "x", 20000),
+                 ("ok use it", " now", " ok", 40), ("", "please ", "x", 40)]
+LONG_REPEATS += [("", "\u201c", "", 32000), ("", "\u2018", "", 32000), ("hello ", "\u2018", "", 32000),
+                 ("hello ", "<file ", "", 40000), ("hello ", "<context ", "", 40000), ("hello ", "<screen ", "", 40000)]
 
 
-@pytest.mark.parametrize("said", LONG_REPEATS)
-def test_long_repeats_are_read_quickly(said):
-    messages = [{"role": "user", "content": said}]
+@pytest.mark.parametrize("head, repeated, ending, most", LONG_REPEATS)
+def test_long_repeats_are_read_in_step_with_their_length(head, repeated, ending, most):
     candidates = [named_model.Candidate("far", "remote/far/x", "Far X", ("remote",))]
-    started = time.process_time()
-    named_model.may_name_a_model(messages, routes._message_words)
-    named_model.asked_model(messages, candidates, [], routes._message_words)
-    assert time.process_time() - started < LONG_REPEAT_SECONDS
+
+    def reading(times):
+        messages = [{"role": "user", "content": head + repeated * times + ending}]
+
+        def read():
+            named_model.may_name_a_model(messages, routes._message_words)
+            named_model.asked_model(messages, candidates, [], routes._message_words)
+        return read
+
+    assert_grows_with_its_length(reading, most)
 
 
 Q2 = "hf.co/owner/Qwen3.8-27B-GGUF:UD-Q2_K_XL"

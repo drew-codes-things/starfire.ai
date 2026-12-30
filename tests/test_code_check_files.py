@@ -1,7 +1,7 @@
 import os
 import sys
 import tempfile
-import time
+from functools import partial
 
 import pytest
 
@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
 import code_check
 import host_sandbox
+from measured_time import assert_grows_with_its_length
 
 needs_cc = pytest.mark.skipif(code_check._c_compiler() is None, reason="no C compiler installed")
 needs_sandbox = pytest.mark.skipif(host_sandbox.working_sandbox_program() is None,
@@ -182,7 +183,6 @@ def test_the_c_sandbox_binds_only_system_folders(monkeypatch, tmp_path):
     assert "--unshare-net" in sandbox_part and sandbox_part[sandbox_part.index("--tmpfs") + 1] == "/tmp"
 
 
-SECONDS_FOR_THE_LITERAL_SCAN = 0.5
 LITERAL_FLOODS = {"quote and backslash": '"\\', "empty character literals": "''", "raw string openers": 'R"(',
                   "numbers with separators": "1'"}
 
@@ -190,7 +190,5 @@ LITERAL_FLOODS = {"quote and backslash": '"\\', "empty character literals": "''"
 @pytest.mark.parametrize("label", LITERAL_FLOODS)
 def test_the_literal_aware_filter_takes_time_in_step_with_the_snippet_length(label):
     unit = LITERAL_FLOODS[label]
-    code = unit * (code_check.MAX_CODE_CHARS // len(unit))
-    started = time.process_time()
-    code_check._reads_files_outside_system_headers(code)
-    assert time.process_time() - started < SECONDS_FOR_THE_LITERAL_SCAN
+    assert_grows_with_its_length(lambda chars: partial(code_check._reads_files_outside_system_headers, unit * (chars // len(unit))),
+                                 code_check.MAX_CODE_CHARS)

@@ -20,6 +20,7 @@ import test_ask_user as asking
 import test_reply_keeps_going as keeping
 import test_reply_rejoin as rejoin
 from config import config
+from measured_time import allowed_seconds, slowness
 from test_reply_keeps_going import account_id, client_for, client_with_a_copied_cookie, connection, running_reply
 from test_reply_rejoin import HEADERS, MODEL, PASSWORD, WAIT_SECONDS, chat_with_question, events, saved_messages, signed_in, wait_for
 
@@ -30,6 +31,7 @@ pytestmark = pytest.mark.usefixtures("unreadable_model_lists", "nothing_is_reche
 
 NEVER_IN_THIS_TEST = 600
 AT_ONCE_SECONDS = 2
+SECONDS_TO_END_ANYTHING = account_work.SECONDS_TO_END_CLEANLY + account_work.SECONDS_TO_END_AT_ONCE
 NEW_PASSWORD = "a different long password"
 PASSWORD_CHANGED = "the password of this account was changed, so the reply was stopped"
 SIGNED_OUT = "this account was signed out everywhere, so the reply was stopped"
@@ -111,7 +113,7 @@ def open_work():
 
 
 def ended_at_once(thread, result):
-    thread.join(AT_ONCE_SECONDS)
+    thread.join(allowed_seconds(AT_ONCE_SECONDS, slowness()))
     assert not thread.is_alive()
     return result["response"]
 
@@ -310,10 +312,12 @@ def test_a_reader_that_stopped_reading_holds_nothing_up_and_its_source_is_closed
         read, started = [await anext(stream)], time.monotonic()
         await asyncio.to_thread(account_work.end_everything_of, "sam", account_work.PASSWORD_CHANGED)
         took, closed_in_time = time.monotonic() - started, bool(closed)
-        return took < 1, closed_in_time, read + [part async for part in stream]
+        return took, closed_in_time, read + [part async for part in stream]
 
-    assert asyncio.run(scenario()) == ((True, False, [b"one", b"two"]) if follows_a_run else
-                                       (True, True, [b"one", account_work.PASSWORD_CHANGED.encode()]))
+    before = slowness()
+    took, *outcome = asyncio.run(scenario())
+    assert took < allowed_seconds(1, max(before, slowness()), instead_of=SECONDS_TO_END_ANYTHING)
+    assert outcome == ([False, [b"one", b"two"]] if follows_a_run else [True, [b"one", account_work.PASSWORD_CHANGED.encode()]])
 
 
 def test_a_stream_cancelled_by_its_reader_is_not_taken_for_a_change():

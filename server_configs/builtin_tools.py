@@ -495,12 +495,21 @@ class ToolContext:
     exchanged: list[dict] = field(default_factory=list)
     check_answer: Callable[[list[dict]], Awaitable[str | None]] | None = None
     keep_answer: Callable[[dict], None] | None = None
+    reason_to_leave_out: Callable[[str], Awaitable[str | None]] | None = None
     ends_reply_with: str = ""
     tells_steps: bool = False
 
     async def emit(self, event: dict) -> None:
         if self.events is not None:
             await self.events.put(event)
+
+async def reason_to_leave_out(text: str, ctx: ToolContext) -> str | None:
+    check = getattr(ctx, "reason_to_leave_out", None)
+    return await check(text) if check else None
+
+async def _require_no_plugin_stops(prompt: str, ctx: ToolContext) -> None:
+    if reason := await reason_to_leave_out(prompt, ctx):
+        raise RuntimeError(reason)
 
 def can_ask_the_user(ctx: ToolContext) -> bool:
     return getattr(ctx, "events", None) is not None
@@ -900,6 +909,7 @@ def _ctx_endpoint(ctx: ToolContext):
 async def _model_reply(prompt: str, ctx: ToolContext, checked: str | None = None) -> str:
     from agent_loop import run_chat_collected
 
+    await _require_no_plugin_stops(prompt, ctx)
     messages = [{"role": "user", "content": prompt}]
     endpoint = _ctx_endpoint(ctx)
     if endpoint is not None and remote_rules.applies_to(endpoint, ctx.endpoints.list):
@@ -1391,6 +1401,7 @@ async def email_ai_action(action: str, message: dict, instruction: str, ctx: Too
                   f"From: {message['from']}\nSubject: {message['subject']}\n\n{message['body']}")
 
     import screen_checks
+    await _require_no_plugin_stops(prompt, ctx)
     messages = [{"role": "user", "content": prompt}]
     return await screen_checks.checked_collected(ctx.model, messages,
                                                 run_chat_collected(ctx.base_url, ctx.api_key, ctx.model, messages))

@@ -49,7 +49,7 @@ document.querySelectorAll('#memoryCategoryTabs button').forEach(btn => {
 
 settingsEls.addMemoryEntryBtn.onclick = async () => {
   const text = settingsEls.newMemoryText.value.trim();
-  if (!text) return;
+  if (!text) return askFor(settingsEls.newMemoryText, settingsEls.memoryAddResult, 'Write what to remember first.');
   settingsEls.memoryAddResult.textContent = '';
   settingsEls.memoryAddResult.className = 'settings-hint';
   try {
@@ -97,7 +97,7 @@ async function refreshDocumentList() {
 
 settingsEls.uploadDocumentBtn.onclick = async () => {
   const file = settingsEls.documentFile.files[0];
-  if (!file) return;
+  if (!file) return askFor(settingsEls.documentFile, settingsEls.documentUploadResult, 'Choose a file first.');
   settingsEls.documentUploadResult.textContent = 'uploading…';
   settingsEls.documentUploadResult.className = 'settings-hint';
   try {
@@ -133,15 +133,16 @@ function refreshTaskEndpointOptions() {
 const TASK_TOOL_OPTIONS = [
   ['manage_memory', 'memory'], ['search_documents', 'documents'], ['manage_tasks', 'tasks'],
   ['manage_email', 'email'], ['manage_notes', 'notes'], ['search_web', 'web search'],
-  ['find_image', 'find images'], ['run_shell', '⚠️ shell'],
+  ['find_image', 'find images'], ['run_shell', '⚠️ shell', 'host.control'],
 ];
 
 function renderTaskToolCheckboxes() {
   const box = $('taskToolCheckboxes');
   if (!box || box.childElementCount) return;
-  for (const [id, label] of TASK_TOOL_OPTIONS) {
+  for (const [id, label, needs] of TASK_TOOL_OPTIONS) {
     const wrap = document.createElement('label');
     wrap.className = 'theme-toggle';
+    if (needs) wrap.dataset.needs = needs;
     const input = document.createElement('input');
     input.type = 'checkbox'; input.value = id;
     wrap.appendChild(input);
@@ -219,7 +220,7 @@ async function refreshTaskRunList() {
 settingsEls.createTaskBtn.onclick = async () => {
   const prompt = settingsEls.taskPrompt.value.trim();
   const schedule = settingsEls.taskSchedule.value;
-  if (!prompt) return;
+  if (!prompt) return askFor(settingsEls.taskPrompt, settingsEls.taskCreateResult, 'Write what the task should do first.');
   const opt = settingsEls.taskEndpointSelect.selectedOptions[0];
   const enabled_builtin_tools = [...document.querySelectorAll('#taskToolCheckboxes input:checked')].map(i => i.value);
   try {

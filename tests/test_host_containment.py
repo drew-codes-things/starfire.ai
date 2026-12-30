@@ -17,6 +17,7 @@ import shell_tool
 from api_key_manager import APIKeyManager
 from builtin_tools import ToolContext
 from host_sandbox import HostLimits
+from measured_time import answers_within, slowness, starting_a_program
 
 FAKE_SECRET = "fake-secret-value-for-env-scrub"
 HAS_SANDBOX = host_sandbox.working_sandbox_program() is not None
@@ -63,17 +64,17 @@ def test_a_shell_command_starts_in_the_accounts_workspace(layout, no_sandbox):
 def test_a_command_that_runs_too_long_is_stopped_with_everything_it_started(layout, no_sandbox, monkeypatch):
     monkeypatch.setattr(shell_tool, "TIMEOUT_SECONDS", 0.5)
     marker = layout["outside"]
-    started = time.monotonic()
-    result = shell(f"(sleep 1.5; touch {marker}) & sleep 30", layout["limits"])
-    assert result == "error: command timed out after 0.5s" and time.monotonic() - started < 5
-    time.sleep(2)
+    writes_after = 1.5 * slowness(starting_a_program)
+    with answers_within(5, work=starting_a_program):
+        result = shell(f"(sleep {writes_after}; touch {marker}) & sleep 60", layout["limits"])
+    assert result == "error: command timed out after 0.5s"
+    time.sleep(writes_after + 0.5)
     assert not marker.exists()
 
 
 def test_endless_output_is_cut_off_without_reading_all_of_it(layout, no_sandbox):
-    started = time.monotonic()
-    result = shell("yes starfire", layout["limits"])
-    assert time.monotonic() - started < 10
+    with answers_within(10, work=starting_a_program):
+        result = shell("yes starfire", layout["limits"])
     assert "truncated" in result and len(result) < shell_tool.MAX_OUTPUT_CHARS + 200
 
 

@@ -61,6 +61,7 @@ async function runCompareColumn(col, prompt) {
   output.textContent = '';
   output.dataset.empty = COMPARE_WAITING_TEXT;
   let full = '';
+  let plugins = null;
   try {
     const r = await fetch('/api/chat_stream', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -86,11 +87,13 @@ async function runCompareColumn(col, prompt) {
         try {
           const obj = JSON.parse(line.slice(5).trim());
           if (obj.delta) { full += obj.delta; output.textContent = full; }
+          else if (obj.plugins) plugins = obj.plugins;
           else if (obj.error) { full += '\n[error: ' + obj.error + ']'; output.textContent = full; }
         } catch (_) {}
       }
     }
     renderAiContent(output, full);
+    if (plugins) output.append(pluginNoteElement({ plugins }));
   } catch (e) {
     output.textContent = 'error: ' + e.message;
   }

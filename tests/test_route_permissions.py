@@ -50,13 +50,16 @@ NEW_ROUTES = {"GET /api/roles", "POST /api/roles", "PATCH /api/roles/{role_id}",
               "GET /api/webhooks", "POST /api/webhooks", "PATCH /api/webhooks/{webhook_id}",
               "DELETE /api/webhooks/{webhook_id}", "POST /api/webhooks/{webhook_id}/secret",
               "POST /api/webhooks/{webhook_id}/test", "GET /api/webhooks/{webhook_id}/deliveries",
-              "GET /api/analytics"}
+              "GET /api/analytics",
+              "GET /api/plugins", "POST /api/plugins/check", "POST /api/plugins", "PATCH /api/plugins/{plugin_id}",
+              "DELETE /api/plugins/{plugin_id}", "POST /api/channels", "GET /api/auth/ownerless-channels",
+              "PUT /api/auth/ownerless-channels/{channel_id}/owner", "DELETE /api/auth/ownerless-channels/{channel_id}"}
 OPEN_TO_ANYONE = {"GET /api/health", "GET /api/auth/status", "POST /api/auth/setup", "POST /api/auth/login",
                   "POST /hooks/{user_id}/{task_id}", "GET /api/auth/passkey-login", "POST /api/auth/passkey-login",
                   "POST /api/auth/passkey-login/options"}
 OPEN_TO_KEYS = {
     "GET /v1/models", "POST /v1/chat/completions", "GET /api/chat/sessions",
-    "GET /api/chat/sessions/export", "GET /api/chat/tags", "GET /api/chat/sessions/{session_id}/branches",
+    "GET /api/chat/sessions/export", "GET /api/chat/sessions/{session_id}/export", "GET /api/chat/tags", "GET /api/chat/sessions/{session_id}/branches",
     "GET /api/chat/sessions/{session_id}", "GET /api/folders", "POST /api/chat/sessions", "POST /api/chat/sessions/import",
     "POST /api/chat/sessions/archive-all", "POST /api/chat/sessions/unarchive-all", "DELETE /api/chat/sessions",
     "PUT /api/chat/sessions/{session_id}", "DELETE /api/chat/sessions/{session_id}", "POST /api/folders",

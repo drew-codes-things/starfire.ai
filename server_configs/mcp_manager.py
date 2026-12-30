@@ -9,6 +9,7 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from connection_words import connection_reason
 from logging_setup import logged_address, with_logged_addresses
 from mcp_servers_store import with_url_credentials_hidden, without_url_credentials
 
@@ -21,6 +22,7 @@ REMOTE_TRANSPORTS = ("http", "sse")
 SIGNED_IN_TRANSPORT = "http"
 JSONRPC_CONNECTION_CLOSED = -32000
 CONNECTION_CLOSED_MESSAGE = "Connection closed"
+COMMAND_NOT_FOUND = "this command was not found on the server"
 CLOSED_STREAM_ERRORS = (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
 
 
@@ -41,7 +43,14 @@ def _root_cause(error: BaseException) -> str:
 
 
 def _failure_reason(error: BaseException) -> str:
-    return "timed out" if isinstance(_first_cause(error), TimeoutError) else _root_cause(error)
+    cause = _first_cause(error)
+    if isinstance(cause, TimeoutError):
+        return "timed out"
+    if isinstance(cause, FileNotFoundError):
+        return COMMAND_NOT_FOUND
+    if isinstance(cause, httpx.TransportError):
+        return connection_reason(cause)
+    return _root_cause(cause)
 
 
 def _error_code(error: BaseException):

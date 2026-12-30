@@ -31,7 +31,7 @@
 .step-time { margin-left: auto; font-variant-numeric: tabular-nums; }
 .step-pages { margin: var(--s-1) 0 0; padding: 0; list-style: none; }
 .step-page { display: flex; flex-wrap: wrap; gap: 0 var(--s-2); padding: 2px 0; font-size: var(--fs-sm); }
-@media (max-width: 760px) {
+@media (max-width: 860px), (pointer: coarse) {
   .steps-line { min-height: 44px; }
   .step-page { padding: var(--s-2) 0; }
 }

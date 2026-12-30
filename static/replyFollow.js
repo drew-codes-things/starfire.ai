@@ -52,7 +52,7 @@ function followSession(session) {
 
 function adoptSession(session) {
   messages = session.messages || [];
-  rerenderAll();
+  rerenderInPlace();
   followSession(session);
 }
 
@@ -86,7 +86,7 @@ async function recoverBrokenReply(replyIndex, partial) {
     }
     messages = withPartialText(session.messages || [], replyIndex, partial);
     await persistSession();
-    rerenderAll();
+    rerenderInPlace();
   } catch (_) {
     printLine('the connection dropped: this reply will show when the server can be reached again', 'info');
     reconnectLater(sessionId, RECONNECT_ATTEMPTS);

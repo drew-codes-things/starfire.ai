@@ -179,6 +179,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                 yield _sse_line({"delta": "\n\n" + ctx.ends_reply_with})
                 yield _sse_line({"done": True})
                 return
+            if reason := await builtin_tools.reason_to_leave_out(result, ctx):
+                result = f"error: the result of this tool is left out. {reason}"
             working_messages.append({
                 "role": "tool", "tool_call_id": call["id"], "content": result,
             })

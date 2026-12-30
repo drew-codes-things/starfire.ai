@@ -106,8 +106,8 @@ function artyRatingValue(value) {
   return value === ARTY_RATING_UP ? 'up' : value === ARTY_RATING_DOWN ? 'down' : '';
 }
 
-function artyCanRateOnArty({ isAdmin, ownTools, temporary, hasText }) {
-  return isAdmin === true && ownTools === true && temporary !== true && hasText === true;
+function artyCanRateOnArty({ isAdmin, ownTools, temporary, hasText, changedByPlugins }) {
+  return isAdmin === true && ownTools === true && temporary !== true && hasText === true && !changedByPlugins;
 }
 
 function artyMatchingIndex(list, message) {

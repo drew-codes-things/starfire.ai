@@ -121,12 +121,13 @@ for (const opening of ['openSession', 'restoreSession']) {
 
 const PAINTED = { role: 'assistant', content: 'A teal room.', question: { ...QUESTION, status: 'answered', answer: 'teal' } };
 
-test('the open chat is exported as Markdown with the answers in it', () => {
+test('the open chat is exported as Markdown with the answers in it', async () => {
   const page = sendingPage();
+  page.apiJson = async () => ({ title: 'q', messages: [ASKED, PAINTED] });
   const saved = [];
   page.downloadText = (name, text) => saved.push(text);
   page.messages = [ASKED, PAINTED];
-  page.exportChat('md');
+  await page.exportChat('md');
   assert.deepStrictEqual(saved, [
     '### user\n\npaint my room\n\n---\n\n### assistant\n\nWhich colour?\n\n---\n\n### user\n\nteal\n\n---\n\n### assistant\n\nA teal room.']);
 });
@@ -144,10 +145,11 @@ test('a chat downloaded from the sidebar as Markdown has the answers in it', asy
 });
 
 test('the helper that names a chat is told the answers too', () => {
-  const page = newPage({ messages: [ASKED, PAINTED] });
+  const page = newPage({ messages: [ASKED, PAINTED], sentSeconds: () => null, currentSessionId: null });
   page.load('askCards.js', 'helperTasks.js');
-  assert.strictEqual(page.conversationExcerpt(2),
-    'user: paint my room\nassistant: Which colour?\nuser: teal\nassistant: A teal room.');
+  assert.strictEqual(JSON.stringify(page.latestConversation(2)), JSON.stringify([
+    { role: 'user', content: 'paint my room' }, { role: 'assistant', content: 'Which colour?' },
+    { role: 'user', content: 'teal' }, { role: 'assistant', content: 'A teal room.' }]));
 });
 
 test('the regenerate button sends the answer again with its question', async () => {

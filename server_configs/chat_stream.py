@@ -12,6 +12,7 @@ import user_data
 import work_scope
 from config import config
 from connection_health import MAX_MODEL_ID_CHARS
+from connection_words import CALL_ERRORS, UNBUILDABLE_REQUEST, connection_reason, plain_connection_reason
 from error_scrubbing import without_saved_credentials
 from main_model import main_model
 from helper_tasks import thinks_by_default
@@ -30,7 +31,8 @@ IDENTITY_ENCODING = "identity"
 ARTY_CHAT_ID_HEADER = "X-Arty-Chat-Id"
 ARTY_STEPS_HEADER = "X-Arty-Steps"
 ARTY_STEPS_KIND = "arty_steps"
-CONNECT_PHASE_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+NEVER_SENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError,
+                     httpx.UnsupportedProtocol, httpx.LocalProtocolError, *UNBUILDABLE_REQUEST)
 
 class BrokenOffAfterSending(str):
     pass
@@ -52,6 +54,8 @@ LENGTH_LIMIT_REASONS = ("length", "max_tokens")
 MAIN_DOWN = "The main model couldn't answer just now ({reason}). Try again in a moment, or pick a different model in the model list."
 REASON_CHARS = 160
 UNREACHABLE_REASON = "the AI engine could not be reached"
+NOT_REACHED = "cannot reach the model server"
+STOPPED_EARLY = "the model server stopped before the reply was complete"
 BROKEN_OFF_REASON = "the connection to the AI engine broke"
 ENGINE_PREFIX = "Ollama:"
 BUSY_CARD = re.compile(r"no room on the GPU for .+: every loaded model is busy"
@@ -630,12 +634,20 @@ def failure_facts(failure) -> dict:
         return {"kind": "unreachable"}
     return {"kind": "broke_off" if isinstance(failure, BrokenOffAfterSending) else "failed"}
 
-def failed_connection(error: httpx.HTTPError) -> str:
+def reason_for_the_reader(error: Exception) -> str:
+    is_a_member = arty_account.is_another_account(user_data.current_user_id.get())
+    return plain_connection_reason(error) if is_a_member else connection_reason(error)
+
+def failed_connection(error: Exception) -> str:
+    reason = reason_for_the_reader(error)
+    logger.info("a model server failed: %s: %s", type(error).__name__,
+                without_saved_credentials(str(error), config.data_dir))
     if isinstance(error, CONNECT_TIMEOUTS):
-        return NeverReachedInTime(error)
-    if isinstance(error, CONNECT_PHASE_ERRORS):
-        return NeverReachedServer(error)
-    return TimedOut(error) if isinstance(error, httpx.TimeoutException) else BrokenOffAfterSending(error)
+        return NeverReachedInTime(f"{NOT_REACHED}: {reason}")
+    if isinstance(error, NEVER_SENT_ERRORS):
+        return NeverReachedServer(f"{NOT_REACHED}: {reason}")
+    stopped = f"{STOPPED_EARLY}: {reason}"
+    return TimedOut(stopped) if isinstance(error, httpx.TimeoutException) else BrokenOffAfterSending(stopped)
 
 def announce_model_error(account_id: str | None, provider: str, model: str, facts: dict, detail: str) -> None:
     server_events.publish(server_events.MODEL_ERROR,
@@ -688,7 +700,8 @@ async def stream_chat_once(base_url: str, api_key: str | None, model: str, messa
         if kind == "error":
             _announce_failed_call(base_url, model, payload)
         if kind == "error" and is_the_main and not heard_output and is_a_model_failure(payload):
-            logger.warning("%s failed before writing anything (%s); no other model answers in its place", model, payload)
+            logger.warning("%s failed before writing anything (%s); no other model answers in its place", model,
+                           without_saved_credentials(str(payload), config.data_dir))
             yield (kind, main_down_text(payload))
             return
         heard_output = heard_output or kind in OUTPUT_KINDS
@@ -745,7 +758,7 @@ async def _stream_from(base_url: str, api_key: str | None, model: str, messages:
                 }
                 async for item in _iter_openai_asking_for_usage(client, url, headers, payload, max_bytes):
                     yield item
-        except httpx.HTTPError as e:
+        except CALL_ERRORS as e:
             yield ("error", failed_connection(e))
 
 async def stream_chat(base_url: str, api_key: str | None, model: str, messages: list[dict],

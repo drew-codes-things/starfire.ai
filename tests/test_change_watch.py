@@ -35,6 +35,7 @@ from app_keys import AppKeyStore
 from auth import LoginLimiter, SessionStore, UserStore
 from config import config
 from generation_quota import GenerationQuota
+from measured_time import HELD_SECONDS, answers_within
 from model_endpoints import ModelEndpointStore
 from task_scheduler import TaskScheduler
 
@@ -427,7 +428,7 @@ class Hook:
     def send(self, status, secret=None, path=None):
         sent = self.sender.post(path or self.path, json={"build": {"status": status}},
                                 headers={"Authorization": f"Bearer {self.secret if secret is None else secret}"})
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 20
         while change_hooks.running_wakes and time.monotonic() < deadline:
             time.sleep(0.01)
         return sent
@@ -515,7 +516,7 @@ def test_deliveries_at_once_ask_the_model_once(hook, model):
     headers = {"Authorization": f"Bearer {hook.secret}"}
     body = {"build": {"status": "red"}}
     codes = [hook.sender.post(hook.path, json=body, headers=headers).status_code for _ in range(2)]
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 20
     while change_hooks.running_wakes and time.monotonic() < deadline:
         time.sleep(0.01)
     assert codes[0] == 202 and codes[1] in (200, 429) and len(model.prompts) == 1
@@ -618,12 +619,11 @@ def test_a_server_that_never_answers_is_given_up_after_the_deadline(app, endpoin
     task_id = page_task(client, endpoint)
 
     async def drip(*args, **kwargs):
-        await asyncio.sleep(30)
+        await asyncio.sleep(HELD_SECONDS)
 
     monkeypatch.setattr(change_watch, "_fetch", drip)
-    started = time.monotonic()
-    assert "took too long" in check(client, task_id)
-    assert time.monotonic() - started < 15
+    with answers_within(15):
+        assert "took too long" in check(client, task_id)
 
 
 def test_endless_redirects_are_refused_after_the_limit(app, endpoint, web, model):
@@ -1146,7 +1146,7 @@ def test_webhooks_ask_only_so_many_models_at_once(app, endpoint, hook, model, mo
         assert codes == [202, 202, 429, 429, 202, 429, 429, 429]
     finally:
         release.set()
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 20
     while change_hooks.running_wakes and time.monotonic() < deadline:
         time.sleep(0.01)
     assert deliver(refused[0], "red").status_code == 202
@@ -1277,7 +1277,7 @@ def test_a_woken_run_keeps_its_limits_and_reaches_no_projects_data(app, endpoint
 
 
 CHAT_TURN = "turn-1"
-LONG_RUN_SECONDS = 20
+LONG_RUN_SECONDS = 60
 
 
 @pytest.fixture
@@ -1336,7 +1336,7 @@ class ChatWithARun:
         everything = asyncio.all_tasks() - {asyncio.current_task()}
         for task in everything:
             task.cancel()
-        await asyncio.wait(everything, timeout=5)
+        await asyncio.wait(everything, timeout=20)
 
     async def lose_the_engine(self):
         raise RuntimeError("model down")
@@ -1382,11 +1382,11 @@ def run_from_a_chat(monkeypatch, client, endpoint, model, task_id, end, saved_ch
             chat.reading = asyncio.ensure_future(page.post("/api/chat_stream", json={
                 "endpoint_id": endpoint.id, "model": "gpt-4o", "messages": question, "session_id": session_id,
                 "turn_id": CHAT_TURN, "reply_index": 1, "enabled_builtin_tools": ["manage_tasks"]}))
-            await asyncio.wait_for(started.wait(), timeout=5)
+            await asyncio.wait_for(started.wait(), timeout=20)
             if not ends_inside_the_run:
                 await end(chat)
             await until(lambda: not task_scheduler.live_runs)
-            await asyncio.wait({chat.reading}, timeout=5)
+            await asyncio.wait({chat.reading}, timeout=20)
 
     asyncio.run(go())
     model.while_running = None

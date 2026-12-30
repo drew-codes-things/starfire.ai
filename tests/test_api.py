@@ -27,6 +27,7 @@ from task_store import TaskRunStore, TaskStore
 from thread_store import ThreadStore
 from tool_selection import ToolSelectionStore
 from version import VERSION
+from withheld_store import WithheldStore
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 
@@ -43,6 +44,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "task_runs", TaskRunStore(data_dir))
     monkeypatch.setattr(routes, "prompts", PromptStore(data_dir))
     monkeypatch.setattr(routes, "memory", MemoryStore(data_dir))
+    monkeypatch.setattr(routes, "withheld", WithheldStore(data_dir))
     monkeypatch.setattr(routes, "mcp_servers", McpServerStore(data_dir))
     monkeypatch.setattr(routes, "approval_policy", ApprovalPolicyStore(data_dir))
     monkeypatch.setattr(routes, "account_tool_selection", ToolSelectionStore(data_dir))
@@ -96,6 +98,8 @@ def test_import_accepts_starfire_and_open_webui_exports(client):
     titles = sorted(s["title"] for s in client.get("/api/chat/sessions").json()["sessions"])
     assert titles == ["Mine", "Open WebUI"]
     assert client.post("/api/chat/sessions/import", json={"chats": [{"chat": {"messages": []}}]}).status_code == 400
+    unreadable = client.post("/api/chat/sessions/import", json={"chats": [1, "x", None]})
+    assert (unreadable.status_code, unreadable.json()["detail"]) == (400, "no chats with user/assistant messages found in that file")
 
 
 def test_folders_hold_chats(client):

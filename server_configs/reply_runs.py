@@ -24,6 +24,7 @@ KEEP_FINISHED_SECONDS = 600
 MAX_REPLY_BYTES = 8 * 1024 * 1024
 MAX_KEPT_FINISHED_BYTES = 64 * 1024 * 1024
 SSE_DATA_PREFIX = "data:"
+PLUGINS_FIELD = "plugins"
 TOO_LONG = "this reply grew too long to keep, so it was stopped"
 BROKE_OFF = "the reply broke off on the server"
 KEEP_STOPPED_TURNS_SECONDS = 600
@@ -137,6 +138,8 @@ def _reply_so_far(chunks: list[bytes], model: str, endpoint_id: str) -> dict:
             sources.extend(event["sources"])
         if event.get("untrusted_read"):
             reply["untrustedRead"] = True
+        if isinstance(event.get(PLUGINS_FIELD), dict):
+            reply[PLUGINS_FIELD] = event[PLUGINS_FIELD]
         note_question(reply, event)
         steps.take(event)
     if cited := cited_sources("".join(parts), sources):

@@ -15,6 +15,7 @@ from mcp.types import CallToolResult, TextContent
 
 import mcp_manager
 from mcp_manager import McpConnectionError, McpManager
+from measured_time import HELD_SECONDS, answers_within, starting_a_program
 
 QUERY_KEY = "PLACEHOLDER-query-key"
 URL_PASSWORD = "PLACEHOLDER-url-password"
@@ -202,9 +203,7 @@ def test_a_stdio_server_that_cannot_start_names_its_command(tmp_path):
 
 def test_a_stdio_server_that_never_answers_says_it_timed_out(monkeypatch):
     monkeypatch.setattr(mcp_manager, "CONNECT_TIMEOUT_S", 1)
-    silent = [sys.executable, "-c", "import time; time.sleep(30)"]
-    started = time.monotonic()
-    with pytest.raises(McpConnectionError) as raised:
-        asyncio.run(asyncio.wait_for(McpManager().connect("silent", silent[0], silent[1:]), timeout=20))
+    silent = [sys.executable, "-c", "import time; time.sleep(60)"]
+    with answers_within(15, work=starting_a_program), pytest.raises(McpConnectionError) as raised:
+        asyncio.run(asyncio.wait_for(McpManager().connect("silent", silent[0], silent[1:]), timeout=HELD_SECONDS))
     assert str(raised.value) == f"failed to start '{sys.executable}': timed out"
-    assert time.monotonic() - started < 15

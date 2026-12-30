@@ -17,6 +17,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
+from connection_words import connection_reason
 from version import VERSION
 
 logger = logging.getLogger(__name__)
@@ -339,7 +340,7 @@ async def _probe_challenge(client: httpx.AsyncClient, server_url: str, evidence:
             status, answered = response.status_code, response.is_success
             challenge = response.headers.get("www-authenticate", "")
     except httpx.HTTPError as error:
-        raise McpSignInError(f"could not reach {_origin(server_url)}: {type(error).__name__}") from error
+        raise McpSignInError(f"could not reach {_origin(server_url)}: {connection_reason(error)}") from error
     evidence.append({"step": "mcp", "url": server_url, "status": status, "www_authenticate": bool(challenge)})
     if answered:
         raise McpSignInError("this server answered without asking for a sign-in; add it as a plain URL instead")

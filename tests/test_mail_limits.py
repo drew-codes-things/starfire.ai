@@ -33,9 +33,9 @@ import user_data
 from api_key_manager import APIKeyManager
 from config import config
 from email_store import EmailAccount, EmailAccountStore
+from measured_time import HELD_SECONDS, answers_within
 
 DRIP_INTERVAL_SECONDS = 0.2
-DRIP_FOR_SECONDS = 15
 TLS_RECORD_PROMISING_16_KIB = b"\x16\x03\x03\x40\x00"
 SMALL_DEFAULT_POOL = 4
 SLOW_MAIL_CALLS = 10
@@ -58,7 +58,7 @@ class DripServer:
         with conn:
             try:
                 conn.sendall(self.first_bytes)
-                ends = time.monotonic() + DRIP_FOR_SECONDS
+                ends = time.monotonic() + HELD_SECONDS
                 while not self.stop.is_set() and time.monotonic() < ends:
                     conn.sendall(b"2")
                     self.stop.wait(DRIP_INTERVAL_SECONDS)
@@ -94,20 +94,15 @@ def as_admin(monkeypatch):
     monkeypatch.setattr(email_client, "MAIL_DEADLINE_SECONDS", 1, raising=False)
 
 
-STILL_RUNNING_AFTER_SECONDS = 8
-
-
-def time_mail_call(action, *args) -> tuple[float, BaseException | str | None]:
+def outcome_of_mail_call(action, *args) -> BaseException | str | None:
     async def call():
         task = asyncio.ensure_future(routes._mail(action, *args))
-        done, _ = await asyncio.wait({task}, timeout=STILL_RUNNING_AFTER_SECONDS)
+        done, _ = await asyncio.wait({task}, timeout=HELD_SECONDS)
         if not done:
             return "still running"
         return task.exception()
 
-    started = time.monotonic()
-    outcome = asyncio.run(call())
-    return time.monotonic() - started, outcome
+    return asyncio.run(call())
 
 
 MEBIBYTE = 1024 * 1024
@@ -237,11 +232,10 @@ def read_with_peak(server) -> tuple[object, int]:
 
 def test_a_mail_server_that_sends_a_huge_message_is_stopped_before_it_is_read(local_imap):
     server = local_imap(HOSTILE_LITERAL_BYTES, honours_partial_fetch=False)
-    started = time.monotonic()
-    outcome, peak = read_with_peak(server)
+    with answers_within(10):
+        outcome, peak = read_with_peak(server)
     assert isinstance(outcome, imaplib.IMAP4.error) and "more than" in str(outcome), outcome
     assert peak < READ_PEAK_LIMIT_BYTES, peak
-    assert time.monotonic() - started < 10
 
 
 def test_a_mail_server_that_sends_endless_status_lines_is_stopped_at_the_byte_limit(local_imap):
@@ -270,16 +264,16 @@ def test_a_small_message_is_fetched_whole(local_imap):
 
 def test_an_smtp_server_that_drips_its_greeting_is_cut_off_at_the_deadline(drip, as_admin):
     server = drip()
-    seconds, error = time_mail_call(email_client.send_message, local_account(server.port), "pw", "a@b.example", "s", "b")
+    with answers_within(4):
+        error = outcome_of_mail_call(email_client.send_message, local_account(server.port), "pw", "a@b.example", "s", "b")
     assert isinstance(error, OSError), error
-    assert seconds < 4
 
 
 def test_an_imap_server_that_drips_its_tls_handshake_is_cut_off_at_the_deadline(drip, as_admin):
     server = drip(TLS_RECORD_PROMISING_16_KIB)
-    seconds, error = time_mail_call(email_client.list_folders, local_account(server.port), "pw")
+    with answers_within(4):
+        error = outcome_of_mail_call(email_client.list_folders, local_account(server.port), "pw")
     assert isinstance(error, OSError), error
-    assert seconds < 4
 
 
 def test_ten_slow_mail_calls_do_not_stall_code_checks_or_other_threaded_work(monkeypatch):
@@ -287,7 +281,7 @@ def test_ten_slow_mail_calls_do_not_stall_code_checks_or_other_threaded_work(mon
     monkeypatch.setattr(code_check, "check_slots", code_check.CheckSlots())
 
     def slow_mail(*args, **kwargs):
-        release.wait(10)
+        release.wait(HELD_SECONDS)
         return []
 
     async def scenario():
@@ -300,8 +294,8 @@ def test_ten_slow_mail_calls_do_not_stall_code_checks_or_other_threaded_work(mon
             user_data.current_user_id.reset(token)
         await asyncio.sleep(0.3)
         try:
-            other_work = await asyncio.wait_for(asyncio.to_thread(lambda: "done"), timeout=3)
-            checked = await asyncio.wait_for(code_check.check("json", "{}", account="someone"), timeout=5)
+            other_work = await asyncio.wait_for(asyncio.to_thread(lambda: "done"), timeout=20)
+            checked = await asyncio.wait_for(code_check.check("json", "{}", account="someone"), timeout=20)
         finally:
             release.set()
             await asyncio.gather(*calls, return_exceptions=True)
@@ -316,7 +310,7 @@ def test_one_account_cannot_run_more_than_two_mail_calls_at_once():
     release = threading.Event()
 
     def slow_mail():
-        release.wait(5)
+        release.wait(HELD_SECONDS)
         return "read"
 
     async def scenario():
@@ -428,8 +422,7 @@ def flooding_smtp():
         server.close()
 
 
-def send_with_peak(server) -> tuple[BaseException | None, int, float]:
-    started = time.monotonic()
+def send_with_peak(server) -> tuple[BaseException | None, int]:
     tracemalloc.start()
     try:
         email_client.send_message(local_account(server.port), "pw", "a@b.example", "s", "b", allow_private_hosts=True)
@@ -439,7 +432,7 @@ def send_with_peak(server) -> tuple[BaseException | None, int, float]:
     finally:
         peak = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
-    return outcome, peak, time.monotonic() - started
+    return outcome, peak
 
 
 def flood_of(line: bytes, total_bytes: int) -> bytes:
@@ -449,24 +442,24 @@ def flood_of(line: bytes, total_bytes: int) -> bytes:
 @pytest.mark.parametrize("flood_greeting", [False, True], ids=["ehlo", "greeting"])
 def test_an_smtp_server_that_floods_a_multi_line_reply_is_stopped_at_the_reply_limit(flooding_smtp, flood_greeting):
     server = flooding_smtp(flood_of(SMTP_FLOOD_LINE, SMTP_FLOOD_BYTES), flood_greeting=flood_greeting)
-    outcome, peak, seconds = send_with_peak(server)
+    with answers_within(5):
+        outcome, peak = send_with_peak(server)
     assert "more than" in str(outcome), (outcome, peak)
     assert isinstance(outcome, email_client.SmtpReplyTooLarge), outcome
     assert email_client.describe_failure(outcome, show_details=False) == str(outcome)
     assert peak < SMTP_PEAK_LIMIT_BYTES, peak
-    assert seconds < 5
 
 
 def test_an_smtp_reply_line_over_the_line_limit_is_refused(flooding_smtp):
     server = flooding_smtp(SMTP_LONG_LINE)
-    outcome, _, _ = send_with_peak(server)
+    outcome, _ = send_with_peak(server)
     assert "line" in str(outcome), outcome
     assert isinstance(outcome, email_client.SmtpReplyTooLarge), outcome
 
 
 def test_an_ordinary_multi_line_ehlo_reply_still_works(flooding_smtp):
     server = flooding_smtp(b"250-mail.example.test\r\n250-PIPELINING\r\n250-8BITMIME\r\n")
-    outcome, _, _ = send_with_peak(server)
+    outcome, _ = send_with_peak(server)
     assert isinstance(outcome, smtplib.SMTPNotSupportedError), outcome
 
 

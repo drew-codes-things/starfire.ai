@@ -159,7 +159,7 @@ function renderShellResultCard(result) {
     `<div class="diff-card-header">${heading}</div>` +
     `<pre>${escapeHtml(text)}</pre>`;
   els.output.appendChild(card);
-  els.output.scrollTop = els.output.scrollHeight;
+  scrollToNewest();
 }
 
 function renderGeneratedFileCard(toolName, resultJson) {
@@ -195,7 +195,7 @@ function renderGeneratedFileCard(toolName, resultJson) {
       `<div class="diff-card-actions"><a class="btn send" href="${data.url}" download="${escapeHtml(data.filename || 'document')}">download ${escapeHtml(data.filename || '')}</a></div>`;
   }
   els.output.appendChild(card);
-  els.output.scrollTop = els.output.scrollHeight;
+  scrollToNewest();
 }
 
 function renderGeneratedVideoCard(resultJson) {
@@ -218,5 +218,5 @@ function renderGeneratedVideoCard(resultJson) {
     }
     els.output.appendChild(card);
   }
-  els.output.scrollTop = els.output.scrollHeight;
+  scrollToNewest();
 }

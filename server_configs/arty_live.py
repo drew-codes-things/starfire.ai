@@ -4,7 +4,11 @@ import time
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, Field, StrictBool, StrictStr
 
+import user_data
 from arty_devices import API_SUFFIX, ask_brain, require_admin
+from config import config
+from plugin_turn import PluginRun
+from withheld_messages import MarkedChat
 
 router = APIRouter(prefix="/api/arty-live")
 wait_router = APIRouter(prefix="/api/arty-wait")
@@ -24,6 +28,7 @@ MAX_REPLY_CHARS = 100_000
 MAX_NOTE_CHARS = 500
 MAX_SHOWN_CHARS = 20_000
 PRIVATE_CHAT_REFUSAL = "Arty keeps no ratings from private chats."
+WITHHELD_REFUSAL = "A plugin stopped that message, so Arty is not told about it."
 HELD_PASSED_ON = frozenset({404, 409})
 LATER_PASSED_ON = frozenset({403, 404, 409})
 RATING_PASSED_ON = frozenset({403, 404})
@@ -46,6 +51,7 @@ class RatingBody(BaseModel):
     message: StrictStr = Field("", max_length=MAX_REPLY_CHARS)
     note: StrictStr = Field("", max_length=MAX_NOTE_CHARS)
     private: StrictBool = False
+    session_id: StrictStr = ""
 
 
 def chat_id_for(session_id: str) -> str:
@@ -172,6 +178,13 @@ async def cancel_later(request: Request, item_id: int = Path(ge=1)):
     return {"ok": True}
 
 
+def _tells_a_marked_message(body: RatingBody) -> bool:
+    stores = user_data.stores_for_current_user()
+    rated_chat = stores.chat_sessions.get(body.session_id)
+    return any(MarkedChat(stores.withheld, chat.id).holds_back([body.message, body.note, body.reply], chat.messages)
+               for chat in ([rated_chat] if rated_chat else stores.chat_sessions.all()))
+
+
 @router.post("/ratings")
 async def rate_reply(request: Request, body: RatingBody):
     require_admin(request, ONLY_ADMINS_RATINGS)
@@ -179,6 +192,9 @@ async def rate_reply(request: Request, body: RatingBody):
         raise HTTPException(403, PRIVATE_CHAT_REFUSAL)
     if body.rating not in RATING_VALUES:
         raise HTTPException(422, "rating must be up or down")
+    plugins = PluginRun(config.data_dir, user_data.current_user_id.get())
+    if any(await plugins.refusals_of([body.message, body.note, body.reply])) or _tells_a_marked_message(body):
+        raise HTTPException(403, WITHHELD_REFUSAL)
     sent = {"reply": body.reply, "rating": body.rating, "client": "starfire", **body.model_dump(include={"message", "note"}, exclude_defaults=True)}
     return shown_rating(await ask_brain("POST", RATINGS_PATH, json_body=sent, passed_on=RATING_PASSED_ON,
                                       without_message=RATING_GONE))

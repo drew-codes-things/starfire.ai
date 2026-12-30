@@ -13,6 +13,7 @@ TAG_QUERY_PREFIX = "tag:"
 MAX_TAG_LENGTH = 32
 MAX_KEPT_REPLY_DIGESTS = 1000
 MAX_KEPT_COMPACTIONS = 5
+UNTITLED_CHAT = "New chat"
 ADDED_ANSWER_FIELD = "answerId"
 SERVER_ONLY_FIELDS = frozenset({"id", "starfire_replies", "compactions", "used_tools",
                                 "loaded_groups"})
@@ -25,6 +26,9 @@ def digests_in(value) -> list[str]:
 
 def is_cut_short_note_of(run_id: str, message) -> bool:
     return bool(run_id) and isinstance(message, dict) and message.get("cutShort") is True and message.get("runId") == run_id
+
+def is_the_start_of(title: str, text: str) -> bool:
+    return text.strip().encode("utf-16-le", "surrogatepass").startswith(title.encode("utf-16-le", "surrogatepass"))
 
 def normalize_tag(tag: str) -> str:
     return " ".join(str(tag).strip().lower().split())[:MAX_TAG_LENGTH]
@@ -142,11 +146,11 @@ class ChatSessionStore:
         self._save(sessions)
         return created
 
-    def clone(self, session_id: str) -> ChatSession | None:
+    def clone(self, session_id: str, messages: list[dict]) -> ChatSession | None:
         source = self.get(session_id)
         if not source:
             return None
-        return self.add(title=f"Clone of {source.title}", messages=copy.deepcopy(source.messages),
+        return self.add(title=f"Clone of {source.title}", messages=copy.deepcopy(messages),
                         endpoint_id=source.endpoint_id, model=source.model, folder_id=source.folder_id,
                         project_id=source.project_id, tags=list(source.tags), system_prompt=source.system_prompt,
                         params=copy.deepcopy(source.params), untrusted_content=source.untrusted_content)
@@ -167,6 +171,12 @@ class ChatSessionStore:
         if found:
             self._save(sessions)
         return found
+
+    @holds_file_lock()
+    def forget_a_title_taken_from(self, session_id: str, texts: list[str]) -> None:
+        session = self.get(session_id)
+        if session and session.title and any(is_the_start_of(session.title, text) for text in texts):
+            self.update(session_id, title=UNTITLED_CHAT)
 
     @holds_file_lock()
     def update_keeping_answers(self, session_id: str, removed_answers: list[str], **fields) -> list[dict] | None:

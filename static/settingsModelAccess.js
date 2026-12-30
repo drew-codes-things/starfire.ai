@@ -176,7 +176,8 @@ function addModelAccessPattern() {
 }
 
 async function saveModelAccess() {
-  const { everything, ticked, view, kept, url, request, report, who } = modelAccessSession;
+  const session = modelAccessSession;
+  const { everything, ticked, view, kept, url, request, report, who } = session;
   const models = modelListToSave({ everything, ticked, available: view.available, kept });
   const tooMany = tooManyModelsNote(models, view.max_models);
   if (tooMany) {
@@ -188,11 +189,12 @@ async function saveModelAccess() {
   try {
     const saved = await request('PUT', url, { models });
     report(`${who} may use: ${modelAccessSummary(saved.models)}`, 'ok');
-    closeModelAccess();
+    if (modelAccessSession === session) closeModelAccess();
   } catch (e) {
-    modelAccessNote(e.message, 'error');
+    if (modelAccessSession === session) modelAccessNote(e.message, 'error');
+    else report(e.message, 'error');
   } finally {
-    modelAccessEls.save.disabled = false;
+    if (modelAccessSession === session) modelAccessEls.save.disabled = false;
   }
 }
 
@@ -212,6 +214,7 @@ async function openModelAccess({ title, url, request, report, who }) {
   modelAccessEls.search.value = '';
   modelAccessEls.pattern.value = '';
   modelAccessNote('');
+  modelAccessEls.save.disabled = false;
   renderModelAccess();
   modelAccessEls.modal.hidden = false;
   modelAccessEls.all.focus();

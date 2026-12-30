@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import atomic_io
 from approval_policy import ApprovalPolicyStore
 from attachments import AttachmentStore
+from channel_marks import ChannelMarkStore
 from chat_session_store import ChatSessionStore
 from documents_store import DocumentStore
 from email_store import EmailAccountStore, EmailRuleStore
@@ -26,6 +27,7 @@ from task_store import TaskRunStore, TaskStore
 from thread_store import ThreadStore
 from tool_selection import ToolSelectionStore
 from usage_store import UsageStore
+from withheld_store import WithheldStore
 
 USERS_SUBDIR = "users"
 PER_USER_FILES = (
@@ -65,6 +67,8 @@ def build_stores(data_dir: str) -> SimpleNamespace:
         model_choice=ModelChoiceStore(data_dir),
         threads=ThreadStore(data_dir),
         tool_selection=ToolSelectionStore(data_dir),
+        channel_marks=ChannelMarkStore(data_dir),
+        withheld=WithheldStore(data_dir),
     )
 
 

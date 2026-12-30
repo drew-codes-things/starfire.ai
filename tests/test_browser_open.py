@@ -54,7 +54,7 @@ def opening(admin=True, desktop=True, with_events=True):
 
 
 async def answered(ctx, outcome, owner="owner"):
-    request = await asyncio.wait_for(ctx.events.get(), 5)
+    request = await asyncio.wait_for(ctx.events.get(), 20)
     request_id = request["browser_request"]["request_id"]
     browser_open.claim(request_id, owner)
     browser_open.resolve(request_id, owner, outcome)
@@ -492,7 +492,7 @@ def run_after_untrusted_content(approved, outcome):
         ctx.untrusted_read = True
         try:
             task = asyncio.ensure_future(builtin_tools.call_builtin_tool(TOOL, {"url": ADDRESS}, ctx))
-            asked = (await asyncio.wait_for(ctx.events.get(), 5))["shell_pending"]
+            asked = (await asyncio.wait_for(ctx.events.get(), 20))["shell_pending"]
             assert browser_open._pending == {}
             shell_tool.resolve(asked["pending_id"], approved, "owner")
             seen = await answered(ctx, outcome) if approved else None

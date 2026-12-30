@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Added
+- **Team channels**: **Channels** in the sidebar holds places where the accounts of a starfire write to each other, in
+  threads, with files, search, unread counts and mute. A model answers only when it is addressed by its name, with the
+  channel's own model and instructions; it sees only that channel and has no tools. Channels are private or open, have an
+  owner and moderators, and are in backups. A plugin that blocks messages holds there too. An admin sees channels whose owner cannot act and gives them to a
+  member. Admins and roles with the new permission make them. See [channels](docs/channels.md).
+- **Plugins**: under **Settings > Plugins** an admin can install a small file that changes what a chat sends or what a reply
+  shows: text in the system prompt, a model or a setting, a prefix, a block with a reason, a replacement, a hidden match or
+  a footer. A plugin holds no code. starfire first says in plain words what it changes, it is off until switched on, for all
+  accounts or some, and the chat says when one changed something. A message that a plugin blocks is not sent to a model later
+  either. See [plugins](docs/plugins.md).
 - **Phone app**: starfire can be added to the Home Screen on iPhone and Android and opens full screen, with its own icon,
   an offline page, a button for an access page that wants a new sign-in, and a hint that shows once in a phone browser.
   `SERVICE_WORKER=false` switches the offline part off. See [Phone app](docs/phone.md).
@@ -94,6 +104,16 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **Every page tried in a browser at phone, tablet and desktop width**: a chat opens at its end and stays there when it
+  is rated; connection failures and unreadable files are explained in plain words; buttons say which field is empty
+  instead of doing nothing; a member no longer sees tools that only run for an admin; the model access window keeps the
+  focus; and on phones, cut words, covered buttons and small touch targets are fixed. Coming back to a page no longer
+  moves someone who reads far above. Text files with a few stray bytes and UTF-16 or UTF-32 text are read.
+- **Names of accounts**: a name with half of a character no longer stops the list of accounts and the channels; it is refused,
+  and one that is already stored is shown with a replacement character. Admins can rename an account.
+- **Keys and connection errors**: a key with a line break in it no longer reaches the log, a certificate that isn't
+  trusted is named as the reason, only admins read host names in chat errors, and an app key gets its reply back whenever
+  nothing was sent, on every kind of connection.
 - **Encodings named by the other side**: text from web pages, mail, search results and model servers is read with
   ordinary encodings only, and research pages are read outside the server's main loop with a time limit. A page or mail
   naming a slow encoding could freeze the server for seconds.

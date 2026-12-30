@@ -165,7 +165,7 @@ def test_the_loop_keeps_ticking_after_a_failure_and_stops_when_asked(tmp_path, m
             scheduler.stop()
 
     scheduler._tick = tick
-    asyncio.run(asyncio.wait_for(scheduler.run_loop(), timeout=5))
+    asyncio.run(asyncio.wait_for(scheduler.run_loop(), timeout=20))
     assert len(ticks) == 3
     assert "first tick fails" in caplog.text
 

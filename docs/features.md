@@ -25,6 +25,9 @@
   model as tools too
 - Outgoing webhooks for new chats, finished replies, new accounts and model errors, signed and tried again, and an
   analytics page for admins without message text
+- [Team channels](channels.md): people write to each other in threads, with files, search and unread marks, and a model
+  answers only when it is addressed by its name
+- [Plugins](plugins.md): small files without code that an admin installs to change what a chat sends or what a reply shows
 - Notes and checklists with due dates, repeat, pinning, labels, and reusable templates -
   usable by the model as a tool too
 - Fully local image/audio/video generation (ComfyUI/Piper, no API key, no hosted moderation)

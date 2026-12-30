@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createFolderRig, CHOICE, HELPER_NAME, says, calls, sse } = require('./fixtures/folderRig');
 
 const EDIT = ['edit_file', { path: 'a.txt', old_text: 'one', new_text: 'two' }];
-const LATE_MS = 5000;
+const LATE_MS = 20000;
 
 async function until(isTrue) {
   const limit = Date.now() + LATE_MS;

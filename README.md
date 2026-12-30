@@ -101,10 +101,12 @@ The [feature list](docs/features.md) has the rest.
 | [Interface](docs/interface.md) | Sidebar, model picker, message box, settings, keyboard shortcuts, command palette |
 | [Phone app](docs/phone.md) | Adding starfire to the Home Screen on iPhone and Android, and what works there |
 | [Chat](docs/chat.md) | Arty Auto, replies, code checks, status line, saved chats, prompts, compare, presets, usage |
+| [Team channels](docs/channels.md) | Channels where people write to each other and a model answers when it is addressed |
 | [Tools](docs/tools.md) | MCP servers, signing in to online services, built-in tools, tool levels |
 | [Memory, knowledge and notes](docs/memory-knowledge-notes.md) | Facts, documents and notes, for you and for the model |
 | [Audio and images](docs/media-generation.md) | Local image, audio and video generation |
 | [Automations](docs/automations.md) | Scheduled prompts |
+| [Plugins](docs/plugins.md) | Small files that change what a chat sends or what a reply shows |
 | [Email](docs/email.md) | IMAP and SMTP mail |
 | [Arty, Arty CLI and starfire.ai](docs/arty.md) | How the three projects link together |
 | [Backup and restore](docs/backup.md) | Downloading and restoring the data folder |
@@ -112,6 +114,7 @@ The [feature list](docs/features.md) has the rest.
 | [Data and security](docs/data-and-security.md) | What is stored where and how |
 | [Features](docs/features.md) | The full feature list |
 | [Development](docs/development.md) | Tests and the build |
+| [Tests that measure time](docs/timing-tests.md) | How tests measure time on slow machines, and what each one catches |
 | [starfire Desktop](desktop/README.md) | Install, set up, link with Arty Desktop, build |
 | [Changelog](CHANGELOG.md) | What changed in each release |
 

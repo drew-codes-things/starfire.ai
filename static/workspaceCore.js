@@ -60,7 +60,7 @@ async function apiJson(url, options = {}) {
   }
   const r = await fetch(url, init);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.detail || 'server error ' + r.status);
+  if (!r.ok) throw new Error(typeof data.detail === 'string' && data.detail ? data.detail : 'server error ' + r.status);
   return data;
 }
 

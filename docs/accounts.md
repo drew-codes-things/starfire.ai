@@ -72,12 +72,13 @@ system user starfire runs as, so give it an unprivileged one.
 ## Accounts
 
 The first account is the admin. Under **Settings → Accounts** an admin adds more people (name,
-email, a starting password they can change later, and a role), resets a password, disables or
+email, a starting password they can change later, and a role), renames an account, resets a password, disables or
 re-enables an account, and deletes one along with everything it owns (its mail passwords, even
 when its mail account list is damaged, its model list and the addresses it signed in from
 included). The login itself goes last: if a data file cannot be read or written part way, the
 delete answers 503, the account still exists and signs in as before, and deleting it again
-finishes the job. The import script only adds accounts that don't exist here yet; an account that
+finishes the job. An account that owns [team channels](channels.md#channels-without-an-active-owner) with other members is
+deleted only after an admin has given away or deleted each of them. The import script only adds accounts that don't exist here yet; an account that
 already exists keeps its role, password and disabled setting, and the script lists it as kept.
 
 Each account has its own chats, folders, memory, knowledge documents, notes and templates,
@@ -101,7 +102,7 @@ chat tools and its automations, and a change counts from the next request.
   do cannot be edited, disabled, deleted or given a new password by you.
 - Anyone with "manage accounts" can reset the password of an account that holds no more than they do,
   and so sign in as it. Give that permission only to people you trust with those accounts.
-- Server tools and MCP servers, model limits, backups, webhooks, analytics and Arty stay with the built-in admin role and
+- Server tools and MCP servers, model limits, backups, webhooks, analytics, plugins and Arty stay with the built-in admin role and
   cannot be put in another role.
 - The last active admin cannot be demoted, disabled or deleted, and a backup without an active admin
   is not restored.
@@ -118,11 +119,13 @@ chat tools and its automations, and a change counts from the next request.
   read and send email, one that writes a note needs read email and change notes, every automation
   needs chat). They are checked when it is saved and again each time it runs. A webhook call to an
   account that may no longer run automations is refused like one with a wrong secret.
+- [Team channels](channels.md) need "take part in team channels", which every account with the built-in user role has. Making
+  one needs "make team channels", which only admins and roles made with it have.
 - **Threads** needs the rights to read chats and to chat, and lists task runs only with "read automations".
   Adding an answer to a chat also needs the right to change chats, and stopping a task run needs the right to run
   automations.
 
-Changes to accounts' roles, to roles and to app keys are written to starfire's log in lines starting
+Changes to accounts' roles, to roles, to app keys and by an admin to the owner of a channel are written to starfire's log in lines starting
 with `audit:`, with the id of the account that made them.
 
 The list of permissions, and which one each address needs, is in `server_configs/permissions.py`. An

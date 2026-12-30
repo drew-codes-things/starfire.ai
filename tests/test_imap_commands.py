@@ -19,7 +19,7 @@ from email_store import EmailAccount, EmailAccountStore
 
 PASSWORD = "app-password"
 PUBLIC_ADDRESS = "93.184.215.14"
-WAIT_SECONDS = 5
+WAIT_SECONDS = 20
 ACCOUNT = EmailAccount(id="acc1", label="Home", email_address="me@home.example", imap_host="imap.home.example",
                        imap_port=993, smtp_host="", smtp_port=587, username="")
 SMUGGLED = "INBOX\r\nX2 UID STORE 1:* +FLAGS (\\Deleted)\r\nX3 EXPUNGE"

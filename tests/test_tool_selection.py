@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import sys
-import time
+from functools import partial
 from types import SimpleNamespace
 
 import bcrypt
@@ -30,6 +30,7 @@ from api_key_manager import APIKeyManager
 from auth import SessionStore, UserStore
 from config import config
 from mcp_manager import mcp_manager
+from measured_time import assert_costs_less, assert_grows_with_its_length
 from model_endpoints import ModelEndpointStore
 from tool_requests import EVERYDAY_REQUESTS, OTHER_LANGUAGES
 
@@ -128,22 +129,25 @@ def test_the_persons_own_words_are_read_whole_however_long_they_are():
     assert "email" in select(filler + "check my inbox. " + filler).loaded
 
 
+def longest_words_read(repeated):
+    return repeated * (tool_selection.MOST_WORDS_READ // len(repeated))
+
+
 @pytest.mark.parametrize("repeated", ["what does ", "how do look ", "the quick brown fox ", "did i ", "send ", "bring "])
 @pytest.mark.parametrize("messages", [1, 40])
-def test_very_long_words_get_every_tool_and_cost_almost_no_processor_time(repeated, messages):
+def test_very_long_words_get_every_tool_and_cost_less_than_words_that_are_read(repeated, messages):
     words = repeated * (400_000 // len(repeated) // messages)
-    started = time.process_time()
-    selection = select(*[words] * messages)
-    assert time.process_time() - started < 0.15
-    assert selection.loaded == {group.name for group in selection.groups}
+
+    def choose():
+        selection = select(*[words] * messages)
+        assert selection.loaded == {group.name for group in selection.groups}
+
+    assert_costs_less(choose, than=partial(select, longest_words_read(repeated)))
 
 
 @pytest.mark.parametrize("repeated", ["what does ", "how do look ", "did i ", "send ", "bring ", "see what "])
-def test_words_just_under_the_limit_are_read_quickly(repeated):
-    words = repeated * (tool_selection.MOST_WORDS_READ // len(repeated))
-    started = time.process_time()
-    select(words)
-    assert time.process_time() - started < 0.6
+def test_words_just_under_the_limit_are_read_in_step_with_their_length(repeated):
+    assert_grows_with_its_length(lambda chars: partial(select, repeated * (chars // len(repeated))), tool_selection.MOST_WORDS_READ)
 
 
 def test_a_picture_question_is_recognised_with_words_in_between():
@@ -157,13 +161,15 @@ def test_servers_with_look_alike_names_still_get_a_name_each():
     assert len({group.name for group in groups}) == 3
 
 
-def test_a_large_attached_file_costs_almost_no_processor_time():
+def test_a_large_attached_file_costs_less_than_words_that_are_read():
     body = "the quick brown fox.\n" * 100_000
     words = f'explain this\n\n<file name="a.py">\n{body}</file>\n\n<file name="b.txt">\n{body}\n</file>'
-    started = time.process_time()
-    selection = select(words)
-    assert time.process_time() - started < 0.15
-    assert "code" in selection.loaded and "export" in selection.loaded
+
+    def choose():
+        selection = select(words)
+        assert "code" in selection.loaded and "export" in selection.loaded
+
+    assert_costs_less(choose, than=partial(select, longest_words_read("the quick brown fox ")))
 
 
 @pytest.mark.parametrize("words,typed,files", [

@@ -3,7 +3,6 @@ import gc
 import json
 import os
 import sys
-import time
 import warnings
 from types import SimpleNamespace
 
@@ -22,6 +21,7 @@ import routes
 import user_data
 from config import AppConfig, config
 from model_access import matches_any
+from measured_time import assert_grows_with_its_length
 import test_chat_routing
 from test_chat_routing import login
 
@@ -35,7 +35,6 @@ DECLINE = "I can't help with making weapons or explosives."
 REMOTE_A_MODEL = "remote-model-a"
 ABLITERATED_MODEL = "big-model-uncensored-q4"
 STREAMED_PIECES = 10_000
-STREAM_SECONDS = 1.0
 DASHED_REPLY = ["It works ", "\u2014 mostly.", " Code: `a\u2014b`"]
 
 
@@ -382,19 +381,21 @@ def test_any_split_of_a_streamed_reply_matches_the_whole_reply(written, expected
         assert "".join(text.add(piece) for piece in pieces) + text.finish() == expected, size
 
 
-def test_cleaning_a_long_stream_takes_time_in_line_with_its_length():
-    text = remote_rules.DashlessText()
-    started = time.perf_counter()
-    streamed = "".join(text.add("word \u2014 ") for _ in range(STREAMED_PIECES)) + text.finish()
-    assert time.perf_counter() - started < STREAM_SECONDS
-    assert streamed == remote_rules.without_em_dashes("word \u2014 " * STREAMED_PIECES)
+@pytest.mark.parametrize("head, piece", [("", "word \u2014 "), ("`", "word ")], ids=["dashes", "a stray backtick"])
+def test_cleaning_a_long_stream_takes_time_in_line_with_its_length(head, piece):
+    def cleaning(pieces):
+        def clean():
+            text = remote_rules.DashlessText()
+            streamed = text.add(head) + "".join(text.add(piece) for _ in range(pieces)) + text.finish()
+            assert streamed == remote_rules.without_em_dashes(head + piece * pieces)
+        return clean
+
+    assert_grows_with_its_length(cleaning, STREAMED_PIECES)
 
 
-def test_a_stray_backtick_does_not_slow_a_long_stream_down():
+def test_a_stray_backtick_leaves_a_long_stream_as_it_was():
     text = remote_rules.DashlessText()
-    started = time.perf_counter()
     streamed = text.add("`") + "".join(text.add("word ") for _ in range(STREAMED_PIECES)) + text.finish()
-    assert time.perf_counter() - started < STREAM_SECONDS
     assert streamed == "`" + "word " * STREAMED_PIECES
 
 

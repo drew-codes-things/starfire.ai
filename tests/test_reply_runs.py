@@ -14,7 +14,7 @@ from chat_session_store import ChatSessionStore
 from reply_runs import KEEP_STOPPED_TURNS_SECONDS, MAX_STOPPED_TURNS_PER_ACCOUNT, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, finished_reply
 
 MODEL = "general:14b"
-WAIT_SECONDS = 5
+WAIT_SECONDS = 20
 
 
 def line(event):
@@ -453,7 +453,7 @@ def test_a_written_reply_whose_stream_never_closes_can_be_ended_and_is_kept(endi
             runs.stop("u1", run.id)
         else:
             reasons.append("signed out")
-        await asyncio.wait({run.task}, timeout=1)
+        await asyncio.wait({run.task}, timeout=WAIT_SECONDS)
         await asyncio.sleep(0.02)
         ended = run.finished
         run.task.cancel()

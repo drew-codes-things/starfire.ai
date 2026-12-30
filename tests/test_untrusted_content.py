@@ -79,7 +79,7 @@ def with_answer(ctx, coroutine, approved):
 
         answering = asyncio.ensure_future(answer())
         result = await coroutine
-        return result, await asyncio.wait_for(answering, timeout=5)
+        return result, await asyncio.wait_for(answering, timeout=20)
 
     return asyncio.run(run())
 

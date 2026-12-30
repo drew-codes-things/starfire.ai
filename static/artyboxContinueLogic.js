@@ -17,6 +17,7 @@ const ARTYBOX_OUTCOMES = {
   silent: { text: 'ArtyBox did not ask for this chat, so nothing was sent. Check that it is running and up to date.', kind: 'error' },
   unanswered: { text: 'ArtyBox was given this chat but did not say that it took it.', kind: 'error' },
   desktop: { text: 'The desktop app cannot hand a chat to ArtyBox. Open starfire in your browser and use the button there.', kind: 'error' },
+  unchecked: { text: 'The server did not say what of this chat may leave, so nothing was sent. Try again.', kind: 'error' },
   empty: { text: 'There is nothing in this chat to continue yet.', kind: 'error' },
 };
 
@@ -27,7 +28,8 @@ function cutText(text, limit) {
 function visibleMessages(messages) {
   return messages
     .filter(message => message && (message.role === 'user' || message.role === 'assistant'))
-    .map(message => ({ role: message.role, content: message.role === 'user' ? message.display ?? message.content : artyBoxModelWords(message.content) }))
+    .map(message => ({ role: message.role, content: message.role === 'user' ? message.display ?? message.content : artyBoxModelWords(message.content),
+      ...(message.created ? { created: message.created } : {}) }))
     .filter(message => typeof message.content === 'string' && message.content.trim());
 }
 
@@ -81,7 +83,8 @@ function handOverToArtyBox({ page, address, offer }) {
         hasOffered = true;
         page.clearTimeout(waiting);
         waiting = page.setTimeout(() => finish('unanswered'), ARTYBOX_ANSWER_WAIT_MS);
-        opened.postMessage(offer, origin);
+        if (offer instanceof Promise) offer.then(made => (made ? opened.postMessage(made, origin) : finish('empty')), () => finish('unchecked'));
+        else opened.postMessage(offer, origin);
       } else if (hasOffered && said.type === ARTYBOX_CONTINUE.taken) finish('taken');
       else if (hasOffered && said.type === ARTYBOX_CONTINUE.refused) finish('refused');
     };
@@ -102,5 +105,5 @@ function artyBoxOutcome(outcome, { leftOut = 0, shortened = 0 } = {}) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { ARTYBOX_LIMITS, ARTYBOX_READY_WAIT_MS, ARTYBOX_ANSWER_WAIT_MS, chatForArtyBox, handOverToArtyBox, artyBoxOutcome };
+  module.exports = { ARTYBOX_LIMITS, ARTYBOX_READY_WAIT_MS, ARTYBOX_ANSWER_WAIT_MS, chatForArtyBox, handOverToArtyBox, artyBoxOutcome, visibleMessages };
 }

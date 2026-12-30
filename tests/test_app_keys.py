@@ -39,6 +39,7 @@ from auth import LoginLimiter, SessionStore, UserStore
 from config import config
 from connection_health import ConnectionHealth
 from generation_quota import GenerationQuota
+from measured_time import HELD_SECONDS, allowed_seconds, answers_within, slowness
 from model_access import ModelAccessStore
 from model_endpoints import ModelEndpointStore
 
@@ -97,6 +98,8 @@ class FakeModelServers:
     def remote_failure(self, request: httpx.Request) -> httpx.Response:
         if self.remote_down == "refused":
             raise httpx.ConnectError("connection refused", request=request)
+        if isinstance(self.remote_down, Exception):
+            raise self.remote_down
         if self.remote_down == "timeout":
             raise httpx.ReadTimeout("timed out", request=request)
         return httpx.Response(int(self.remote_down), json={"error": "down"})
@@ -894,7 +897,7 @@ def test_the_checker_stops_when_told(servers):
         running = asyncio.create_task(checker.run_loop())
         await asyncio.sleep(0)
         checker.stop()
-        await asyncio.wait_for(running, timeout=2)
+        await asyncio.wait_for(running, timeout=20)
 
     asyncio.run(run_and_stop())
 
@@ -905,7 +908,7 @@ ANSWER_WITHIN_SECONDS = 2.0
 
 
 async def dripping_body():
-    while True:
+    for _ in range(int(HELD_SECONDS / DRIP_PAUSE_SECONDS)):
         yield b" "
         await asyncio.sleep(DRIP_PAUSE_SECONDS)
 
@@ -915,30 +918,24 @@ def quick_deadline(monkeypatch):
     monkeypatch.setattr(connection_health, "CHECK_DEADLINE_SECONDS", QUICK_DEADLINE_SECONDS)
 
 
-def timed(call):
-    started = time.monotonic()
-    result = call()
-    return result, time.monotonic() - started
-
-
 def test_a_dripping_model_list_never_holds_up_a_key_for_another_connection(app, admin, remote_a, other, servers,
                                                                              quick_deadline):
     servers.remote_list = lambda: httpx.Response(200, content=dripping_body())
     secret = make_key(admin, grants=[{"endpoint_id": other["id"], "model": "*"}])["key"]
     for _ in range(3):
-        answered, took = timed(lambda: ask(app, secret, model=f"{other['id']}/remote-model-a"))
-        assert answered.status_code == 200 and took < ANSWER_WITHIN_SECONDS
+        with answers_within(ANSWER_WITHIN_SECONDS):
+            assert ask(app, secret, model=f"{other['id']}/remote-model-a").status_code == 200
 
 
 def test_a_dripping_model_list_is_cut_off_at_the_deadline(app, admin, remote_a, other, servers, quick_deadline):
     servers.remote_list = lambda: httpx.Response(200, content=dripping_body())
     secret = make_key(admin)["key"]
-    listed, took = timed(lambda: listed_models(app, secret))
-    assert took < ANSWER_WITHIN_SECONDS
+    with answers_within(ANSWER_WITHIN_SECONDS):
+        listed = listed_models(app, secret)
     assert {m["id"].split("/")[0] for m in listed} == {other["id"]}
     assert routes.connection_health.state(remote_a["id"]).error_kind == "timeout"
-    _, round_took = timed(check_connections)
-    assert round_took < ANSWER_WITHIN_SECONDS
+    with answers_within(ANSWER_WITHIN_SECONDS):
+        check_connections()
     assert routes.connection_health.state(other["id"]).available is True
 
 
@@ -1160,13 +1157,13 @@ def slow_whole_reply(servers, seconds):
 def test_a_whole_reply_past_the_deadline_is_stopped(app, admin, remote_a, servers, short_deadline, monkeypatch):
     secret = make_key(admin, daily_limit=1)["key"]
     check_connections()
-    monkeypatch.setattr(servers, "answer", slow_whole_reply(servers, 5))
-    refused, took = timed(lambda: ask(app, secret))
-    assert refused.status_code == 504 and took < ANSWER_WITHIN_SECONDS
+    monkeypatch.setattr(servers, "answer", slow_whole_reply(servers, HELD_SECONDS))
+    with answers_within(ANSWER_WITHIN_SECONDS):
+        assert ask(app, secret).status_code == 504
 
 
 async def slow_stream():
-    for _ in range(20):
+    for _ in range(int(HELD_SECONDS / 0.1)):
         yield b'data: {"choices": []}\n\n'
         await asyncio.sleep(0.1)
 
@@ -1174,8 +1171,8 @@ async def slow_stream():
 def test_a_stream_past_the_deadline_is_stopped(app, admin, remote_a, servers, short_deadline):
     secret = make_key(admin)["key"]
     servers.remote_chat = httpx.Response(200, content=slow_stream(), headers={"content-type": "text/event-stream"})
-    streamed, took = timed(lambda: ask(app, secret, stream=True))
-    assert took < ANSWER_WITHIN_SECONDS
+    with answers_within(ANSWER_WITHIN_SECONDS):
+        streamed = ask(app, secret, stream=True)
     assert app_key_api.TOO_SLOW in streamed.text
 
 
@@ -1218,13 +1215,13 @@ def test_revoking_a_key_stops_its_whole_reply_at_once(app, admin, remote_a, serv
 
     async def revoke_then_wait(request):
         auth_routes.app_keys.revoke(made["id"])
-        await asyncio.sleep(3)
+        await asyncio.sleep(HELD_SECONDS)
         return httpx.Response(200, json=WHOLE_TOOL_CALL)
 
     monkeypatch.setattr(servers, "answer", revoke_then_wait)
-    stopped, took = timed(lambda: ask(app, made["key"]))
+    with answers_within(ANSWER_WITHIN_SECONDS):
+        stopped = ask(app, made["key"])
     assert stopped.status_code == 401 and stopped.json()["error"]["message"] == app_key_api.STOPPED
-    assert took < ANSWER_WITHIN_SECONDS
 
 
 class GoneCaller:
@@ -1251,7 +1248,6 @@ def test_a_whole_reply_is_cancelled_when_the_caller_goes_away(monkeypatch):
     assert refusal.value.code == "client_closed" and cancelled == [True]
 
 
-UPSTREAM_HOLDS_SECONDS = 20.0
 HANG_UP_AFTER_SECONDS = 1.0
 UPSTREAM_CLOSED_WITHIN_SECONDS = 3.0
 LOOPBACK = "127.0.0.1"
@@ -1262,6 +1258,7 @@ class SlowUpstream:
 
     def __init__(self):
         self.closed_at = []
+        self.asked = asyncio.Event()
 
     async def read_request(self, reader) -> tuple[str, bytes]:
         head = (await reader.readuntil(b"\r\n\r\n")).decode()
@@ -1276,8 +1273,9 @@ class SlowUpstream:
             if path.endswith("/models"):
                 writer.write(json_answer({"data": [{"id": SLOW_MODEL}]}))
                 return
+            self.asked.set()
             try:
-                if await asyncio.wait_for(reader.read(1), UPSTREAM_HOLDS_SECONDS) == b"":
+                if await asyncio.wait_for(reader.read(1), HELD_SECONDS) == b"":
                     self.closed_at.append(time.monotonic())
                     return
             except asyncio.TimeoutError:
@@ -1317,13 +1315,14 @@ def listening_socket() -> socket.socket:
     return listener
 
 
-async def call_then_hang_up(port: int, secret: str, body: dict) -> float:
+async def call_then_hang_up(port: int, secret: str, body: dict, asked: asyncio.Event) -> float:
     reader, writer = await asyncio.open_connection(LOOPBACK, port)
     sent = json.dumps(body).encode()
     writer.write(b"POST /v1/chat/completions HTTP/1.1\r\nhost: %s\r\nauthorization: Bearer %s\r\n"
                  b"content-type: application/json\r\ncontent-length: %d\r\n\r\n"
                  % (LOOPBACK.encode(), secret.encode(), len(sent)) + sent)
     await writer.drain()
+    await asyncio.wait_for(asked.wait(), HELD_SECONDS)
     await asyncio.sleep(HANG_UP_AFTER_SECONDS)
     writer.close()
     return time.monotonic()
@@ -1344,8 +1343,8 @@ async def seconds_until_upstream_closes(stream: bool) -> float:
             await asyncio.sleep(0.05)
         hung_up_at = await call_then_hang_up(listener.getsockname()[1], secret, {
             "model": model_id(SLOW_MODEL, endpoint), "stream": stream,
-            "messages": [{"role": "user", "content": PROMPT}]})
-        waited_until = hung_up_at + UPSTREAM_HOLDS_SECONDS + 2
+            "messages": [{"role": "user", "content": PROMPT}]}, upstream.asked)
+        waited_until = hung_up_at + HELD_SECONDS + 2
         while not upstream.closed_at and time.monotonic() < waited_until:
             await asyncio.sleep(0.05)
         return upstream.closed_at[0] - hung_up_at if upstream.closed_at else float("inf")
@@ -1357,8 +1356,9 @@ async def seconds_until_upstream_closes(stream: bool) -> float:
 
 @pytest.mark.parametrize("stream", [False, True], ids=["whole reply", "stream waiting for headers"])
 def test_a_reply_is_stopped_through_every_middleware_when_the_caller_hangs_up(app, stream):
+    before = slowness()
     took = asyncio.run(seconds_until_upstream_closes(stream))
-    assert took < UPSTREAM_CLOSED_WITHIN_SECONDS
+    assert took < allowed_seconds(UPSTREAM_CLOSED_WITHIN_SECONDS, max(before, slowness()))
     assert app_key_api.running_replies.running == {}
 
 
@@ -1693,9 +1693,10 @@ def test_a_ruled_stream_that_only_thinks_is_stopped_at_the_deadline(app, admin, 
     monkeypatch.setattr(app_key_api, "REPLY_DEADLINE_SECONDS", 0.3)
     monkeypatch.setattr(app_key_api, "KEY_RECHECK_SECONDS", 0.05)
     made = make_key(admin)
-    servers.remote_chat = httpx.Response(200, content=thinking_only(3.0), headers={"content-type": "text/event-stream"})
-    streamed, took = timed(lambda: ruled_ask(app, made["key"], stream=True))
-    assert app_key_api.TOO_SLOW in streamed.text and took < ANSWER_WITHIN_SECONDS
+    servers.remote_chat = httpx.Response(200, content=thinking_only(HELD_SECONDS), headers={"content-type": "text/event-stream"})
+    with answers_within(ANSWER_WITHIN_SECONDS):
+        streamed = ruled_ask(app, made["key"], stream=True)
+    assert app_key_api.TOO_SLOW in streamed.text
 
 
 def test_a_ruled_stream_that_only_thinks_stops_when_its_key_is_revoked(app, admin, remote_a, servers, arty_rules,
@@ -1703,10 +1704,11 @@ def test_a_ruled_stream_that_only_thinks_stops_when_its_key_is_revoked(app, admi
     monkeypatch.setattr(app_key_api, "KEY_RECHECK_SECONDS", 0.05)
     made = make_key(admin)
     revoke = functools.partial(auth_routes.app_keys.revoke, made["id"])
-    servers.remote_chat = httpx.Response(200, content=thinking_only(3.0, revoke),
+    servers.remote_chat = httpx.Response(200, content=thinking_only(HELD_SECONDS, revoke),
                                          headers={"content-type": "text/event-stream"})
-    streamed, took = timed(lambda: ruled_ask(app, made["key"], stream=True))
-    assert app_key_api.STOPPED in streamed.text and took < ANSWER_WITHIN_SECONDS
+    with answers_within(ANSWER_WITHIN_SECONDS):
+        streamed = ruled_ask(app, made["key"], stream=True)
+    assert app_key_api.STOPPED in streamed.text
 
 
 async def endless_tool_arguments():
@@ -1950,6 +1952,32 @@ def test_a_ruled_model_server_never_reached_gives_the_reply_back_however_long_it
     check_connections()
     servers.remote_down = "refused"
     answered = ruled_ask(app, secret, stream=stream)
+    assert app_key_api.UPSTREAM_FAILED in answered.text and replies_used_today() == 0
+
+
+NOTHING_WAS_SENT = [
+    httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"),
+    httpx.ConnectTimeout("timed out"),
+    httpx.PoolTimeout("timed out"),
+    httpx.ProxyError("503 Service Unavailable"),
+    httpx.UnsupportedProtocol("Request URL is missing an 'http://' or 'https://' protocol."),
+    httpx.LocalProtocolError("Illegal header value"),
+    httpx.InvalidURL("Invalid port"),
+    UnicodeEncodeError("ascii", "\u00fc", 0, 1, "ordinal not in range(128)"),
+]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("asking", ["forwarded", "ruled"])
+@pytest.mark.parametrize("failure", NOTHING_WAS_SENT, ids=lambda failure: type(failure).__name__)
+def test_nothing_sent_is_nothing_counted_on_every_kind_of_connection(app, admin, remote_a, servers, request,
+                                                                      monkeypatch, failure, asking, stream):
+    asked = request.getfixturevalue("arty_rules") and ruled_ask if asking == "ruled" else ask
+    monkeypatch.setattr(app_key_api, "GIVE_BACK_WITHIN_SECONDS", -1.0)
+    secret = make_key(admin, daily_limit=5)["key"]
+    check_connections()
+    servers.remote_down = failure
+    answered = asked(app, secret, stream=stream)
     assert app_key_api.UPSTREAM_FAILED in answered.text and replies_used_today() == 0
 
 

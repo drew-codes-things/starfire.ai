@@ -1,9 +1,12 @@
 'use strict';
 
-els.output.addEventListener('scroll', () => {
+function refreshScrollButton() {
   const distance = els.output.scrollHeight - els.output.scrollTop - els.output.clientHeight;
   $('scrollBottomBtn').hidden = distance < SCROLL_BUTTON_THRESHOLD_PX;
-});
+  if (isNearTheEnd()) followTheEnd();
+}
+els.output.addEventListener('scroll', refreshScrollButton);
+new MutationObserver(refreshScrollButton).observe(els.output, { childList: true });
 $('scrollBottomBtn').onclick = () => { els.output.scrollTo({ top: els.output.scrollHeight, behavior: 'smooth' }); };
 
 function copyText(text) {

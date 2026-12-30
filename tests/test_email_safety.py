@@ -4,7 +4,6 @@ import socket
 import ssl
 import sys
 import threading
-import time
 
 import bcrypt
 import httpx
@@ -22,6 +21,7 @@ import user_data
 from api_key_manager import APIKeyManager
 from auth import SessionStore, UserStore
 from email_store import EmailAccount
+from measured_time import HELD_SECONDS, answers_within
 
 PASSWORD = "correct horse battery staple"
 HEADERS = {"X-Starfire-Client": "1"}
@@ -37,6 +37,7 @@ class Listener:
         self.hold_seconds = hold_seconds
         self.received = b""
         self.connections = 0
+        self.let_go = threading.Event()
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
@@ -52,11 +53,12 @@ class Listener:
             conn.settimeout(self.hold_seconds)
             try:
                 self.received = conn.recv(4096)
-                time.sleep(self.hold_seconds)
+                self.let_go.wait(self.hold_seconds)
             except OSError:
                 return
 
     def close(self):
+        self.let_go.set()
         self.server.close()
 
 
@@ -183,12 +185,10 @@ def test_plain_smtp_connects_to_the_pinned_address(listener):
 
 
 def test_a_mail_server_that_never_answers_gives_up_after_the_timeout(listener, monkeypatch):
-    server = listener(hold_seconds=6)
+    server = listener(hold_seconds=HELD_SECONDS)
     monkeypatch.setattr(email_client, "MAIL_TIMEOUT_SECONDS", 0.5)
-    started = time.monotonic()
-    with pytest.raises(OSError):
+    with answers_within(3), pytest.raises(OSError):
         email_client.list_folders(account("127.0.0.1", server.port), "pw", allow_private_hosts=True)
-    assert time.monotonic() - started < 3
 
 
 @pytest.fixture
@@ -228,8 +228,8 @@ def new_account(host, port):
 
 
 def test_a_slow_mail_server_does_not_hold_up_everyone_else(app, listener, monkeypatch):
-    server = listener(hold_seconds=2)
-    monkeypatch.setattr(email_client, "MAIL_TIMEOUT_SECONDS", 1.5)
+    server = listener(hold_seconds=HELD_SECONDS)
+    monkeypatch.setattr(email_client, "MAIL_TIMEOUT_SECONDS", HELD_SECONDS)
 
     async def scenario():
         admin = await signed_in(app, "admin@example.com")
@@ -241,8 +241,10 @@ def test_a_slow_mail_server_does_not_hold_up_everyone_else(app, listener, monkey
 
         adding = asyncio.create_task(timed("mail", admin.post("/api/email/accounts", json=new_account(
             "127.0.0.1", server.port))))
-        await asyncio.sleep(0.3)
-        await asyncio.wait_for(timed("ping", admin.get("/api/ping")), 1)
+        while not server.received and not adding.done():
+            await asyncio.sleep(0.01)
+        await asyncio.wait_for(timed("ping", admin.get("/api/ping")), 20)
+        server.let_go.set()
         await adding
         return finished
 

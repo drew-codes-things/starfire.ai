@@ -19,6 +19,7 @@ import shell_tool
 import test_reply_rejoin as rejoin
 import time_limit
 import user_data
+from channel_store import Channel, ChannelStore
 from host_sandbox import HostLimits
 from test_reply_keeps_going import account_id, client_for, connection
 from test_reply_rejoin import MODEL, WAIT_SECONDS, signed_in
@@ -239,6 +240,17 @@ async def start_and_stop():
 
 asyncio.run(start_and_stop())
 """
+
+
+def test_a_start_gives_a_channel_no_new_owner_and_clears_what_is_left_of_a_deleted_one(app, tmp_path):
+    user_id = account_id()
+    store = ChannelStore(str(tmp_path))
+    channel = store.create(Channel(id="", name="Plans", owner="gone", members={user_id: 0}))
+    store.close(store.create(Channel(id="", name="Ended", owner=user_id)).id)
+    started = subprocess.run([sys.executable, "-c", START_THE_SERVER, user_id], cwd=ROOT, capture_output=True, text=True,
+                             env={**os.environ, "DATA_DIR": str(tmp_path)}, timeout=time_limit.LIMIT_SECONDS)
+    assert started.returncode == 0, started.stderr
+    assert store.get(channel.id).owner == "gone" and os.listdir(store.root) == [channel.id]
 
 
 def test_the_server_starts_with_a_disabled_account_and_makes_nothing_for_it(app, tmp_path):

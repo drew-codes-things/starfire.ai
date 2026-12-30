@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import os
 import re
+import unicodedata
 import uuid
 from dataclasses import asdict, dataclass
 
@@ -59,15 +61,59 @@ def _page_text(page) -> str:
         return plain
     return citations.with_paragraph_gaps(plain, laid_out)
 
+UNREADABLE_PDF = "that PDF cannot be read"
+UNREADABLE_FILE = "starfire can only read text and PDF files here"
+BYTE_ORDER_MARKS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
+                    (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
+UNMARKED_WIDE_ENCODINGS = ("utf-32-le", "utf-32-be", "utf-16-le", "utf-16-be")
+JUDGED_BYTES = 65536
+A_FEW = 2
+STRAY_SHARE = 0.1
+WIDE_STRAY_SHARE = 0.02
+NEVER_IN_TEXT = frozenset({"Cc", "Cn", "Co", "Cs"})
+UNDECODABLE = "\ufffd"
+
+def _stray_characters(text: str) -> int:
+    return sum(char == UNDECODABLE or (unicodedata.category(char) in NEVER_IN_TEXT and not char.isspace())
+               for char in text)
+
+def _is_mostly_text(text: str, stray_share: float) -> bool:
+    return _stray_characters(text) <= max(A_FEW, stray_share * len(text))
+
+def _unmarked_wide_encoding(sample: bytes) -> str | None:
+    ascii_characters = {}
+    for encoding in UNMARKED_WIDE_ENCODINGS:
+        text = sample.decode(encoding, errors="replace")
+        if _stray_characters(text) <= WIDE_STRAY_SHARE * len(text):
+            ascii_characters[encoding] = sum(map(str.isascii, text))
+    likeliest = max(ascii_characters, key=ascii_characters.get, default=None)
+    return likeliest if likeliest and ascii_characters[likeliest] else None
+
+def _text_encoding(raw: bytes) -> str | None:
+    marked = next((encoding for mark, encoding in BYTE_ORDER_MARKS if raw.startswith(mark)), None)
+    sample = raw[:JUDGED_BYTES]
+    if marked:
+        return marked if _is_mostly_text(sample.decode(marked, errors="replace"), WIDE_STRAY_SHARE) else None
+    if b"\0" not in raw or _is_mostly_text(sample.decode("utf-8", errors="replace"), STRAY_SHARE):
+        return "utf-8"
+    return _unmarked_wide_encoding(sample)
+
 def extract_pages(filename: str, raw: bytes) -> list[str]:
     if is_pdf(filename):
         from pypdf import PdfReader
         from io import BytesIO
-        reader = PdfReader(BytesIO(raw))
-        if len(reader.pages) > MAX_PDF_PAGES:
-            raise ValueError(f"that PDF has more than {MAX_PDF_PAGES} pages")
-        return [_page_text(page) for page in reader.pages]
-    return [raw.decode("utf-8", errors="replace")]
+        from pypdf.errors import PyPdfError
+        try:
+            reader = PdfReader(BytesIO(raw))
+            if len(reader.pages) > MAX_PDF_PAGES:
+                raise ValueError(f"that PDF has more than {MAX_PDF_PAGES} pages")
+            return [_page_text(page) for page in reader.pages]
+        except PyPdfError as error:
+            raise ValueError(UNREADABLE_PDF) from error
+    encoding = _text_encoding(raw)
+    if encoding is None:
+        raise ValueError(UNREADABLE_FILE)
+    return [raw.decode(encoding, errors="replace").replace("\0", "")]
 
 @dataclass
 class DocumentChunk:

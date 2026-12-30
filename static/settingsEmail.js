@@ -277,7 +277,7 @@ settingsEls.ruleAction.addEventListener('change', () => {
 
 settingsEls.createRuleBtn.onclick = async () => {
   const matchValue = settingsEls.ruleMatchValue.value.trim();
-  if (!matchValue) return;
+  if (!matchValue) return askFor(settingsEls.ruleMatchValue, settingsEls.ruleCreateResult, 'Enter what the rule looks for first.');
   const accountId = settingsEls.ruleAccountSelect.value;
   if (!accountId) {
     settingsEls.ruleCreateResult.textContent = 'add an email account first';
