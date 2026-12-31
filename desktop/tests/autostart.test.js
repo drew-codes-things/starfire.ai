@@ -21,8 +21,21 @@ test('a path with spaces or quotes is escaped for the Exec line', () => {
   assert.ok(entry.split('\n').includes(`Exec="/home/me/My Apps/star\\\\"fire.AppImage" ${HIDDEN_FLAG}`));
 });
 
+test('a path with a dollar sign, a backtick or a backslash is escaped for the Exec line', () => {
+  const entry = autostartEntry({ execPath: '/home/me/a$b`c\\d' });
+  assert.ok(entry.split('\n').includes(String.raw`Exec="/home/me/a\\$b\\` + '`' + String.raw`c\\\\d" ${HIDDEN_FLAG}`));
+});
+
+test('a percent sign in a path is doubled, so that it is no field code of the Exec line', () => {
+  const entry = autostartEntry({ execPath: '/home/me/50%u/starfire' });
+  assert.ok(entry.split('\n').includes(`Exec="/home/me/50%%u/starfire" ${HIDDEN_FLAG}`));
+});
+
 test('a path that could add lines to the entry is refused', () => {
   assert.throws(() => autostartEntry({ execPath: '/a\nExec=evil' }), /path/i);
+  assert.throws(() => autostartEntry({ execPath: '/a\rExec=evil' }), /path/i);
+  assert.throws(() => autostartEntry({ execPath: '/a\0b' }), /path/i);
+  assert.throws(() => autostartEntry({ execPath: undefined }), /path/i);
   assert.throws(() => autostartEntry({ execPath: '' }), /path/i);
   assert.throws(() => autostartEntry({ execPath: 'relative/path' }), /path/i);
 });

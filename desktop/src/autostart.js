@@ -16,7 +16,7 @@ function programPath({ env = process.env, execPath = process.execPath, isThere =
 
 function quoteExecArgument(value) {
   const quoted = value.replace(/[\\"`$]/g, '\\$&');
-  return `"${quoted.replace(/\\/g, '\\\\')}"`;
+  return `"${quoted.replace(/\\/g, '\\\\').replace(/%/g, '%%')}"`;
 }
 
 function autostartEntry({ execPath }) {

@@ -7,7 +7,6 @@ import time
 from contextvars import ContextVar
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,8 +21,6 @@ import deed_claims
 import desktop_control
 import desktop_files
 import model_check_routes
-import model_checks
-import permissions
 import remote_rules
 import routes
 import test_app_keys

@@ -71,6 +71,8 @@ def memory_for_values(text: str, enough: float) -> int:
 
 
 def holds_too_many_values(text: str, memory: float) -> bool:
+    if memory < 0:
+        return True
     long_numbers = len(text) // FEWEST_DIGITS_OF_A_LONG_NUMBER * MEMORY_KEPT_FOR_KIND["long_number"]
     at_most = long_numbers + sum(text.count(sign) * size for sign, size in MEMORY_KEPT_FOR.items())
     return at_most > memory and memory_for_values(text, memory) > memory
@@ -84,8 +86,6 @@ def refuse_too_many_values(text: str, memory: float = MEMORY_FOR_VALUES) -> None
 def refuse_a_message_too_large(message: bytes, memory: float) -> None:
     is_wide = WIDE_CHARACTER_ONCE_READ.search(message)
     for_text = len(message) * (MEMORY_KEPT_FOR_A_BYTE_BESIDE_WIDE_ONES if is_wide else MEMORY_KEPT_FOR_A_BYTE)
-    if for_text > memory:
-        raise TooMuchInside("the answer was larger than starfire reads at once")
     refuse_too_many_values(message.decode("latin-1"), memory - for_text)
 
 

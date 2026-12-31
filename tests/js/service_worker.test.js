@@ -117,10 +117,10 @@ function startSlowServer(keptPage) {
   const requests = [];
   const { listeners, kept } = startWorker((...given) => new Promise((answer, fail) => { requests.push({ given, answer, fail }); }),
     { clock, ...keptPage });
-  function open(referrer = '') {
+  function open(referrer = '', isReloadNavigation = false) {
     const page = { clock, kept, shown: undefined, failure: undefined, waiting: [] };
     listeners.fetch({
-      request: { url: `${HOME}/`, method: 'GET', mode: 'navigate', referrer },
+      request: { url: `${HOME}/`, method: 'GET', mode: 'navigate', referrer, isReloadNavigation },
       respondWith: promise => { promise.then(shown => { page.shown = shown; }, failure => { page.failure = failure; }); },
       waitUntil: promise => { page.waiting.push(promise); },
     });
@@ -240,6 +240,21 @@ test('a page opened anew or from another page still gets the offline page after 
     await server.clock.pass(8000);
     assert.equal(next.shown, OFFLINE_PAGE);
   }
+});
+
+test('a reload of a page that "Try again" opened is asked for and waited for as the first time', async () => {
+  const server = startSlowServer();
+  const reload = server.open(`${HOME}/`, true);
+  assert.equal(reload.server.given[1]?.referrer, '');
+  await server.clock.pass(7999);
+  assert.equal(reload.shown, undefined);
+  await server.clock.pass(1);
+  assert.equal(reload.shown, OFFLINE_PAGE);
+});
+
+test('a reload of a page that another page opened is passed on unchanged', () => {
+  const reload = startSlowServer().open(`${HOME}/login.html`, true);
+  assert.equal(reload.server.given[1], undefined);
 });
 
 test('while a press on "Try again" is unanswered, the next one is asked for past the browser cache', async () => {

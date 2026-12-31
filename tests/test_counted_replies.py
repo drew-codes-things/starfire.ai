@@ -29,10 +29,11 @@ import peak_memory_of_a_reply
 import remote_rules
 import screen_checks
 from test_capped_replies import (CHAT_ADDRESSES, HOME, KEEP_THE_REPLY, MIB, SHORT_QUESTIONS, SHORT_TEXT, SHOWN_AS, SentBody,
-                                 ask_outside, asks_arty_for_its_devices, asks_what_a_model_can_do, chat_with, draws, draws_with_the_image_service, endless,
+                                 ask_outside, asks_arty_for_its_devices, asks_what_a_model_can_do, chat_with, draws, draws_with_the_image_service, endless_server,
                                  gets_a_checkpoint, gets_a_voice, gets_files_from_comfyui, guarded_pieces, listed_at_home,
-                                 one_call, outside, sent_with, speaks)
+                                 one_call, outside_server, reply_sent_with, speaks)
 
+SHARED_FIXTURES = (endless_server, outside_server, reply_sent_with)
 MOST_MIB = 200
 MOST_MIB_FOR_A_TOOL_RESULT = 350
 READ_WHOLE = ("mcp events",)
@@ -130,6 +131,33 @@ def test_what_holds_nothing_counts_less_than_what_holds_something(text, size):
     assert capped_replies.memory_for_values(text, float("inf")) == size
 
 
+@pytest.mark.parametrize("start, memory", [(b"", 1500), ("\u2019".encode(), 1500), (b"\\u2019", 1500), (b"\\udead", 1500),
+                                           ("\U0001f600".encode(), 2700), ("\U0010ffff".encode(), 2700),
+                                           (b"\\ud83d\\ude00", 2700), (b"\\uD83D\\uDE00", 2700)])
+def test_a_message_without_values_counts_by_its_length_and_more_beside_a_wide_character(start, memory):
+    message = start.ljust(1000, b"a")
+    capped_replies.refuse_a_message_too_large(message, memory)
+    with pytest.raises(capped_replies.TooMuchInside):
+        capped_replies.refuse_a_message_too_large(message, memory - 1)
+
+
+def test_a_message_too_large_by_its_length_is_refused_without_looking_for_values(monkeypatch):
+    monkeypatch.setattr(capped_replies, "memory_for_values", lambda text, enough: pytest.fail("the values were counted"))
+    with pytest.raises(capped_replies.TooMuchInside):
+        capped_replies.refuse_a_message_too_large("\U0001f600".encode() * 1000, 4000)
+
+
+def test_a_reply_is_gathered_only_as_far_as_its_text_alone_fits_the_memory():
+    body = SentBody(*[b"a" * MIB] * 40)
+    counted = capped_replies.CountedStream(httpx.Response(200, stream=body), 64 * MIB, 9 * MIB)
+
+    async def read():
+        return [piece async for piece in counted]
+    with pytest.raises(capped_replies.ReplyTooLarge):
+        asyncio.run(read())
+    assert body.read == 7
+
+
 def answer_with(monkeypatch, body, content_type="application/json"):
     real_client, asked = httpx.AsyncClient, []
 
@@ -221,6 +249,14 @@ def test_a_picture_of_many_megabytes_is_read(monkeypatch):
 def test_a_huge_reply_with_wide_characters_is_refused_before_it_is_decoded():
     with pytest.raises(capped_replies.TooMuchInside):
         capped_replies.parsed_json(b'["\xf0\x9f\x98\x80' + b"a" * (8 * MIB) + b'"]')
+
+
+@pytest.mark.parametrize("wide", ["\U0001f600", "\U0010ffff"])
+def test_a_reply_with_a_wide_character_is_read_up_to_eight_megabytes(wide):
+    text = f'["{wide}'.encode().ljust(8 * MIB - 2, b"a")
+    assert capped_replies.parsed_json(text + b'"]')[0].startswith(wide)
+    with pytest.raises(capped_replies.TooMuchInside):
+        capped_replies.parsed_json(text + b'a"]')
 
 
 @pytest.mark.parametrize("text", ['["' + "[],{}," * MIB + '"]', '["' + '\\",[' * MIB + '"]', '["' + "\\\\" * MIB + '", 1]'])

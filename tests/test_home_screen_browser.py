@@ -214,6 +214,8 @@ def test_try_again_opens_a_server_that_always_needs_longer_than_the_wait(site, p
     phone.browser.click(".offline-retry")
     wait_for(lambda: phone.run("!window.left && document.readyState === 'complete'"), "the page after trying again")
     assert phone.run("typeof els === 'object'")
+    phone.browser.call("Page.reload")
+    wait_for(lambda: phone.run("document.title.startsWith('Offline')"), "the offline page after a reload")
 
 
 def test_a_new_version_opens_whole_at_the_next_opening_and_the_old_files_go(site, phone):

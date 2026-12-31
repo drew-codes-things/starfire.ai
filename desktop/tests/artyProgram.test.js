@@ -6,6 +6,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createArtyProgram, otherRuns } = require('../src/artyProgram');
 const { createOldArtyCheck } = require('../src/oldArty');
+const { LET_GO_MS } = require('../src/letGo');
 const { closeRunGroup, openRunGroup } = require('../src/runGroup');
 const { isAlive, linesOf, messagesIn, pidsIn, scratchFolder, STAND_IN, until } = require('./fixtures/artyRig');
 
@@ -183,6 +184,7 @@ test('a crash of starfire Desktop leaves no program behind', { skip: process.pla
 const LONG_GRACE_MS = 5000;
 const GONE_WITHIN_MS = 1000;
 const SETTLED_MS = 300;
+const LOOKS_BEFORE_THE_CRASH = 3;
 
 function withPreload(...names) {
   const preloads = names.flatMap((name) => ['--require', path.join(__dirname, 'fixtures', name)]);
@@ -190,14 +192,13 @@ function withPreload(...names) {
 }
 
 function waitsIn(folder, timer) {
-  return linesOf(path.join(folder, 'timers')).filter((line) => line.startsWith(`${timer} `)).map((line) => Number(line.split(' ')[2]));
+  return linesOf(path.join(folder, 'timers')).filter((line) => line.startsWith(`${timer} `)).map((line) => Number(line.split(' ').at(-1)));
 }
 
-function assertEndedInTime(folder, startedAt) {
-  const took = Date.now() - startedAt;
+function assertEndedInTime(folder) {
   const planned = Math.max(0, ...waitsIn(folder, 'setInterval look')) + Math.min(...waitsIn(folder, 'setTimeout endGroup'));
   assert.ok(planned < GONE_WITHIN_MS, `the keeper waits up to ${planned} ms`);
-  assert.ok(took < LONG_GRACE_MS, `it took ${took} ms`);
+  assert.deepEqual(waitsIn(folder, 'fired setTimeout endGroup'), [LET_GO_MS]);
 }
 
 async function startCrashingApp(t, habit = 'stubborn', way = '') {
@@ -214,10 +215,9 @@ async function startCrashingApp(t, habit = 'stubborn', way = '') {
 
 test('a crash of starfire Desktop ends a program that does not listen within a second', { skip: process.platform === 'win32' }, async (t) => {
   const { app, logFile, pids } = await startCrashingApp(t);
-  const crashedAt = Date.now();
   app.kill('SIGKILL');
   await until(() => !pids.some(isAlive), 'both are gone');
-  assertEndedInTime(path.dirname(logFile), crashedAt);
+  assertEndedInTime(path.dirname(logFile));
 });
 
 async function startWithHeldKey(t) {
@@ -274,10 +274,9 @@ test('a closed pipe to starfire Desktop alone ends the program within a second',
   await program.start();
   await until(isOn(program), 'it is ready');
   const pids = await until(() => pidsIn(logFile).length === 2 && pidsIn(logFile), 'both run');
-  const closedAt = Date.now();
   keeper.stdio[4].destroy();
   await until(() => !pids.some(isAlive), 'both are gone');
-  assertEndedInTime(path.dirname(logFile), closedAt);
+  assertEndedInTime(path.dirname(logFile));
 });
 
 test('while the system still writes down a crash of starfire Desktop the program is ended already', { skip: process.platform !== 'linux' }, async (t) => {
@@ -286,12 +285,11 @@ test('while the system still writes down a crash of starfire Desktop the program
   await program.start();
   await until(isOn(program), 'it is ready');
   const pids = await until(() => pidsIn(logFile).length === 2 && pidsIn(logFile), 'both run');
-  await new Promise((resolve) => setTimeout(resolve, GONE_WITHIN_MS));
+  await until(() => waitsIn(path.dirname(logFile), 'fired setInterval look').length >= LOOKS_BEFORE_THE_CRASH, 'the keeper looked a few times');
   assert.deepEqual(pids.map(isAlive), [true, true]);
-  const crashedAt = Date.now();
   fs.writeFileSync(path.join(path.dirname(logFile), 'dumping'), '');
   await until(() => !pids.some(isAlive), 'both are gone');
-  assertEndedInTime(path.dirname(logFile), crashedAt);
+  assertEndedInTime(path.dirname(logFile));
 });
 
 test('without the shell that ends everything with the keeper nothing is started, and it says why', { skip: process.platform === 'win32' }, async (t) => {

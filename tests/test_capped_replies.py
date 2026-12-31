@@ -61,8 +61,8 @@ class EndlessServer:
         return httpx.Response(self.status, content=endless())
 
 
-@pytest.fixture
-def endless(monkeypatch):
+@pytest.fixture(name="endless")
+def endless_server(monkeypatch):
     server, real_client = EndlessServer(), httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda *args, **settings: real_client(
         **{**settings, "transport": httpx.MockTransport(server.answer)}))
@@ -213,8 +213,8 @@ class SentBody(httpx.AsyncByteStream):
             yield piece
 
 
-@pytest.fixture
-def sent_with(monkeypatch):
+@pytest.fixture(name="sent_with")
+def reply_sent_with(monkeypatch):
     real_client, asked = httpx.AsyncClient, []
 
     def set_up(body, encoding, status=200):
@@ -449,8 +449,8 @@ class OutsideServer:
         return httpx.Response(self.status, headers=self.headers, stream=self.body)
 
 
-@pytest.fixture
-def outside(monkeypatch):
+@pytest.fixture(name="outside")
+def outside_server(monkeypatch):
     real_client = httpx.AsyncClient
     monkeypatch.setattr(image_search, "_resolves_to_public_address", lambda url: True)
     monkeypatch.setattr(deep_research, "_resolves_to_public_address", lambda url: True)

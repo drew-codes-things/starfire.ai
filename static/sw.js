@@ -58,13 +58,24 @@ function countAsUnanswered(answer) {
   answer.then(forget, forget);
 }
 
-function isTryAgain({ referrer, url }) {
-  return referrer === url;
+function isTryAgain({ referrer, url, isReloadNavigation }) {
+  return referrer === url && !isReloadNavigation;
+}
+
+function isReloadAfterTryAgain({ referrer, url, isReloadNavigation }) {
+  return referrer === url && isReloadNavigation;
+}
+
+function changesTo(request) {
+  const changes = {};
+  if (unansweredPages) changes.cache = 'no-store';
+  if (isReloadAfterTryAgain(request)) changes.referrer = '';
+  return Object.keys(changes).length ? changes : undefined;
 }
 
 async function openPage(event) {
   try {
-    const answer = fetch(event.request, unansweredPages ? { cache: 'no-store' } : undefined);
+    const answer = fetch(event.request, changesTo(event.request));
     if (isTryAgain(event.request)) {
       countAsUnanswered(answer);
     } else {

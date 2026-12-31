@@ -762,13 +762,19 @@ html.sidebar-closed #sidebarOpenBtn, html.sidebar-closed .header-new-chat { disp
 .temp-banner, .capability-warning, .offline-banner {
   width: fit-content;
   max-width: min(var(--chat-width), calc(100% - 2 * var(--s-4)));
+  min-height: calc(1lh + 2 * var(--s-2));
   margin: 0 auto var(--s-2);
   padding: var(--s-2) var(--s-4);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   border-radius: var(--r-lg);
   background: var(--warn-tint);
   color: var(--warn);
   font-size: var(--fs-sm);
   text-align: center;
+}
+@media (max-height: 480px) {
+  .temp-banner, .capability-warning, .offline-banner { min-height: 0; }
 }
 .temp-banner::first-letter { text-transform: uppercase; }
 .side-banner:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s-2) var(--s-3); }
@@ -813,13 +819,12 @@ html.sidebar-closed #sidebarOpenBtn, html.sidebar-closed .header-new-chat { disp
 .chat-area {
   position: relative;
   flex: 1;
-  min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
 .output {
-  flex: 1;
+  flex: 1 1 0px;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
@@ -879,8 +884,8 @@ html.sidebar-closed #sidebarOpenBtn, html.sidebar-closed .header-new-chat { disp
 .suggestion-sub { color: var(--muted); }
 
 @media (min-width: 861px) and (min-height: 560px) {
-  .chat-area:has(.welcome) { justify-content: center; padding-bottom: 10vh; }
-  .chat-area:has(.welcome) .output { flex: 0 0 auto; overflow: visible; padding-bottom: var(--s-2); }
+  .chat-area:has(.welcome) { justify-content: safe center; padding-bottom: 10vh; }
+  .chat-area:has(.welcome) .output { max-height: max-content; padding-bottom: var(--s-2); }
   .chat-area:has(.welcome) .welcome { margin: 0 auto; padding: 0 0 var(--s-4); }
 }
 

@@ -124,6 +124,9 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **Long notices with large text**: a notice at the top of a chat no longer pushes the message box off a small screen or
+  lies under the start page. It scrolls inside when there is no room, and a long word breaks.
+- **Reloading after "Try again"**: a reload shows the offline page after 8 seconds again when the server does not answer.
 - **Long answers no longer hold up everybody else**: the check that no answer crosses the line about minors reads a long text
   in a process of its own, about two to three times as fast, and other chats go on meanwhile, without waiting for the long
   texts of somebody else. An answer too long to be checked is refused in plain words. A tool call for an app waits for that check
