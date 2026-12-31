@@ -1,0 +1,47 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { endMarked, isMarkedAlive, markOf } = require('../src/processMark');
+const { isAlive, until } = require('./fixtures/artyRig');
+
+function sleeper(t) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  return child;
+}
+
+test('a process is known by its pid and its start time, and is ended by them', async (t) => {
+  const child = sleeper(t);
+  const mark = await markOf(child.pid);
+  assert.equal(mark.pid, child.pid);
+  assert.deepEqual(await markOf(child.pid), mark);
+  assert.equal(await isMarkedAlive(mark), true);
+  await endMarked(mark);
+  await until(() => !isAlive(child.pid), 'it is gone');
+  assert.equal(await isMarkedAlive(mark), false);
+  assert.equal(await markOf(child.pid), null);
+});
+
+test('another process that got the same pid is never ended', async (t) => {
+  const child = sleeper(t);
+  const mark = { ...(await markOf(child.pid)), startedAt: 'at another time' };
+  assert.equal(await isMarkedAlive(mark), false);
+  await endMarked(mark);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(isAlive(child.pid), true);
+});
+
+test('a Mac is asked with ps and Windows with PowerShell', async () => {
+  const asked = [];
+  const run = (answer) => async (file, args) => { asked.push([file, args.at(-1)]); return answer; };
+  assert.deepEqual(await markOf(process.pid, { platform: 'darwin', run: run('S    Thu Dec 24 10:00:00 2026\n') }), { pid: process.pid, startedAt: 'Thu Dec 24 10:00:00 2026' });
+  assert.equal(await markOf(process.pid, { platform: 'darwin', run: run('Z    Thu Dec 24 10:00:00 2026\n') }), null);
+  assert.deepEqual(await markOf(process.pid, { platform: 'win32', run: run('134110000000000000\r\n') }), { pid: process.pid, startedAt: '134110000000000000' });
+  assert.equal(asked[0][0], '/bin/ps');
+  assert.match(asked[2][0], /powershell\.exe$/);
+  assert.ok(asked[2][1].includes(String(process.pid)));
+});
+
+test('a process that is there but cannot be read is an error, not a process that is gone', async () => {
+  await assert.rejects(markOf(process.pid, { platform: 'darwin', run: async () => '' }), /start time/);
+});

@@ -233,7 +233,7 @@ def without_words(step: dict) -> dict:
 
 def _bare(step: dict) -> dict:
     return {**without_words(step), "label": step["label"][:MAX_BARE_LABEL_CHARS].strip(),
-            **({"now": step["now"]} if "now" in step else {})}
+            **{name: step[name] for name in ("now", "emptied") if name in step}}
 
 
 def _size(value) -> int:
@@ -244,19 +244,29 @@ def newest_open(steps: list[dict]) -> dict | None:
     return next((step for step in reversed(steps) if step["state"] in OPEN_STATES), None)
 
 
-def _joined_rest(rest: list[dict]) -> dict:
-    running = newest_open(rest)
+def newest_going_on(steps: list[dict]) -> dict | None:
+    return next((step for step in reversed(steps)
+                 if step["state"] == RUNNING or (step["state"] == WAITING and step is steps[-1])), None)
+
+
+def is_emptied(step: dict) -> bool:
+    return step["label"] == PLAIN_LABELS[step["kind"]]
+
+
+def _joined_rest(rest: list[dict], named_step, emptied: int) -> dict:
+    running = named_step(rest)
     ended = max(step["start_ms"] + (step["ms"] or 0) for step in rest)
     unworked = sum(step["state"] in UNWORKED_STATES for step in rest)
     label = f"{len(rest)} more steps" + (f", {unworked} did not work" if unworked else "")
     return {"id": rest[0]["id"], "kind": OTHER, "label": label, "state": running["state"] if running else DONE,
             "start_ms": rest[0]["start_ms"], "ms": None if running else max(0, ended - rest[0]["start_ms"]),
-            **({"now": {"kind": running["kind"], "label": running["label"]}} if running else {})}
+            **({"now": {"kind": running["kind"], "label": running["label"]}} if running else {}),
+            **({"emptied": emptied} if emptied else {})}
 
 
-def limited(steps: list[dict]) -> list[dict]:
+def limited(steps: list[dict], named_step=newest_open, emptied: int = 0) -> list[dict]:
     if len(steps) > MAX_STEPS:
-        steps = [*steps[:MAX_STEPS - 1], _joined_rest(steps[MAX_STEPS - 1:])]
+        steps = [*steps[:MAX_STEPS - 1], _joined_rest(steps[MAX_STEPS - 1:], named_step, emptied)]
     bare = [_bare(step) for step in steps]
     room = MAX_STEPS_CHARS - sum(map(_size, bare))
     kept = []

@@ -1,0 +1,4 @@
+const MOST_UNREAD_BYTES = 512 * 1024;
+const NOT_READ_CODE = 86;
+
+module.exports = { MOST_UNREAD_BYTES, NOT_READ_CODE };

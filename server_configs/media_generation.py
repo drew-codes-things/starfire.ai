@@ -6,9 +6,11 @@ import re
 
 import httpx
 
+from capped_replies import MAX_LONG_REPLY_BYTES, MAX_PICTURE_REPLY_BYTES, asked_with_a_cap
 from logging_setup import with_logged_addresses
 
 TIMEOUT = 60.0
+SPEECH_DEADLINE_SECONDS = 600.0
 VALID_VOICES = {"alloy", "echo", "fable", "onyx", "nova", "shimmer"}
 VALID_FORMATS = {"md", "txt", "pdf", "docx"}
 CONTENT_TYPES = {
@@ -27,7 +29,8 @@ async def generate_audio(text: str, base_url: str, api_key: str, voice: str = "a
     payload = {"model": "tts-1", "input": text, "voice": voice}
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-            r = await client.post(url, headers=headers, json=payload)
+            r = await asked_with_a_cap(client, "POST", url, headers=headers, max_bytes=MAX_LONG_REPLY_BYTES,
+                                       max_seconds=SPEECH_DEADLINE_SECONDS, json=payload)
         r.raise_for_status()
     except httpx.HTTPStatusError as e:
         raise RuntimeError(f"audio generation failed ({e.response.status_code}): {e.response.text[:300]}") from e
@@ -42,14 +45,15 @@ async def generate_image(prompt: str, base_url: str, api_key: str, size: str = "
     payload = {"model": "dall-e-3", "prompt": prompt, "n": 1, "size": size, "response_format": "b64_json"}
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-            r = await client.post(url, headers=headers, json=payload)
+            r = await asked_with_a_cap(client, "POST", url, headers=headers, max_bytes=MAX_PICTURE_REPLY_BYTES,
+                                       max_seconds=TIMEOUT, json=payload)
         r.raise_for_status()
+        data = r.json()
     except httpx.HTTPStatusError as e:
         raise RuntimeError(f"image generation failed ({e.response.status_code}): {e.response.text[:300]}") from e
     except httpx.HTTPError as e:
         raise RuntimeError(f"image generation request failed: {with_logged_addresses(e)}") from e
 
-    data = r.json()
     try:
         b64 = data["data"][0]["b64_json"]
     except (KeyError, IndexError) as e:

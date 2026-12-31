@@ -11,7 +11,8 @@ Making one needs the permission "make team channels". Admins have it, and an adm
 - **Private** channels can be found and read only by their members. An admin who is not a member does not see them either.
 - **Open** channels are listed with their name and topic for everyone who may use channels. Reading them takes **Join**.
 
-Under **Details** the owner and the moderators add people, or everyone with a role. An account that gets or loses that role
+Under **Details** the owner and the moderators add people, or everyone with a role. Those who manage accounts also see each
+person's email address there. An account that gets or loses that role
 gets or loses the channel with it. New members can read what was written before. People see each other's name, never the
 email address; for an account that has no name, the part before the @ is shown.
 

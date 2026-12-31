@@ -30,8 +30,8 @@ function withPartialText(serverMessages, index, partial) {
   return messages;
 }
 
-async function fetchSession(sessionId) {
-  const response = await fetch('/api/chat/sessions/' + encodeURIComponent(sessionId));
+async function fetchSession(sessionId, signal) {
+  const response = await fetch('/api/chat/sessions/' + encodeURIComponent(sessionId), { signal });
   return response.ok ? response.json() : null;
 }
 
@@ -74,20 +74,25 @@ async function showRefusedSave() {
   printLine(NOT_SAVED_NOTE, 'err');
 }
 
-async function recoverBrokenReply(replyIndex, partial) {
+async function recoverBrokenReply(replyIndex, partial, keepWhatWasStopped) {
   const sessionId = currentSessionId;
+  let brokenChat = messages;
+  const isStillShown = () => currentSessionId === sessionId && messages === brokenChat;
+  const signal = currentTurn ? currentTurn.signal : undefined;
   try {
-    const session = await fetchSession(sessionId);
-    if (!session || currentSessionId !== sessionId) return;
+    const session = await fetchSession(sessionId, signal);
+    if (!session || !isStillShown()) return;
     if (session.running_reply || session.reply_expected) {
       printLine('the connection dropped, following the reply again', 'info');
       setTimeout(() => adoptSession(session), 0);
       return;
     }
-    messages = withPartialText(session.messages || [], replyIndex, partial);
+    messages = brokenChat = withPartialText(session.messages || [], replyIndex, partial);
     await persistSession();
     rerenderInPlace();
   } catch (_) {
+    if (!isStillShown()) return;
+    if (signal && signal.aborted) return keepWhatWasStopped();
     printLine('the connection dropped: this reply will show when the server can be reached again', 'info');
     reconnectLater(sessionId, RECONNECT_ATTEMPTS);
   }

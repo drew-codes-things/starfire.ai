@@ -1,7 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createArtyLink, asArtyTypesIt } = require('../src/artyLink');
+const { createArtyLink, asArtyTypesIt, CONTROL_STEPS } = require('../src/artyLink');
 const TYPED_TEXT_CASES = require('./typed-text-cases.json');
+const STEP_TABLE = require('./control-steps.json');
 const { DEFAULT_SETTINGS } = require('../src/settings');
 const { isProofCall, proofAnswer } = require('./fakeProof');
 
@@ -55,6 +56,9 @@ test('each step maps one to one onto one of Arty\'s computer tools', async () =>
     ['open', { app: 'Discord' }, 'computer_open'],
     ['click', { target: 'the search box' }, 'computer_click'],
     ['click', { x: 10, y: 20.5, button: 'right', double: true }, 'computer_click'],
+    ['drag', { from_target: 'report.pdf', to_target: 'the upload box', to_app: 'Inbox: Mail / Work' }, 'computer_drag'],
+    ['drag', { from_x: 10, from_y: 20.5, to_x: 0, to_y: 100000, moves_window: true }, 'computer_drag'],
+    ['drag', { from_target: 'the slider', to_x: 300, to_y: 40, to_app: 'Mixer', moves_window: false }, 'computer_drag'],
     ['type', { text: 'skype', app: 'Discord' }, 'computer_type'],
     ['key', { keys: 'ctrl+k' }, 'computer_key'],
     ['scroll', { direction: 'down', amount: 3 }, 'computer_scroll'],
@@ -65,7 +69,41 @@ test('each step maps one to one onto one of Arty\'s computer tools', async () =>
   assert.deepEqual(calls.map((call) => call.body), steps.map(([, args, tool]) => ({ tool, arguments: args })));
 });
 
-test('a step that is not one of the six, or has values it does not take, never leaves the app', async () => {
+function fieldsThatAreSet({ limit, choices, rule }) {
+  return Object.fromEntries(Object.entries({ limit, choices, rule }).filter(([, value]) => Boolean(value)));
+}
+
+test('starfire Desktop has exactly the steps and fields of the table the server also uses', () => {
+  const steps = Object.entries(CONTROL_STEPS).map(([action, { tool, required, fields }]) => [action, {
+    tool, required, fields: Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, fieldsThatAreSet(field)])),
+  }]);
+  assert.deepEqual(Object.fromEntries(steps), STEP_TABLE);
+});
+
+test('a drag with half an end, two ways to name one end, or a window that moves into another app never leaves the app', async () => {
+  const { link, calls, order } = build();
+  const wrong = [
+    [{}, /begins.*from_target.*both from_x and from_y/], [{ from_target: 'a' }, /ends.*to_target.*both to_x and to_y/],
+    [{ from_x: 5, to_target: 'b' }, /begins/], [{ from_target: 'a', to_y: 5 }, /ends/],
+    [{ from_target: 'a', from_x: 5, to_target: 'b' }, /begins/], [{ from_target: 'a', to_target: 'b', to_x: 5, to_y: 5 }, /ends/],
+    [{ from_target: 'a', to_target: 'b', to_app: 'Mail', moves_window: true }, /moves the window.*another app/],
+  ];
+  for (const [args, words] of wrong) {
+    const result = await link.controlStep('drag', args);
+    assert.equal(result.reason, 'bad_request', JSON.stringify(args));
+    assert.match(result.error, words, JSON.stringify(args));
+  }
+  assert.deepEqual([calls, order], [[], []]);
+});
+
+test('an older Arty Desktop that does not know a step is said in simple words, and nothing was done', async () => {
+  const { link } = build({ replies: [{ status: 400, body: { error: 'computer_drag is not one of Arty\'s computer tools.' } }] });
+  assert.deepEqual(await link.controlStep('drag', { from_target: 'a', to_target: 'b' }), {
+    ok: false, reason: 'bad_request', error: 'This Arty Desktop does not know this step. A newer Arty Desktop may.',
+  });
+});
+
+test('a step that is not one of the seven, or has values it does not take, never leaves the app', async () => {
   const { link, calls } = build();
   const wrong = [
     ['run_command', { command: 'id' }], ['send_message', { app: 'Discord', to: 'skype', text: 'hi' }], ['screenshot', {}],
@@ -77,6 +115,9 @@ test('a step that is not one of the six, or has values it does not take, never l
     ['click', {}], ['click', { x: 5 }], ['click', { target: 'Send', x: 1, y: 1 }], ['click', { x: -1, y: 1 }],
     ['click', { x: Infinity, y: 1 }], ['click', { x: '5', y: 1 }], ['click', { x: true, y: 1 }], ['click', { x: 1, y: 100001 }],
     ['click', { target: 'Send', button: 'middle' }], ['click', { target: 'Send', double: 'yes' }],
+    ['drag', { from_target: 'x'.repeat(81), to_target: 'b' }], ['drag', { from_target: 'a', to_target: 'b\nc' }],
+    ['drag', { from_target: 'a', to_target: 'b', to_app: 'x'.repeat(81) }], ['drag', { from_target: 'a', to_target: 'b', moves_window: 'yes' }],
+    ['drag', { from_x: -1, from_y: 5, to_target: 'b' }], ['drag', { from_target: 'a', to_x: 5, to_y: 100001 }], ['drag', { target: 'a', to_target: 'b' }],
     ['scroll', { amount: 0 }], ['scroll', { amount: 51 }], ['scroll', { amount: 2.5 }], ['scroll', { direction: 'sideways' }],
     ['apps', null], ['apps', []], ['apps', 'x'], ['apps', Object.create(null)], ['apps', new Map()],
   ];
@@ -237,4 +278,11 @@ test('any other trouble while proving Arty Desktop is a refusal before sending, 
   });
   assert.deepEqual(await link.controlStep('apps', {}), { ok: false, reason: 'not_linked', error: 'Arty Desktop did not prove it is the app you paired with, so nothing was sent.' });
   assert.deepEqual(sent, []);
+});
+
+test('text is measured in characters, as the server and Arty measure it, so an emoji counts once', async () => {
+  const { link, calls } = build({ replies: [ran('Typed it.')] });
+  assert.equal((await link.controlStep('type', { text: '\u{1F600}'.repeat(500) })).ok, true);
+  assert.equal((await link.controlStep('type', { text: '\u{1F600}'.repeat(501) })).reason, 'bad_request');
+  assert.equal(calls.length, 1);
 });

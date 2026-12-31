@@ -22,7 +22,8 @@ function chatPage(messages, putAnswer = { ok: true, kept_answers: [] }) {
     messages, currentSessionId: 'c1', removedAnswers: new Set(), puts: [], printed: [], redrawn: 0,
     localStorage: { setItem: nothing, removeItem: nothing }, els: { output: {} }, prefs: {}, window: {}, performance,
     leavingPage: false, activeSpeaker: null, currentModel: () => null, isTemporaryChat: () => false,
-    currentChatControls: () => ({}), refreshSidebar: nothing, onChatChanged: nothing, takePendingFolderId: () => '',
+    sideChat: null, toolsSwitchedOnHere: new Set(), currentProjectId: () => '',
+    currentChatControls: () => ({}), refreshSidebar: nothing, onChatChanged: nothing, takePendingFolderId: () => '', chosenFolderId: () => '',
     rerenderAll: () => { page.redrawn += 1; }, rerenderInPlace: () => { page.redrawn += 1; }, addKeptAnswers: logic.addKeptAnswers,
     scrollToNewest: nothing, followTheEnd: nothing,
     fetch: async (url, options) => {
@@ -42,7 +43,7 @@ function chatPage(messages, putAnswer = { ok: true, kept_answers: [] }) {
     forgetOpenQuestions: nothing, wasAnswered: () => false,
   };
   vm.createContext(page);
-  ['persistSession', 'assistantMessage', 'streamReply'].forEach(name => vm.runInContext(functionSource(name), page));
+  ['openChat', 'isShown', 'modelAndControls', 'persistSession', 'assistantMessage', 'streamReply'].forEach(name => vm.runInContext(functionSource(name), page));
   return page;
 }
 
@@ -109,11 +110,11 @@ function failingSend(messages, whileSending = () => {}) {
   const page = chatPage(messages);
   const nothing = () => {};
   Object.assign(page, {
-    COMPOSER_MAX_HEIGHT_PX: 200, sideChat: null, crypto: {}, newTurnId: () => 't1',
+    COMPOSER_MAX_HEIGHT_PX: 200, crypto: {}, newTurnId: () => 't1',
     beginTurn: () => ({ turnId: 't1', stopped: false }), clearFollowUps: nothing, showArtyWait: nothing, saveDraft: nothing,
     isFolderOpenHere: () => false, desktopScreenOffered: async () => false, desktopBrowserOffered: async () => false,
-    desktopControlForThisChat: async () => ({}),
-    els: { sendBtn: {}, stopBtn: {}, input: { value: 'typed', style: {}, scrollHeight: 20 }, output: {} },
+    desktopControlForThisChat: async () => ({}), sourceSessionId: () => '', chatOptions: () => ({}), switchedOnToolsField: () => ({}),
+    els: { sendBtn: {}, stopBtn: {}, sysPrompt: { value: '' }, input: { value: 'typed', style: {}, scrollHeight: 20 }, output: {} },
     streamReply: async ({ giveBack }) => { whileSending(page); giveBack(); },
   });
   vm.runInContext(functionSource('sendWhileBusy'), page);

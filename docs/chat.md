@@ -85,6 +85,10 @@ pages found, a page that was read with its site, a file that was changed or made
 name, a look in your notes, mail or memory. On the finished reply the line says
 **Worked for 14s**, and it is there again when you open the chat later.
 
+With Arty the line reads like in Arty's own apps, such as **Searching the web... 4s**: the newest step that runs, thinking
+included, or a step that waits for you while it is the last one. Only its label is shown, never the words searched. A label stays for at least 0.7 seconds,
+but words that Arty takes back leave at once. With no such step it says **Thinking...**.
+
 - The steps come from what really ran, never from what the model writes. A step that failed, was refused or never ended says so.
 - A model behind Arty tells its own steps, see [Arty](arty.md#the-steps-of-a-reply). For every other model starfire
   writes them from the tools it ran.
@@ -96,6 +100,10 @@ name, a look in your notes, mail or memory. On the finished reply the line says
   work, and names the one that runs now. A saved chat keeps at most 2,000 steps, those of its newest replies first. They are saved with the reply, are in the JSON export, and go when
   the reply or the chat is deleted. An import leaves them out. Only the account that owns the chat can read them.
 - Work in a folder through starfire Desktop shows only whether each step was done. The names are in the lines of the chat.
+- **New chat** during a reply frees the box to write in. The reply goes on and is saved in its own chat, where you can open it
+  again; in a temporary chat or a side chat it ends. Work in a folder ends too, because leaving a saved chat closes its folder:
+  what was written by then is kept in that chat, marked as stopped. While **Continue this reply** writes, the box stays busy
+  until it ends, and the added words are saved in the chat they belong to.
 - **Continue this reply**, the compare view, automations and app keys show no steps. A chat saved before this existed has none.
 
 ## Continue in ArtyBox
@@ -228,7 +236,8 @@ refuses that option is asked again without it.
 If a model likely doesn't support tool-calling (or is small enough - under ~3B parameters -
 to be unreliable about *when* to use a tool rather than just answering directly), a banner
 warns you before you enable tools for it, and the backend withholds the tools list from that
-model's requests either way.
+model's requests either way. A model on a server you added is careful until it passed a short check; the
+banner says that in one line. See [tool levels](tools.md#tool-levels-for-local-models).
 
 ## Titles, tags and follow-ups
 

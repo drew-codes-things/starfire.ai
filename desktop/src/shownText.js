@@ -1,4 +1,4 @@
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|(?! )\p{Zs}/u;
+const HIDDEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u303f\ufffc\u{13441}\u{13442}\u{16fe4}\u{1d159}\u{1da7f}\u{1da80}]|(?! )\p{Zs}/u;
 const HIDDEN_RUN = new RegExp(`(?:${HIDDEN.source})+`, 'gu');
 const HIDDEN_RUN_BUT_TABS = new RegExp(`(?:(?!\\t)(?:${HIDDEN.source}))+`, 'gu');
 const HELPER_MARK = /\\(?:(\\)|(x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}))/g;

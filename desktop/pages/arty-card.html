@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+  <title>starfire: Arty asks</title>
+  <link rel="stylesheet" href="pages.css">
+</head>
+<body class="card">
+  <main role="alertdialog" aria-labelledby="title" aria-describedby="doing words sources">
+    <p id="doing" class="card-use"></p>
+    <h1 id="title"></h1>
+    <div id="words" class="card-words" tabindex="0" role="region" aria-label="The exact words of this step" aria-describedby="ends"></div>
+    <p id="ends" class="card-sources" hidden></p>
+    <p id="sources" class="card-sources" hidden></p>
+    <p class="card-hint">Allow covers this one step only. <span id="countdown"></span></p>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <div class="actions">
+      <button id="deny" type="button">Not now</button>
+      <button id="allow" type="button" class="primary" disabled>Allow</button>
+    </div>
+  </main>
+  <script src="arty-card.js"></script>
+</body>
+</html>

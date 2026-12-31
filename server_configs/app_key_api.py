@@ -21,6 +21,8 @@ import auth_routes
 import caller_watch
 import screen_checks
 import content_screen
+import model_activity
+import model_capabilities
 import permissions
 import remote_rules
 import routes
@@ -28,12 +30,15 @@ import user_data
 from app_keys import (EVERY_MODEL, MAX_ENDPOINT_ID_CHARS, MAX_KEY_NAME_CHARS, MAX_MODEL_NAME_CHARS, AppKey,
                       AppKeyError, key_grants)
 from auth import LOCKOUT_SECONDS, LoginLimiter, client_address
+from capped_replies import IDENTITY_ENCODING, ReplyTooLarge, unpacked_pieces
+from chat_options import MAX_CONTEXT_TOKENS
 from chat_stream import (CUT_OFF_KIND, REPLY_TOO_LONG, BrokenOffAfterSending, NeverReachedServer,
                          announce_model_error, failed_connection, failure_facts, stream_chat_once)
 from config import config
 from connection_health import CHECK_EVERY_SECONDS
 from connection_words import CALL_ERRORS
 from generation_quota import GenerationQuota
+from main_model import main_model
 from providers import build_chat_url, build_headers
 from reply_runs import MAX_REPLY_BYTES, MAX_RUNNING_PER_ACCOUNT
 from withheld_messages import MarkedChat, checked_conversation
@@ -58,7 +63,8 @@ MAX_RUNNING_PER_KEY = MAX_RUNNING_PER_ACCOUNT
 KEY_RECHECK_SECONDS = 1.0
 REPLY_DEADLINE_SECONDS = 1200.0
 GIVE_BACK_WITHIN_SECONDS = 5.0
-IDENTITY_ENCODING = "identity"
+BYTES_OF_A_STREAMED_TOKEN = 512
+MAX_STREAMED_REPLY_BYTES = MAX_CONTEXT_TOKENS * BYTES_OF_A_STREAMED_TOKEN
 UPSTREAM_KEY_REFUSED = {401, 403}
 PASSED_ON_STATUSES = {400, 404, 409, 413, 422, 429}
 OPENAI_PROVIDER = "openai"
@@ -77,7 +83,9 @@ ACCOUNT_CHANGED = "account_changed"
 STOPPED = "the app key was revoked or its account was closed, so the reply was stopped"
 UPSTREAM_FAILED = "the model server could not answer this request"
 STARFIRE_FAILED = "starfire could not answer this request"
-TOO_LONG = "the model server's reply was too long, so starfire stopped it"
+WHOLE_REPLY_TOO_LONG = "the model server's reply was too long, so starfire stopped it"
+TOO_LONG = f"{WHOLE_REPLY_TOO_LONG}; a tool call in it is not complete and must not be run"
+CUT_CALL = "the model server's reply ended in the middle of a tool call; that call is not complete and must not be run"
 TOO_SLOW = "the model server took too long, so starfire stopped the reply"
 CALLER_GONE = "the caller went away before the reply was ready"
 CALLER_GONE_STATUS = 499
@@ -274,18 +282,27 @@ def log_outcome(key: AppKey, path: str, model: str, status: int) -> None:
     logger.info("app key %r: %s model %r answered %d", key.name, path, model, status)
 
 
+def default_of(offered: list[tuple]) -> tuple | None:
+    main = main_model()
+    return min((offer for offer in offered if offer[2] == main), default=None,
+               key=lambda offer: (not offer[1].available, not routes._runs_on_a_local_model(offer[0], main)))
+
+
 @openai_router.get("/models")
 async def list_models(request: Request):
     try:
         key = authenticate_for_models(request)
     except ApiRefusal as refusal:
         return refusal_response(refusal)
-    offered = [{"id": public_id(endpoint.id, name), "object": "model", "created": 0, "owned_by": "starfire",
-                "available": state.available}
+    offered = [(endpoint, state, name)
                for endpoint, state in await checked_connections(granted_connections(key)) for name in model_names(state)
                if may_offer(key, endpoint, state, name) and not routes.is_hidden_model(name)]
+    default = default_of(offered)
     log_outcome(key, request.url.path, "", 200)
-    return {"object": "list", "data": offered}
+    return {"object": "list", "data": [
+        {"id": public_id(endpoint.id, name), "object": "model", "created": 0, "owned_by": "starfire",
+         "available": state.available, "default": (endpoint, state, name) == default}
+        for endpoint, state, name in offered]}
 
 
 def is_unicode(text: str) -> bool:
@@ -598,16 +615,21 @@ def upstream_headers(api_key: str | None, base_url: str) -> dict:
 
 async def capped_reply(upstream: httpx.Response) -> bytes:
     content = bytearray()
-    async for chunk in upstream.aiter_bytes():
+    async for chunk in unpacked_pieces(upstream):
         content += chunk
         if len(content) > MAX_REPLY_BYTES or upstream.num_bytes_downloaded > MAX_REPLY_BYTES:
-            raise ApiRefusal(502, TOO_LONG, "upstream_error")
+            raise ApiRefusal(502, WHOLE_REPLY_TOO_LONG, "upstream_error")
     return bytes(content)
 
 
 async def relayed_bytes(upstream: httpx.Response, close, key: AppKey, model: str):
     try:
-        async for chunk in upstream.aiter_bytes():
+        sent = 0
+        async for chunk in unpacked_pieces(upstream):
+            sent += len(chunk)
+            if sent > MAX_STREAMED_REPLY_BYTES:
+                yield sse(error_body(TOO_LONG, "upstream_error"))
+                return
             yield chunk
     except httpx.HTTPError as error:
         logger.warning("app key %r: the model server for %r broke off (%s)", key.name, model, type(error).__name__)
@@ -615,6 +637,11 @@ async def relayed_bytes(upstream: httpx.Response, close, key: AppKey, model: str
         yield sse(error_body(UPSTREAM_FAILED, "upstream_error"))
     finally:
         await close()
+
+
+def checked_as_the_owner(key: AppKey, guarded, pieces, *given):
+    account_of_the_call = user_data.current_user_id.get()
+    return user_data.pieces_as(key.user_id, guarded(user_data.pieces_as(account_of_the_call, pieces), *given))
 
 
 def standard_fields_only(body: dict) -> dict:
@@ -636,8 +663,13 @@ async def forward_whole(endpoint, api_key: str | None, body: dict, key: AppKey) 
                 media_type = upstream.headers.get("content-type", "application/json")
         except CALL_ERRORS as error:
             raise unreachable_upstream(error, key, body["model"]) from error
-    return Response(screen_checks.guarded_openai_whole(content, screen_checks.reply_context(body["messages"]),
-                                                      screen_checks.request_of(body["messages"])), media_type=media_type)
+    try:
+        with user_data.run_as(key.user_id):
+            checked = await screen_checks.checked_openai_whole(content, screen_checks.reply_context(body["messages"]),
+                                                               screen_checks.request_of(body["messages"]))
+    except ReplyTooLarge as error:
+        raise ApiRefusal(502, WHOLE_REPLY_TOO_LONG, "upstream_error") from error
+    return Response(checked, media_type=media_type)
 
 
 async def opened_upstream(client: httpx.AsyncClient, endpoint, api_key: str | None, body: dict,
@@ -668,9 +700,12 @@ async def forward_stream(endpoint, api_key: str | None, body: dict, key: AppKey,
         await close()
         raise refused_upstream(upstream, key, body["model"], sent_at)
     cleanups.append(close)
-    guarded = screen_checks.guarded_openai_stream(relayed_bytes(upstream, close, key, body["model"]),
-                                                 screen_checks.reply_context(body["messages"]),
-                                                 screen_checks.request_of(body["messages"]), body["model"])
+    guarded = checked_as_the_owner(key, screen_checks.guarded_openai_stream,
+                                   relayed_bytes(upstream, close, key, body["model"]),
+                                   screen_checks.reply_context(body["messages"]),
+                                   screen_checks.request_of(body["messages"]), body["model"],
+                                   MAX_REPLY_BYTES, sse(error_body(TOO_LONG, "upstream_error")),
+                                   sse(error_body(CUT_CALL, "upstream_error")))
     return StreamingResponse(while_the_account_allows(guarded, key),
                              media_type=upstream.headers.get("content-type", "text/event-stream"),
                              headers={"Cache-Control": "no-cache"})
@@ -884,6 +919,45 @@ async def without_blocked_messages(messages: list[dict], tools, key: AppKey) -> 
     return (messages, checked.refusal.reason) if checked.refusal else (checked.messages, "")
 
 
+TOOLS_LEFT_OUT_HEADER = "X-Starfire-Tools-Left-Out"
+TOOL_FIELDS = frozenset({"tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"})
+
+
+def tools_that_only_look(endpoint, key: AppKey) -> frozenset[str]:
+    of_the_app = getattr(key, "client_tools_that_only_look", frozenset())
+    if not remote_rules.applies_to(endpoint, routes._all_endpoints):
+        return of_the_app
+    return of_the_app | remote_rules.allowed_tools(set(model_capabilities.TOOLS_THAT_ONLY_LOOK_UP))
+
+
+def within_the_level(body: dict, tier: str, only_look: frozenset[str]) -> dict:
+    if tier not in (model_capabilities.NONE, model_capabilities.CAREFUL):
+        return body
+    usable = only_look if tier == model_capabilities.CAREFUL else frozenset()
+    kept = [tool for tool in body.get("tools") or [] if tool["function"]["name"] in usable]
+    without_tools = {name: value for name, value in body.items() if name not in TOOL_FIELDS}
+    return {**without_tools, "tools": kept} if kept else without_tools
+
+
+def note_the_reply(endpoint, model: str, cleanups: list) -> None:
+    end = model_activity.activity.begin(endpoint.base_url, model)
+
+    async def ended() -> None:
+        end()
+    cleanups.append(ended)
+
+
+async def answer_at_the_level(endpoint, model: str, own_tools: bool, asked: dict, key: AppKey, request: Request,
+                              cleanups: list) -> Response:
+    note_the_reply(endpoint, model, cleanups)
+    tier = routes._tool_tier(endpoint, model)
+    body = within_the_level(asked, tier, tools_that_only_look(endpoint, key))
+    response = await answer(endpoint, model, own_tools, body, key, request, cleanups)
+    if body is not asked and TOOL_FIELDS & asked.keys():
+        response.headers[TOOLS_LEFT_OUT_HEADER] = tier
+    return response
+
+
 async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey, request: Request,
                  cleanups: list) -> Response:
     api_key = routes._api_key_for(endpoint.id, endpoint.provider)
@@ -891,8 +965,9 @@ async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey,
     sent = {**({**standard_fields_only(body), **own_tools_fields} if own_tools else body), "model": model}
     sent["messages"], blocked = await without_blocked_messages(sent["messages"], sent.get("tools"), key)
     said = plain_text_messages(sent["messages"])
-    declined = blocked or await screen_checks.declined_request(model, said,
-                                                   arty_checks_it=remote_rules.applies_to(endpoint, routes._all_endpoints))
+    with user_data.run_as(key.user_id):
+        declined = blocked or await screen_checks.declined_request(model, said,
+                                                       arty_checks_it=remote_rules.applies_to(endpoint, routes._all_endpoints))
     rules = None if declined else await arty_rules(endpoint, model, sent, key)
     if not declined and rules is None and endpoint.provider == OPENAI_PROVIDER:
         return await forward_as_is(endpoint, api_key, sent, key, request, cleanups)
@@ -900,12 +975,12 @@ async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey,
     if declined:
         events = declined_events(declined)
     elif rules is None:
-        events = content_screen.guarded_events(translated_events(endpoint, api_key, sent, model),
-                                            screen_checks.reply_context(said), screen_checks.request_of(said))
+        events = checked_as_the_owner(key, content_screen.guarded_events, translated_events(endpoint, api_key, sent, model),
+                                      screen_checks.reply_context(said), screen_checks.request_of(said))
     elif rules.declined:
         events = declined_events(rules.declined)
     else:
-        events = content_screen.guarded_events(remote_rules.without_em_dashes_in_events(
+        events = checked_as_the_owner(key, content_screen.guarded_events, remote_rules.without_em_dashes_in_events(
             remote_rules.without_rules_text_in_events(translated_events(endpoint, api_key, under_arty_rules(sent, rules, key), model),
                                                       remote_rules.rules_text(rules, caller_of(sent, key).everything(),
                                                                               remote_rules.earlier_replies(sent["messages"])))),
@@ -922,7 +997,7 @@ async def answer_counted(endpoint, model: str, own_tools: bool, body: dict, key:
     take_replies(key)
     started_at = time.monotonic()
     try:
-        return await answer(endpoint, model, own_tools, body, key, request, cleanups)
+        return await answer_at_the_level(endpoint, model, own_tools, body, key, request, cleanups)
     except ApiRefusal as refusal:
         if refusal.gives_back_reply:
             ledger_of(key).give_back_reply(key.id)

@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+### Changed
+- **Suggestions on a phone**: the four suggestions of a new chat are one row of small buttons above the message box,
+  swiped sideways, and the box sits at the bottom. A low page, such as a phone held sideways, has no suggestions. A computer
+  looks as before.
+
 ### Added
+- **Tool levels for every model**: a local model, or one on an address added by hand, now only looks things up, and each change
+  waits for approval, until it passed a short check of made-up questions. What such a server says about a model (name, size) can
+  lower its level but never raise it. App keys, Desktop folders and scheduled tasks follow the same level. OpenAI, Anthropic and
+  Ollama Cloud keep all tools without a check. The check starts by itself only on a home address without a key; the others wait
+  for a button under **Settings > Connections**, where admins also see the results. See
+  [tool levels](docs/tools.md#tool-levels-for-local-models).
+- **Dragging on your PC**: `control_my_pc` has a `drag` step for files, sliders, selections and windows, also into another
+  window. Arty Desktop asks every time and names both places. An Arty Desktop without the tool refuses the step, and the
+  chat says so. See [Control your PC](desktop/README.md#6b-control-your-pc).
 - **Team channels**: **Channels** in the sidebar holds places where the accounts of a starfire write to each other, in
   threads, with files, search, unread counts and mute. A model answers only when it is addressed by its name, with the
   channel's own model and instructions; it sees only that channel and has no tools. Channels are private or open, have an
@@ -25,7 +39,8 @@
 - **The steps of a reply**: a line above a reply names the step that runs now and says how long it has been worked on, and
   opens a **Summary** of each step that really ran: searches with their words, pages with their site, files and connected
   tools with their name, and what failed or was refused. It stays with the saved
-  reply and is in the JSON export. Arty tells its own steps. See [chat](docs/chat.md#the-steps-of-a-reply).
+  reply and is in the JSON export. Arty tells its own steps, and its line reads like in Arty's own apps, such as
+  "Searching the web... 4s". See [chat](docs/chat.md#the-steps-of-a-reply).
 - **Continue in ArtyBox**: with an ArtyBox address set by an admin under **Settings > Connections**, a chat has a button that
   hands its visible words to ArtyBox in a new tab, only after a click. Off by default. See
   [chat](docs/chat.md#continue-in-artybox).
@@ -35,6 +50,11 @@
 - **Source numbers**: replies that use your documents, web search or deep research cite passages as `[n]`; select a
   number to see that passage highlighted, with a PDF opened at its page, and whether the source has since changed or
   been deleted. Uploaded PDFs are now kept (they count towards the document storage limit).
+- **starfire Desktop: a switch for Arty**: the first part of one desktop app. **Arty on this computer** in the desktop
+  settings will fetch and run Arty's voice, small window and screen control, with one tray icon and no pairing code. It
+  is off by default and this version has no voice parts to fetch yet, which the switch says. The setup with an app key,
+  the Allow card for each step and the small window with what was heard are ready for it. See
+  [One desktop app](docs/one-desktop-app.md).
 - **starfire Desktop: work on a folder on this computer**: the plus menu opens a folder you pick, and the chat's own
   model, local or online, can then read, search and edit its files and run commands there. The work is done by ArtyCode,
   which has to be installed on that computer, under its allow, ask and deny rules and its sandbox. Every command and every edit waits for **Allow once**
@@ -104,13 +124,43 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **Long answers no longer hold up everybody else**: the check that no answer crosses the line about minors reads a long text
+  in a process of its own, about two to three times as fast, and other chats go on meanwhile, without waiting for the long
+  texts of somebody else. An answer too long to be checked is refused in plain words. A tool call for an app waits for that check
+  whatever comes in between, and the app is told when the call was cut or the connection broke. See [long answers](docs/data-and-security.md#long-answers-and-the-check).
+- **New chat during "Continue this reply"**: the added words are saved in their own chat, and no empty chat is made. In a
+  temporary or side chat the continuation ends.
+- **A dropped connection**: **New chat** frees the box even while the old chat is still being loaded again.
+- **Starting starfire**: only `python server.py` still installs missing packages by itself, no longer every import of the server.
+- **Stop while a dropped reply is loaded again**: what was already written stays in the chat, marked as stopped.
+- **Small answers that fill the memory**: an answer of another server is now also refused when it holds far more values than
+  an ordinary one, before it is read as JSON. Answers of ComfyUI and Arty may be 8 MB, one line of a chat and all tool calls
+  of a reply 8 MB, an answer with a picture 24 MB, plain text of an MCP server about 40 MB. A tool answer that is too big fails
+  only its own call and says so. An app is told not to run a tool call from a reply that was stopped or ended in the middle.
+- **Cut tool calls**: a tool call whose arguments were cut off is no longer run without them; the chat says that it did not run.
+- **Answers that drip in**: what a person waits for ends after 30 seconds, making a picture or sound after its own limit (speech ten minutes).
+  Downloads and long chats that still make progress have no such limit.
+- **Endless answers of other servers**: pictures and result pages of a search, MCP servers and their sign-in pages, ComfyUI,
+  and voice and checkpoint downloads are now read up to a limit too, and the text sent along with a redirect is not read at
+  all. In a streamed app reply, tool calls count towards the 8 MB that may wait in memory until the reply ends.
+- **Endless answers of a model server**: every answer, model list and error text is now read up to a limit.
+  Replies are asked for unpacked; one packed with gzip all the same is unpacked in small pieces up to that limit, and any
+  other packing is refused unread. A streamed app reply may be 1 GB long, of which at most 8 MB may wait to be passed on.
+- **Folders in the chat list**: a new chat stays in the folder it was started in, also when another is begun while it is first
+  saved.
+- **starfire Desktop folders**: a reply that ends because you left its chat is marked as stopped.
+- **New chat during a reply**: the box to write in no longer stays locked, and nothing of the old reply shows in the new chat. The
+  reply goes on and is saved in its own chat.
 - **Every page tried in a browser at phone, tablet and desktop width**: a chat opens at its end and stays there when it
   is rated; connection failures and unreadable files are explained in plain words; buttons say which field is empty
   instead of doing nothing; a member no longer sees tools that only run for an admin; the model access window keeps the
   focus; and on phones, cut words, covered buttons and small touch targets are fixed. Coming back to a page no longer
   moves someone who reads far above. Text files with a few stray bytes and UTF-16 or UTF-32 text are read.
 - **Names of accounts**: a name with half of a character no longer stops the list of accounts and the channels; it is refused,
-  and one that is already stored is shown with a replacement character. Admins can rename an account.
+  and one that is already stored is shown with a replacement character. Admins can rename an account. A rename is logged, a new
+  name may not hold hidden characters or ones that turn text round, your own new name shows at once, and admins see email
+  addresses where channel members are chosen. A damaged name no longer stops a restore or a list of app keys or passkeys.
+  New email addresses follow the rule of names, and a backup whose damaged ids or addresses would collide is refused.
 - **Keys and connection errors**: a key with a line break in it no longer reaches the log, a certificate that isn't
   trusted is named as the reason, only admins read host names in chat errors, and an app key gets its reply back whenever
   nothing was sent, on every kind of connection.

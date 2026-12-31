@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from contextlib import AsyncExitStack
 
@@ -9,6 +10,8 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from capped_replies import (IDENTITY_ENCODING, MAX_JSON_REPLY_BYTES, MAX_LONG_REPLY_BYTES, CountedEvents, CountedStream,
+                            ReplyTooLarge, cap_the_body)
 from connection_words import connection_reason
 from logging_setup import logged_address, with_logged_addresses
 from mcp_servers_store import with_url_credentials_hidden, without_url_credentials
@@ -18,10 +21,15 @@ logger = logging.getLogger(__name__)
 CONNECT_TIMEOUT_S = 45
 TOOL_CALL_TIMEOUT_S = 60
 CLOSE_TIMEOUT_S = 10
+HTTP_TIMEOUT = httpx.Timeout(30.0, read=300.0)
 REMOTE_TRANSPORTS = ("http", "sse")
 SIGNED_IN_TRANSPORT = "http"
 JSONRPC_CONNECTION_CLOSED = -32000
 CONNECTION_CLOSED_MESSAGE = "Connection closed"
+EVENT_STREAM = "text/event-stream"
+JSONRPC_INTERNAL_ERROR = -32603
+TOO_BIG = "the answer of the MCP server was too big for starfire to read"
+MEMORY_FOR_MCP_VALUES = 60 * 1024 * 1024
 COMMAND_NOT_FOUND = "this command was not found on the server"
 CLOSED_STREAM_ERRORS = (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
 
@@ -67,6 +75,48 @@ def _is_closed_connection(error: BaseException) -> bool:
 
 def _is_error_result(result) -> bool:
     return bool(getattr(result, "is_error", False) or getattr(result, "isError", False))
+
+
+def _id_of_the_call(answer: httpx.Response):
+    try:
+        asked = json.loads(answer.request.content)
+    except (ValueError, RuntimeError):
+        return None
+    return asked.get("id") if isinstance(asked, dict) else None
+
+
+class _FailsOneCallWhenTooBig(httpx.AsyncByteStream):
+
+    def __init__(self, counted: CountedStream, call_id, as_an_event: bool):
+        self.counted, self.call_id, self.as_an_event = counted, call_id, as_an_event
+
+    async def __aiter__(self):
+        try:
+            async for piece in self.counted:
+                yield piece
+        except ReplyTooLarge as error:
+            logger.warning("%s: %s", TOO_BIG, error)
+            refusal = json.dumps({"jsonrpc": "2.0", "id": self.call_id,
+                                  "error": {"code": JSONRPC_INTERNAL_ERROR, "message": TOO_BIG}})
+            yield (f"data: {refusal}\n\n" if self.as_an_event else refusal).encode()
+
+    async def aclose(self) -> None:
+        await self.counted.aclose()
+
+
+async def _cap_what_is_kept_whole(answer: httpx.Response) -> None:
+    is_an_event_stream = answer.headers.get("content-type", "").lower().startswith(EVENT_STREAM) and answer.is_success
+    counted, max_bytes = (CountedEvents, MAX_JSON_REPLY_BYTES) if is_an_event_stream else (CountedStream, MAX_LONG_REPLY_BYTES)
+    cap_the_body(answer, counted, max_bytes, MEMORY_FOR_MCP_VALUES)
+    call_id = _id_of_the_call(answer)
+    if call_id is not None:
+        answer.stream = _FailsOneCallWhenTooBig(answer.stream, call_id, is_an_event_stream)
+
+
+def _capped_client(headers: dict[str, str] | None = None, timeout=None, auth: httpx.Auth | None = None) -> httpx.AsyncClient:
+    limits = httpx.Timeout(**timeout.as_dict()) if timeout else HTTP_TIMEOUT
+    return httpx.AsyncClient(headers={**(headers or {}), "Accept-Encoding": IDENTITY_ENCODING}, auth=auth, timeout=limits,
+                             follow_redirects=True, event_hooks={"response": [_cap_what_is_kept_whole]})
 
 
 def _tool_list(result) -> list[dict]:
@@ -125,11 +175,11 @@ class McpManager:
 
         async def open_streams(stack: AsyncExitStack):
             if transport == "http":
-                client = httpx.AsyncClient(headers=headers or {}, auth=auth, follow_redirects=True,
-                                           timeout=httpx.Timeout(30.0, read=300.0))
+                client = _capped_client(headers, auth=auth)
                 await stack.enter_async_context(client)
                 return await stack.enter_async_context(streamable_http_client(url, http_client=client))
-            return await stack.enter_async_context(sse_client(url, headers=headers or None))
+            return await stack.enter_async_context(sse_client(url, headers=headers or None,
+                                                              httpx_client_factory=_capped_client))
 
         try:
             return await self._start_serving(server_id, open_streams,

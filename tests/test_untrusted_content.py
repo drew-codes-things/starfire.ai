@@ -347,7 +347,7 @@ def test_the_page_marks_a_reply_that_read_untrusted_content_and_sends_that_mark_
     with open(os.path.join(ROOT, "static", "chatSend.js"), encoding="utf-8") as f:
         sender = f.read()
     assert "obj.untrusted_read" in sender and "message.untrustedRead = true" in sender
-    assert "earlier_untrusted_content: sideChatContext(sideChat, messages).some(m => m.untrustedRead === true)" in sender
+    assert "earlier_untrusted_content: sideChatContext(chat.sideChat, chat.messages).some(m => m.untrustedRead === true)" in sender
 
 
 LONG_HARMLESS_BODY = "Thanks for the lovely afternoon. " * 160

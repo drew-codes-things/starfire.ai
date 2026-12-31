@@ -25,7 +25,7 @@ import user_data
 from atomic_io import ProcessLock, StoreBusy, atomic_write_json, json_kept_in_place
 from config import config
 from withheld_store import MarksUnreadable
-from writable_text import require_writable, with_whole_texts
+from writable_text import holds_only_emoji_joins, holds_unseen, require_writable, with_whole_texts, without_unseen
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,9 @@ LOGIN_ATTEMPT_WINDOW_SECONDS = 60
 WRONG_CURRENT_PASSWORD = "your current password is wrong"
 LOGIN_PAGE = "/login.html"
 SETUP_PAGE = "/setup.html"
+UNSEEN_IN_NAME = ("that name or email address holds a character nobody sees or one that turns the text round; type it "
+                  "without it")
+JOINED_EMOJI_IN_NAME = "joined emoji cannot be used in names; use single emoji instead"
 PUBLIC_PATHS = frozenset({LOGIN_PAGE, "/login.js", "/loginNext.js", "/style.css", "/vendor/fonts.css", "/manifest.webmanifest",
                           "/sw.js", "/offline.html", "/homeScreenLogic.js", "/homeScreen.js", "/api/auth/login",
                           "/api/auth/status", "/api/health",
@@ -181,6 +184,18 @@ def _deletable_among(users: list[User], user_id: str) -> User | None:
     return target
 
 
+def _require_readable_address(email: str) -> None:
+    require_writable(email)
+    if holds_unseen(email):
+        raise AccountError(UNSEEN_IN_NAME)
+
+
+def _require_readable_name(name: str) -> None:
+    require_writable(name)
+    if holds_unseen(name):
+        raise AccountError(JOINED_EMOJI_IN_NAME if holds_only_emoji_joins(name) else UNSEEN_IN_NAME)
+
+
 def normalise_email(email: str) -> str:
     return email.strip().lower()
 
@@ -255,6 +270,8 @@ class UserStore:
             raise AccountError("that name is too long")
         self._require_known_role(role)
         check_new_password(password, password)
+        _require_readable_address(email)
+        _require_readable_name(name.strip())
         with self._lock:
             users = self.list()
             if any(u.email == email for u in users):
@@ -271,12 +288,16 @@ class UserStore:
             self._require_known_role(role)
         if name is not None and len(name) > MAX_FIELD_CHARS:
             raise AccountError("that name is too long")
+        if name is not None:
+            _require_readable_name(name.strip())
         with self._lock:
             users = self.list()
             target = next((u for u in users if u.id == user_id), None)
             if not target:
                 raise AccountError("no such account")
             if name is not None:
+                if not name.strip():
+                    _require_readable_address(target.email)
                 target.name = name.strip() or target.email
             if role is not None:
                 target.role = role
@@ -312,6 +333,8 @@ class UserStore:
         if len(name) > MAX_FIELD_CHARS:
             raise AccountError("that name is too long")
         check_new_password(password, confirm)
+        _require_readable_address(email)
+        _require_readable_name(name.strip())
         with self._lock:
             if self.list():
                 raise AccountError("an account already exists - log in instead")
@@ -361,8 +384,11 @@ class UserStore:
         with self._lock:
             users = self.list()
             existing = next((u for u in users if u.email == email), None)
+            if existing is None:
+                _require_readable_address(email)
+            require_writable(name)
             user = User(id=existing.id if existing else uuid.uuid4().hex, email=email,
-                        name=name.strip() or email, role=role, password_hash=password_hash,
+                        name=without_unseen(name).strip() or email, role=role, password_hash=password_hash,
                         disabled=bool(existing and existing.disabled))
             users = [u for u in users if u.email != email] + [user]
             self._write(users)

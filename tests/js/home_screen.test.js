@@ -55,6 +55,12 @@ test('an open keyboard leaves the height above it, and nothing else counts as a 
   assert.equal(logic.heightAboveKeyboard(844, { height: 254, scale: 2 }), 508);
 });
 
+test('a keyboard that leaves less than 500 pixels makes a low page, and no keyboard never does', () => {
+  assert.equal(logic.isLowAboveKeyboard(499), true);
+  assert.equal(logic.isLowAboveKeyboard(500), false);
+  assert.equal(logic.isLowAboveKeyboard(0), false);
+});
+
 test('an access page is told apart from a server that is down', () => {
   const answer = (status, type = 'basic', contentType = 'application/json') => ({ status, type, contentType });
   assert.equal(logic.isAccessPage(answer(0, 'opaqueredirect', '')), true);

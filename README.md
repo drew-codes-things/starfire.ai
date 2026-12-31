@@ -109,6 +109,7 @@ The [feature list](docs/features.md) has the rest.
 | [Plugins](docs/plugins.md) | Small files that change what a chat sends or what a reply shows |
 | [Email](docs/email.md) | IMAP and SMTP mail |
 | [Arty, Arty CLI and starfire.ai](docs/arty.md) | How the three projects link together |
+| [One desktop app](docs/one-desktop-app.md) | How Arty Desktop moves into starfire Desktop, and what keeps the page away from the microphone, screen and mouse |
 | [Backup and restore](docs/backup.md) | Downloading and restoring the data folder |
 | [Configuration](docs/configuration.md) | Every environment variable |
 | [Data and security](docs/data-and-security.md) | What is stored where and how |

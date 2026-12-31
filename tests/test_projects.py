@@ -37,7 +37,7 @@ from model_endpoints import ModelEndpointStore
 from project_store import ProjectFiles, ProjectStore
 from test_citations import paragraph, passage_of, pdf_of
 
-pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
+pytestmark = pytest.mark.usefixtures("unreadable_model_lists", "every_model_passed_the_check")
 
 PASSWORD = "correct horse battery staple"
 HEADERS = {"X-Starfire-Client": "1"}
@@ -323,6 +323,16 @@ def test_a_model_with_its_own_memory_cannot_answer_in_a_project(sam, endpoint, m
     assert model.asked == []
     assert say(sam, endpoint, "hello", new_chat(sam)).status_code == 200
     assert model.asked
+
+
+def test_a_model_without_a_check_gets_no_connected_server_in_or_out_of_a_project(sam, endpoint, model, monkeypatch, no_model_was_checked):
+    offered = []
+    monkeypatch.setattr(routes.mcp_manager, "is_connected", lambda server_id: True)
+    monkeypatch.setattr(agent_loop.mcp_manager, "get_all_openai_schemas", lambda server_ids: offered.append(set(server_ids)) or [])
+    for chat in (new_chat(sam, new_project(sam, "Alpha")), new_chat(sam)):
+        assert say(sam, endpoint, "hello", chat, enabled_mcp_servers=["other"]).status_code == 200
+    assert not any(offered)
+    assert len(model.asked) == 2
 
 
 def test_the_shared_memory_server_is_left_out_of_project_chats(sam, endpoint, model, monkeypatch):

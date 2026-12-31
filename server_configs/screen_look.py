@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from capped_replies import MAX_JSON_REPLY_BYTES, asked_with_a_cap
 from chat_stream import stream_chat_once
 from providers import _detect_provider, _ollama_api_root, build_headers
 
@@ -194,10 +195,11 @@ async def ollama_capabilities(base_url: str, api_key: str | None, model: str) ->
     url = _ollama_api_root(base_url) + "/show"
     try:
         async with httpx.AsyncClient(timeout=CAPABILITIES_TIMEOUT_SECONDS) as client:
-            answer = await client.post(url, headers=build_headers(api_key, base_url), json={"model": model})
+            answer = await asked_with_a_cap(client, "POST", url, headers=build_headers(api_key, base_url),
+                                            max_bytes=MAX_JSON_REPLY_BYTES, json={"model": model})
         answer.raise_for_status()
         capabilities = answer.json().get("capabilities")
-    except (httpx.HTTPError, ValueError, AttributeError) as problem:
+    except (httpx.HTTPError, ValueError, AttributeError, RecursionError) as problem:
         logger.info("could not read what %s can do, going by its name: %s", model, problem)
         return None
     if not isinstance(capabilities, list) or not all(isinstance(item, str) for item in capabilities):

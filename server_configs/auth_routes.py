@@ -5,7 +5,7 @@ from collections.abc import Iterator
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from auth import (ACCOUNT_LOCKOUT_SECONDS, ACCOUNT_MAX_FAILED_LOGINS, LOGIN_ATTEMPT_WINDOW_SECONDS,
                   LOGIN_ATTEMPTS_PER_ADDRESS, MAX_FIELD_CHARS, SESSION_COOKIE, WRONG_CURRENT_PASSWORD,
@@ -25,7 +25,7 @@ from atomic_io import StoreBusy
 from channel_store import Channel, ChannelIsShared, ChannelStore, NoSuchChannel, OpenChannel
 from config import config
 from passkeys import PasskeyStore, end_every_sign_in
-from writable_text import WritableBody
+from writable_text import WRONG_FORM, FormCheckedBody, WritableBody
 
 router = APIRouter(prefix="/api/auth")
 users = UserStore(config.data_dir)
@@ -70,28 +70,34 @@ class PasswordRequest(WritableBody):
     confirm: str
 
 
-class NewUserRequest(WritableBody):
+class NewUserRequest(FormCheckedBody):
     email: str
     name: str = ""
     password: str
     role: str = "user"
 
 
-class UpdateUserRequest(WritableBody):
+class UpdateUserRequest(FormCheckedBody):
     name: str | None = None
     role: str | None = None
     disabled: bool | None = None
 
+    @model_validator(mode="after")
+    def _changes_something(self):
+        if self.name is None and self.role is None and self.disabled is None:
+            raise HTTPException(400, WRONG_FORM)
+        return self
 
-class ResetPasswordRequest(WritableBody):
+
+class ResetPasswordRequest(FormCheckedBody):
     password: str
 
 
-class DeleteUserRequest(WritableBody):
+class DeleteUserRequest(FormCheckedBody):
     channels: dict[str, str] = Field(default_factory=dict)
 
 
-class NewOwnerRequest(WritableBody):
+class NewOwnerRequest(FormCheckedBody):
     account: str
 
 
@@ -106,6 +112,10 @@ def managing(request: Request):
 HOLDS_MORE = "that account holds"
 GIVES_MORE = "that would give"
 ONLY_AN_ADMIN_SETTLES = "only an admin can give channels to a new owner or delete them for their owner"
+
+
+def _quoted_for_log(name: str) -> str:
+    return repr(name) if len(name) <= MAX_FIELD_LENGTH else f"{name[:MAX_FIELD_LENGTH]!r} (cut)"
 
 
 def reachable(actor: access.Actor, user_id: str) -> User | None:
@@ -292,6 +302,9 @@ def update_user(user_id: str, body: UpdateUserRequest, request: Request):
             raise HTTPException(status_code=404 if "no such" in str(error) else 400, detail=str(error))
         if user.disabled:
             _end_everything_open(user.id)
+        if user.name != before.name:
+            actor.record("renamed account %s from %s to %s", user.id, _quoted_for_log(before.name),
+                         _quoted_for_log(user.name))
         if user.role != before.role:
             actor.record("changed account %s from role %s to %s", user.id, before.role, user.role)
             account_work.end_what_lost_its_rights()

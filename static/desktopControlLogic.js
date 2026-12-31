@@ -1,7 +1,7 @@
 'use strict';
 
 const CONTROL_FAILURE_REASONS = new Set(['declined', 'timed_out', 'abandoned', 'busy', 'bad_request', 'unavailable', 'not_running', 'not_linked', 'failed']);
-const CONTROL_ACTIONS = new Set(['apps', 'open', 'click', 'type', 'key', 'scroll']);
+const CONTROL_ACTIONS = new Set(['apps', 'open', 'click', 'drag', 'type', 'key', 'scroll']);
 const CONTROL_MAX_DETAIL_CHARS = 300;
 const CONTROL_MAX_RESULT_CHARS = 4000;
 const CONTROL_MAX_SHOWN_CHARS = 60;
@@ -13,10 +13,21 @@ function controlShown(value) {
   return text.length > CONTROL_MAX_SHOWN_CHARS ? `${text.slice(0, CONTROL_MAX_SHOWN_CHARS - 3)}...` : text;
 }
 
+function dragEndShown(target, x, y) {
+  return typeof target === 'string' ? controlShown(target) : `${x}, ${y}`;
+}
+
+function dragTitle(args) {
+  const places = `from ${dragEndShown(args.from_target, args.from_x, args.from_y)} to ${dragEndShown(args.to_target, args.to_x, args.to_y)}`;
+  if (args.moves_window === true) return `move a window by dragging ${places}`;
+  return typeof args.to_app === 'string' ? `drag ${places} in ${controlShown(args.to_app)}` : `drag ${places}`;
+}
+
 function controlStepTitle(action, args) {
   if (action === 'apps') return 'list your open windows';
   if (action === 'open') return `open ${controlShown(args.app)}`;
   if (action === 'click') return typeof args.target === 'string' ? `click ${controlShown(args.target)}` : `click at ${args.x}, ${args.y}`;
+  if (action === 'drag') return dragTitle(args);
   if (action === 'type') return `type "${controlShown(args.text)}"`;
   if (action === 'key') return `press ${controlShown(args.keys)}`;
   return `scroll ${controlShown(args.direction) || 'down'}`;

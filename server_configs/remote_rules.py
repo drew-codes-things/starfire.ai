@@ -15,6 +15,7 @@ from fastapi import HTTPException
 import arty_devices
 import content_screen
 import private_text
+from capped_replies import parsed_json
 from config import config
 from model_access import matches_any
 
@@ -150,8 +151,14 @@ def is_home_name(host: str) -> bool:
     return "." not in host or host.endswith(HOME_NAME_SUFFIXES)
 
 
+def leads_through_a_tunnel(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return isinstance(address, ipaddress.IPv6Address) and bool(address.sixtofour or address.teredo)
+
+
 def is_home_address(text: str) -> bool:
     address = ipaddress.ip_address(text)
+    if leads_through_a_tunnel(address):
+        return False
     return address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified
 
 
@@ -239,7 +246,7 @@ def parsed_arguments(arguments):
     if not isinstance(arguments, str):
         return arguments if arguments is not None else {}
     try:
-        return json.loads(arguments)
+        return parsed_json(arguments)
     except (ValueError, RecursionError):
         return arguments
 
@@ -424,10 +431,6 @@ def system_with_rules(rules: ArtyRules, *notes: str | None) -> str:
                                          if note and note.strip())])
 
 
-def checked_reply(text: str, messages: list[dict]) -> str:
-    return without_em_dashes(content_screen.declined_reply(text, conversation_text(messages), latest_request(messages)) or text)
-
-
 LINE_LEAD = r"[ \t>]*"
 FENCED_CODE = (r"^" + LINE_LEAD + r"(?P<fence>`{3,}|~{3,}).*?(?:\n" + LINE_LEAD
                + r"(?P=fence)[`~]*[ \t\r]*(?=\n|\Z)|\Z)")
@@ -469,7 +472,7 @@ def is_json_reply(text: str) -> bool:
     if not text.lstrip(JSON_WHITESPACE).startswith(JSON_OPENERS):
         return False
     try:
-        json.loads(text)
+        parsed_json(text)
     except (ValueError, RecursionError):
         return False
     return not has_a_long_json_string(text)

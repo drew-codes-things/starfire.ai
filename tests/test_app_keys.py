@@ -51,6 +51,7 @@ REMOTE_A_KEY = "llama-server-key-for-tests"
 LISTED = ["remote-model-a", "other-model", "example-9b-abl"]
 BRAIN_URL = "https://brain.example.com/v1"
 BRAIN_LISTED = ["Arty", "solo/plain:latest"]
+LOCAL_URL = "http://192.168.7.9:8080/v1"
 OTHER_URL = "https://local.example.com/v1"
 NESTED_TOO_DEEP = json.loads("[" * 80 + "]" * 80)
 PROMPT = "a private question about the garden"
@@ -311,8 +312,68 @@ def test_v1_models_ids_name_their_connection(app, admin, remote_a):
     listed = outside(app).get("/v1/models", headers=bearer(secret))
     assert listed.status_code == 200
     assert listed.json() == {"object": "list", "data": [
-        {"id": f"{remote_a['id']}/remote-model-a", "object": "model", "created": 0, "owned_by": "starfire", "available": True},
-        {"id": f"{remote_a['id']}/other-model", "object": "model", "created": 0, "owned_by": "starfire", "available": True}]}
+        {"id": f"{remote_a['id']}/remote-model-a", "object": "model", "created": 0, "owned_by": "starfire", "available": True,
+         "default": False},
+        {"id": f"{remote_a['id']}/other-model", "object": "model", "created": 0, "owned_by": "starfire", "available": True,
+         "default": False}]}
+
+
+def defaults_in(app, secret):
+    listed = outside(app).get("/v1/models", headers=bearer(secret)).json()["data"]
+    assert all(isinstance(entry["default"], bool) for entry in listed)
+    return [entry["id"] for entry in listed if entry["default"]]
+
+
+@pytest.fixture
+def main_is_other_model(monkeypatch):
+    monkeypatch.setattr(config, "task_model", "other-model")
+
+
+def test_v1_models_marks_the_model_starfire_uses_first(app, admin, remote_a, main_is_other_model):
+    assert defaults_in(app, make_key(admin)["key"]) == [model_id("other-model")]
+
+
+def test_v1_models_marks_none_without_a_main_model(app, admin, remote_a, monkeypatch):
+    monkeypatch.setattr(config, "task_model", "")
+    assert defaults_in(app, make_key(admin)["key"]) == []
+
+
+def test_a_main_model_outside_the_key_is_neither_marked_nor_named(app, admin, remote_a, main_is_other_model):
+    secret = make_key(admin, grants=[{"endpoint_id": remote_a["id"], "model": "remote-model-a"}])["key"]
+    assert defaults_in(app, secret) == []
+    assert "other-model" not in outside(app).get("/v1/models", headers=bearer(secret)).text
+
+
+def test_a_main_model_the_account_may_not_use_or_that_is_hidden_is_neither_marked_nor_named(app, admin, remote_a, monkeypatch,
+                                                                                         main_is_other_model):
+    secret = make_key(admin)["key"]
+    for setting in ("restricted_models", "hidden_models"):
+        with monkeypatch.context() as patch:
+            patch.setattr(config, setting, "other-*")
+            assert defaults_in(app, secret) == []
+            assert "other-model" not in outside(app).get("/v1/models", headers=bearer(secret)).text
+
+
+@pytest.mark.parametrize("local_first", [True, False])
+def test_of_two_connections_with_the_main_model_only_the_local_one_is_marked(app, admin, servers, main_is_other_model, local_first):
+    urls = [LOCAL_URL, REMOTE_A_URL] if local_first else [REMOTE_A_URL, LOCAL_URL]
+    added = {url: admin.post("/api/model-endpoints", json={"base_url": url, "api_key": "k", "kind": "api-key"}).json()["id"]
+             for url in urls}
+    assert defaults_in(app, make_key(admin)["key"]) == [f"{added[LOCAL_URL]}/other-model"]
+
+
+def test_a_connection_that_answers_is_marked_before_a_local_one_that_is_down(app, admin, remote_a, servers, main_is_other_model):
+    local = admin.post("/api/model-endpoints", json={"base_url": LOCAL_URL, "api_key": "k", "kind": "api-key"}).json()["id"]
+    secret = make_key(admin)["key"]
+    assert defaults_in(app, secret) == [f"{local}/other-model"]
+    routes.connection_health.state(local).available = False
+    assert defaults_in(app, secret) == [f"{remote_a['id']}/other-model"]
+
+
+def test_of_two_outside_connections_with_the_main_model_only_the_first_is_marked(app, admin, remote_a, main_is_other_model):
+    second = admin.post("/api/model-endpoints", json={"base_url": OTHER_URL, "api_key": "k", "kind": "api-key"})
+    assert second.status_code == 200, second.text
+    assert defaults_in(app, make_key(admin)["key"]) == [f"{remote_a['id']}/other-model"]
 
 
 def test_a_hidden_model_is_left_out_of_v1_models_but_still_named_by_id(app, admin, remote_a, monkeypatch):
@@ -427,7 +488,8 @@ def test_only_an_admin_account_key_may_opt_in_to_arty(admin, remote_a):
     assert refused.status_code == 400
 
 
-def test_an_opted_in_key_reaches_arty_with_standard_fields_only(app, admin, remote_a, brain, servers):
+def test_an_opted_in_key_reaches_arty_with_standard_fields_only(app, admin, remote_a, brain, servers, monkeypatch):
+    monkeypatch.setattr(config, "arty_base_url", brain["base_url"])
     secret = make_key(admin, email="admin@example.com", allow_own_tools=True)["key"]
     assert model_id("Arty") in [m["id"] for m in outside(app).get("/v1/models", headers=bearer(secret)).json()["data"]]
     answered = outside(app).post("/v1/chat/completions", headers=bearer(secret), json={
@@ -588,7 +650,7 @@ def test_the_lockout_follows_the_visitor_address_behind_a_trusted_proxy(app, adm
         "/v1/models", headers=bearer("sf_" + "C" * 43)).status_code == 401
 
 
-def test_a_streamed_tool_call_passes_through_untouched(app, admin, remote_a, servers):
+def test_a_streamed_tool_call_passes_through_untouched(app, admin, remote_a, servers, every_model_passed_the_check):
     secret = make_key(admin)["key"]
     answered = ask(app, secret, stream=True, tools=TOOLS, tool_choice="auto")
     assert answered.status_code == 200
@@ -611,7 +673,7 @@ def test_a_whole_reply_with_a_tool_call_passes_through_untouched(app, admin, rem
     assert servers.chats[-1]["body"]["messages"] == history
 
 
-def test_an_ollama_connection_answers_in_openai_form(app, admin, servers):
+def test_an_ollama_connection_answers_in_openai_form(app, admin, servers, every_model_passed_the_check):
     routes.endpoints.add("http://localhost:11434", kind="ollama")
     servers.ollama_lines = [
         {"message": {"role": "assistant", "content": "Let me look."}, "done": False},
@@ -963,7 +1025,8 @@ def test_a_bad_model_list_marks_the_connection_down_and_keeps_the_last_good_list
     assert [m["id"] for m in remote_state.models] == LISTED
     assert ask(app, secret, model=f"{other['id']}/remote-model-a").status_code == 200
     assert listed_models(app, secret)[0] == {"id": model_id("remote-model-a", connection_of_id(remote_a["id"])),
-                                             "object": "model", "created": 0, "owned_by": "starfire", "available": False}
+                                             "object": "model", "created": 0, "owned_by": "starfire", "available": False,
+                                             "default": False}
 
 
 def connection_of_id(endpoint_id):
@@ -1509,7 +1572,8 @@ def test_a_streamed_reply_on_a_ruled_connection_has_no_long_dashes(app, admin, r
     assert EM_DASH not in answered.text
 
 
-def test_tools_outside_the_remote_list_are_never_sent_to_a_ruled_connection(app, admin, remote_a, servers, arty_rules):
+def test_tools_outside_the_remote_list_are_never_sent_to_a_ruled_connection(
+        app, admin, remote_a, servers, arty_rules, every_model_passed_the_check):
     secret = make_key(admin)["key"]
     assert ruled_ask(app, secret, tools=TOOLS, tool_choice="auto").status_code == 200
     assert "tools" not in servers.chats[-1]["body"] and "tool_choice" not in servers.chats[-1]["body"]
@@ -1559,7 +1623,7 @@ def test_a_ruled_connection_is_refused_when_arty_cannot_be_reached(app, admin, r
     assert ruled_ask(app, secret).status_code == 200
 
 
-def test_a_connection_without_rules_is_still_passed_through(app, admin, remote_a, servers, monkeypatch):
+def test_a_connection_without_rules_is_still_passed_through(app, admin, remote_a, servers, monkeypatch, every_model_passed_the_check):
     monkeypatch.setattr(config, "remote_rules_connections", "some-other-connection")
     secret = make_key(admin)["key"]
     answered = ask(app, secret, tools=TOOLS)

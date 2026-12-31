@@ -50,7 +50,7 @@ NEW_ROUTES = {"GET /api/roles", "POST /api/roles", "PATCH /api/roles/{role_id}",
               "GET /api/webhooks", "POST /api/webhooks", "PATCH /api/webhooks/{webhook_id}",
               "DELETE /api/webhooks/{webhook_id}", "POST /api/webhooks/{webhook_id}/secret",
               "POST /api/webhooks/{webhook_id}/test", "GET /api/webhooks/{webhook_id}/deliveries",
-              "GET /api/analytics",
+              "GET /api/analytics", "GET /api/model-checks", "POST /api/model-checks",
               "GET /api/plugins", "POST /api/plugins/check", "POST /api/plugins", "PATCH /api/plugins/{plugin_id}",
               "DELETE /api/plugins/{plugin_id}", "POST /api/channels", "GET /api/auth/ownerless-channels",
               "PUT /api/auth/ownerless-channels/{channel_id}/owner", "DELETE /api/auth/ownerless-channels/{channel_id}"}

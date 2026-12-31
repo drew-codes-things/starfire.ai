@@ -45,6 +45,7 @@ function fitAboveKeyboard() {
   const root = document.documentElement;
   const height = heightAboveKeyboard(root.clientHeight, window.visualViewport);
   root.classList.toggle('keyboard-open', height > 0);
+  root.classList.toggle('low-above-keyboard', isLowAboveKeyboard(height));
   if (!height) {
     root.style.removeProperty('--page-height');
     return;

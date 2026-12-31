@@ -134,21 +134,41 @@ function showSavedSteps(row, content, raw) {
   row.insertBefore(line.button, content);
 }
 
-function showLiveSteps(output, index, earlierMs = 0) {
+function showLiveSteps(output, index, earlierMs = 0, isArty = () => false) {
   const list = createStepList({ now: () => performance.now(), earlierMs });
   const line = stepsLineFor(list.steps, THINKING_TEXT, () => stepsButtonOf(index));
   line.button.classList.add('running');
   const seconds = stepsNode('span', 'steps-seconds');
   seconds.setAttribute('aria-hidden', 'true');
   line.button.append(seconds);
-  const tick = () => { seconds.textContent = durationText(list.elapsed()); };
-  tick();
-  const clock = setInterval(tick, STEP_CLOCK_MS);
+  let clock = null;
+  let labelTimer = null;
+  const stopTimers = () => {
+    clearInterval(clock);
+    clearTimeout(labelTimer);
+    clock = null;
+  };
+  const tick = () => {
+    seconds.textContent = durationText(list.elapsed());
+    if (!line.button.isConnected) stopTimers();
+  };
+  const startClock = () => {
+    clock = setInterval(tick, STEP_CLOCK_MS);
+    seconds.textContent = durationText(list.elapsed());
+  };
   output.append(line.button);
+  startClock();
 
   const redraw = () => { if (stepsPanel && stepsPanel.line === line) fillStepsPanel(line.steps()); };
+  let artyLine = plainStepLine(performance.now());
+  const artyLineText = () => {
+    clearTimeout(labelTimer);
+    artyLine = nextStepLine(artyLine, list.steps(), performance.now());
+    if (artyLine.changesIn !== null && line.button.isConnected) labelTimer = setTimeout(nameRunningStep, artyLine.changesIn);
+    return artyLine.text;
+  };
   const nameRunningStep = () => {
-    const text = runningStepText(list.steps());
+    const text = isArty() ? artyLineText() : runningStepText(list.steps());
     if (text && text !== line.words.textContent) line.words.textContent = text;
   };
   return {
@@ -158,10 +178,13 @@ function showLiveSteps(output, index, earlierMs = 0) {
       const hadFocus = document.activeElement === line.button;
       row.insertBefore(line.button, content);
       if (hadFocus) line.button.focus();
+      if (clock !== null) return;
+      startClock();
+      nameRunningStep();
     },
     record: () => list.record(),
     end() {
-      clearInterval(clock);
+      stopTimers();
       const kept = list.record();
       if (!kept || !line.button.closest('.line-row')) {
         line.button.remove();

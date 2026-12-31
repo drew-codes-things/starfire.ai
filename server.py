@@ -31,7 +31,8 @@ def _bootstrap_dependencies() -> None:
         print("  starfire.ai  ->  Node.js not found - the Filesystem and MCP Memory servers "
               "won't connect. Install it from https://nodejs.org to use them.")
 
-_bootstrap_dependencies()
+if __name__ == "__main__":
+    _bootstrap_dependencies()
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -60,6 +61,8 @@ import channel_routes
 import desktop_files
 import desktop_updates
 import key_access
+import long_checks
+import model_check_routes
 import passkey_routes
 import plugin_routes
 import project_routes
@@ -100,6 +103,8 @@ def tidy_channels() -> int:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if told := await asyncio.to_thread(long_checks.told_if_no_worker_starts):
+        print(f"  starfire.ai  ->  {told}")
     remote_rules.warn_about_missing_connections(routes.endpoints.list())
     endpoint = await settle_local_backend(routes.endpoints, config.ollama_base_url, start_installed_ollama)
     if endpoint:
@@ -144,6 +149,7 @@ async def lifespan(app: FastAPI):
     scheduler_task = asyncio.create_task(routes.scheduler.run_loop())
     email_rule_task = asyncio.create_task(routes.email_rule_checker.run_loop())
     connection_check_task = asyncio.create_task(routes.connection_health.run_loop())
+    model_check_task = asyncio.create_task(routes.checks.run_loop())
 
     yield
 
@@ -153,7 +159,9 @@ async def lifespan(app: FastAPI):
     email_rule_task.cancel()
     routes.connection_health.stop()
     connection_check_task.cancel()
-    for task in (scheduler_task, email_rule_task, connection_check_task):
+    routes.checks.stop()
+    model_check_task.cancel()
+    for task in (scheduler_task, email_rule_task, connection_check_task, model_check_task):
         try:
             await task
         except asyncio.CancelledError:
@@ -199,6 +207,7 @@ app.include_router(auth_routes.router)
 app.include_router(passkey_routes.router)
 app.include_router(routes.router)
 app.include_router(ask_user.router)
+app.include_router(model_check_routes.router)
 app.include_router(thread_routes.router)
 app.include_router(change_hooks.router)
 app.include_router(channel_routes.router)

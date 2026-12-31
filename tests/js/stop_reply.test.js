@@ -125,3 +125,16 @@ test('a send that succeeds keeps its result and never releases', async () => {
   assert.equal(result, 'sent');
   assert.equal(released, false);
 });
+
+test('leaving a reply ends the reading only once the server keeps it, and never asks the server to stop', async () => {
+  const { calls, post } = recordingPost();
+  const turn = logic.createReplyTurn({ turnId: 't', post });
+  turn.leave();
+  assert.equal(turn.signal.aborted, false);
+  turn.setReplyId('r1');
+  assert.deepEqual([turn.signal.aborted, turn.stopped], [true, false]);
+  const temporary = logic.createReplyTurn({ turnId: 't', isTemporary: true, post });
+  temporary.leave();
+  assert.equal(temporary.signal.aborted, true);
+  assert.deepEqual(calls, []);
+});

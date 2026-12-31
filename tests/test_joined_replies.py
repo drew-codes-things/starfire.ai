@@ -203,7 +203,7 @@ def test_a_question_to_another_chat_brings_the_answers_given_there():
         ("user", "what colour?")]
 
 
-def test_an_answer_to_a_question_does_not_use_up_a_turn_of_a_loaded_group(app, model_server):
+def test_an_answer_to_a_question_does_not_use_up_a_turn_of_a_loaded_group(app, model_server, every_model_passed_the_check):
     sam, endpoint = login(app, "sam@example.com"), connection()
     session_id = sam.post("/api/chat/sessions", json={"title": "t"}).json()["id"]
     model_server.replies = [reply_with_call(tool_selection.LOADER_NAME, {"groups": ["email"]}), reply_with_text("Shall I?")]

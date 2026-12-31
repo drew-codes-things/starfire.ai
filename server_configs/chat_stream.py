@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import logging
 import math
@@ -11,12 +12,16 @@ import server_events
 import user_data
 import work_scope
 from config import config
+from capped_replies import (IDENTITY_ENCODING, MAX_JSON_REPLY_BYTES, MAX_LONG_REPLY_BYTES, REPLY_TOO_LONG, ReplyTooLarge, TooMuchInside,
+                            holds_too_many_values, memory_for_values, parsed_json, start_of_the_body, unpacked_text)
 from connection_health import MAX_MODEL_ID_CHARS
 from connection_words import CALL_ERRORS, UNBUILDABLE_REQUEST, connection_reason, plain_connection_reason
 from error_scrubbing import without_saved_credentials
 from main_model import main_model
+import model_activity
 from helper_tasks import thinks_by_default
 from ollama_runner import fixed_context, for_runner
+from pinned_addresses import client_for
 from providers import _detect_provider, build_chat_url, build_headers, build_tools_param
 from remote_text import with_ordinary_encoding
 
@@ -26,8 +31,8 @@ NANOSECONDS_PER_SECOND = 1_000_000_000
 MILLISECONDS_PER_SECOND = 1000
 STREAM_OPTIONS_FIELD = "stream_options"
 USAGE_IN_STREAM = {"include_usage": True}
-REPLY_TOO_LONG = "too_long"
-IDENTITY_ENCODING = "identity"
+CUT_CALL = "the model's tool call was cut off or could not be read, so starfire did not run it; try again"
+ENDLESS_REPLY = "the model server's reply was too long, so starfire stopped it"
 ARTY_CHAT_ID_HEADER = "X-Arty-Chat-Id"
 ARTY_STEPS_HEADER = "X-Arty-Steps"
 ARTY_STEPS_KIND = "arty_steps"
@@ -44,6 +49,9 @@ class TimedOut(BrokenOffAfterSending):
     pass
 
 class NeverReachedInTime(NeverReachedServer):
+    pass
+
+class CutToolCall(Exception):
     pass
 
 CUT_OFF_KIND = "cut_off"
@@ -82,6 +90,10 @@ logger = logging.getLogger(__name__)
 TEXT_PART = "text"
 MAX_INDEX_DIGITS = 9
 MAX_TOKEN_COUNT = 10**12
+MAX_LINE_CHARS = MAX_JSON_REPLY_BYTES
+MAX_CHARS_OF_CALLS = MAX_JSON_REPLY_BYTES
+MEMORY_FOR_A_LINE = 64 * 1024 * 1024
+KEPT_CHARS_OF_A_CALL = 512
 
 def _is_text_part(part) -> bool:
     return isinstance(part, dict) and part.get("type") == TEXT_PART and isinstance(part.get("text"), str)
@@ -178,10 +190,19 @@ def _parsed_arguments(text: str) -> dict:
     if not text:
         return {}
     try:
-        parsed = json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
+        parsed = parsed_json(text, MEMORY_FOR_A_LINE, parse_constant=_refuse_constant, parse_float=_finite_float)
     except UNREADABLE_JSON:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+def _is_cut(arguments: str) -> bool:
+    try:
+        json.loads(arguments, parse_int=str)
+    except json.JSONDecodeError:
+        return bool(arguments.strip())
+    except RecursionError:
+        return arguments.lstrip().startswith("{")
+    return False
 
 def _serialised_arguments(value: dict) -> str:
     if not value:
@@ -196,6 +217,37 @@ def _finite_arguments(value):
         return {}
     return value
 
+class _KeptCalls:
+
+    def __init__(self):
+        self.chars = 0
+        self.memory = 0
+
+    def keep(self, *texts: str) -> None:
+        self.chars += sum(map(len, texts))
+        if self.chars > MAX_CHARS_OF_CALLS:
+            raise ReplyTooLarge("the tool calls of the reply were too large")
+
+    def new_call(self) -> dict:
+        self.chars += KEPT_CHARS_OF_A_CALL
+        return {"id": None, "name": None, "arguments": io.StringIO()}
+
+    def add_arguments(self, call: dict, text: str) -> None:
+        self.keep(text)
+        call["arguments"].write(text)
+
+    def keep_values(self, text: str) -> None:
+        self.memory += memory_for_values(text, MEMORY_FOR_A_LINE)
+        if self.memory > MEMORY_FOR_A_LINE:
+            raise TooMuchInside("the tool calls of the reply held too many values")
+
+    def parsed_arguments(self, text: str) -> dict:
+        self.keep_values(text)
+        parsed = _parsed_arguments(text)
+        if not parsed and _is_cut(text):
+            raise CutToolCall
+        return parsed
+
 def _history_arguments(value) -> dict:
     if isinstance(value, str):
         return _parsed_arguments(value)
@@ -203,10 +255,13 @@ def _history_arguments(value) -> dict:
 
 LINE_BREAK = "\n"
 
+def _is_too_much(line: str) -> bool:
+    return len(line) > MAX_LINE_CHARS or holds_too_many_values(line, MEMORY_FOR_A_LINE)
+
 async def _capped_lines(r: httpx.Response, max_bytes: int):
     unfinished: list[str] = []
-    received = 0
-    async for text in r.aiter_text():
+    received = waiting = 0
+    async for text in unpacked_text(r):
         received += len(text)
         if received > max_bytes:
             yield None
@@ -214,17 +269,28 @@ async def _capped_lines(r: httpx.Response, max_bytes: int):
         *finished, rest = text.split(LINE_BREAK)
         if finished:
             finished[0] = "".join(unfinished) + finished[0]
-            unfinished = []
+            unfinished, waiting = [], 0
         for line in finished:
+            if _is_too_much(line):
+                yield None
+                return
             yield line
         if rest:
             unfinished.append(rest)
+            waiting += len(rest)
+        if waiting > MAX_LINE_CHARS:
+            yield None
+            return
     if unfinished:
-        yield "".join(unfinished)
+        line = "".join(unfinished)
+        yield None if _is_too_much(line) else line
 
 def _lines(r: httpx.Response, max_bytes: int | None):
     with_ordinary_encoding(r)
-    return r.aiter_lines() if max_bytes is None else _capped_lines(r, max_bytes)
+    return _capped_lines(r, MAX_LONG_REPLY_BYTES if max_bytes is None else max_bytes)
+
+def _too_long(max_bytes: int | None) -> tuple:
+    return ("error", ENDLESS_REPLY) if max_bytes is None else (REPLY_TOO_LONG, max_bytes)
 
 def _sse_line(payload: dict) -> bytes:
     return f"data: {json.dumps(payload)}\n\n".encode()
@@ -331,14 +397,14 @@ async def _iter_ollama(client: httpx.AsyncClient, url: str, headers: dict, paylo
                        max_bytes: int | None = None):
     async with client.stream("POST", url, headers=headers, json=payload) as r:
         if r.is_error:
-            body = await r.aread()
+            body = await start_of_the_body(r)
             yield ("error", f"Ollama {r.status_code}: {_refusal_text(body)}")
             return
         heard_output = False
-        shapes = _ReplyShapes("NDJSON")
+        shapes, kept_calls = _ReplyShapes("NDJSON"), _KeptCalls()
         async for line in _lines(r, max_bytes):
             if line is None:
-                yield (REPLY_TOO_LONG, max_bytes)
+                yield _too_long(max_bytes)
                 return
             line = line.strip()
             if not line:
@@ -361,6 +427,8 @@ async def _iter_ollama(client: httpx.AsyncClient, url: str, headers: dict, paylo
             raw_calls = shapes.objects(message.get("tool_calls"), "tool call")
             if raw_calls:
                 calls = []
+                kept_calls.keep(line)
+                kept_calls.keep_values(line)
                 for i, c in enumerate(raw_calls):
                     fn = shapes.object(c.get("function"), "function")
                     name = shapes.text(fn.get("name"), "tool name")
@@ -368,7 +436,7 @@ async def _iter_ollama(client: httpx.AsyncClient, url: str, headers: dict, paylo
                         shapes.drop_nameless_call()
                         continue
                     args = fn.get("arguments")
-                    args = _parsed_arguments(args) if isinstance(args, str) else _finite_arguments(args)
+                    args = kept_calls.parsed_arguments(args) if isinstance(args, str) else _finite_arguments(args)
                     calls.append({"id": shapes.identifier(c.get("id"), "tool call id") or f"ollama-{i}",
                                   "name": name, "arguments": shapes.object(args, "arguments")})
                 if calls:
@@ -385,7 +453,7 @@ async def _iter_anthropic(client: httpx.AsyncClient, url: str, headers: dict, pa
                           max_bytes: int | None = None):
     async with client.stream("POST", url, headers=headers, json=payload) as r:
         if r.is_error:
-            body = await r.aread()
+            body = await start_of_the_body(r)
             yield ("error", f"Anthropic {r.status_code}: {_refusal_text(body)}")
             return
 
@@ -394,11 +462,11 @@ async def _iter_anthropic(client: httpx.AsyncClient, url: str, headers: dict, pa
         prompt_usage: dict = {}
         output_tokens = None
         heard_output = False
-        shapes = _ReplyShapes("typed-event")
+        shapes, kept_calls = _ReplyShapes("typed-event"), _KeptCalls()
 
         async for raw in _lines(r, max_bytes):
             if raw is None:
-                yield (REPLY_TOO_LONG, max_bytes)
+                yield _too_long(max_bytes)
                 return
             line = raw.strip()
             if not line:
@@ -425,10 +493,11 @@ async def _iter_anthropic(client: httpx.AsyncClient, url: str, headers: dict, pa
             elif event_type == "content_block_start":
                 block = shapes.object(obj.get("content_block"), "content block")
                 if block.get("type") == "tool_use":
-                    tool_blocks[shapes.position(obj.get("index"), "index")] = {
-                        "id": shapes.identifier(block.get("id"), "tool call id") or None,
-                        "name": shapes.text(block.get("name"), "tool name") or None, "json_buf": "",
-                    }
+                    call = kept_calls.new_call()
+                    call["id"] = shapes.identifier(block.get("id"), "tool call id") or None
+                    call["name"] = shapes.text(block.get("name"), "tool name") or None
+                    kept_calls.keep(call["id"] or "", call["name"] or "")
+                    tool_blocks[shapes.position(obj.get("index"), "index")] = call
             elif event_type == "content_block_delta":
                 delta = shapes.object(obj.get("delta"), "delta")
                 idx = shapes.position(obj.get("index"), "index")
@@ -436,7 +505,7 @@ async def _iter_anthropic(client: httpx.AsyncClient, url: str, headers: dict, pa
                 if delta.get("type") == "text_delta" and text:
                     yield ("delta", text)
                 elif delta.get("type") == "input_json_delta" and idx in tool_blocks:
-                    tool_blocks[idx]["json_buf"] += shapes.text(delta.get("partial_json"), "arguments")
+                    kept_calls.add_arguments(tool_blocks[idx], shapes.text(delta.get("partial_json"), "arguments"))
             elif event_type == "error":
                 reported = obj.get("error")
                 found = reported if isinstance(reported, str) else shapes.object(reported, "error").get("message")
@@ -455,7 +524,7 @@ async def _iter_anthropic(client: httpx.AsyncClient, url: str, headers: dict, pa
                             shapes.drop_nameless_call()
                             continue
                         calls.append({"id": block["id"], "name": block["name"],
-                                      "arguments": _parsed_arguments(block["json_buf"])})
+                                      "arguments": kept_calls.parsed_arguments(block["arguments"].getvalue())})
                     if calls:
                         yield ("tool_calls", calls)
             elif event_type == "message_stop":
@@ -488,7 +557,7 @@ async def _iter_openai(client: httpx.AsyncClient, url: str, headers: dict, paylo
                        max_bytes: int | None = None):
     async with client.stream("POST", url, headers=headers, json=payload) as r:
         if r.is_error:
-            body = await r.aread()
+            body = await start_of_the_body(r)
             yield ("error", f"{r.status_code}: {_refusal_text(body)}")
             return
 
@@ -497,11 +566,11 @@ async def _iter_openai(client: httpx.AsyncClient, url: str, headers: dict, paylo
         reported_usage = None
         reported_timings = None
         heard_output = False
-        shapes = _ReplyShapes("OpenAI-style")
+        shapes, kept_calls = _ReplyShapes("OpenAI-style"), _KeptCalls()
 
         async for raw in _lines(r, max_bytes):
             if raw is None:
-                yield (REPLY_TOO_LONG, max_bytes)
+                yield _too_long(max_bytes)
                 return
             line = raw.strip()
             if not line or not line.startswith("data:"):
@@ -536,8 +605,10 @@ async def _iter_openai(client: httpx.AsyncClient, url: str, headers: dict, paylo
             if content:
                 yield ("delta", content)
             for tc in shapes.objects(delta.get("tool_calls"), "tool call"):
-                slot = call_acc.setdefault(shapes.position(tc.get("index"), "index"),
-                                           {"id": None, "name": None, "args_buf": ""})
+                index = shapes.position(tc.get("index"), "index")
+                if index not in call_acc:
+                    call_acc[index] = kept_calls.new_call()
+                slot = call_acc[index]
                 call_id = shapes.identifier(tc.get("id"), "tool call id")
                 if call_id:
                     slot["id"] = call_id
@@ -545,7 +616,8 @@ async def _iter_openai(client: httpx.AsyncClient, url: str, headers: dict, paylo
                 name = shapes.text(fn.get("name"), "tool name")
                 if name:
                     slot["name"] = name
-                slot["args_buf"] += shapes.arguments(fn.get("arguments"), "arguments")
+                kept_calls.keep(call_id, name)
+                kept_calls.add_arguments(slot, shapes.arguments(fn.get("arguments"), "arguments"))
             if choice.get("finish_reason"):
                 finish_reason = choice["finish_reason"]
 
@@ -556,7 +628,7 @@ async def _iter_openai(client: httpx.AsyncClient, url: str, headers: dict, paylo
                     shapes.drop_nameless_call()
                     continue
                 calls.append({"id": slot["id"] or f"call-{i}", "name": slot["name"],
-                              "arguments": _parsed_arguments(slot["args_buf"])})
+                              "arguments": kept_calls.parsed_arguments(slot["arguments"].getvalue())})
             if calls:
                 yield ("tool_calls", calls)
         if finish_reason in LENGTH_LIMIT_REASONS:
@@ -688,6 +760,7 @@ async def _stream_waiting_out_a_busy_card(base_url: str, api_key: str | None, mo
             yield ("error", refusal)
             return
 
+@model_activity.noted
 async def stream_chat_once(base_url: str, api_key: str | None, model: str, messages: list[dict],
                            system: str | None, options: dict | None, tools: list[dict] | None = None,
                            think: bool | None = None, max_bytes: int | None = None, chat_id: str = "",
@@ -710,23 +783,22 @@ async def stream_chat_once(base_url: str, api_key: str | None, model: str, messa
 async def _stream_from(base_url: str, api_key: str | None, model: str, messages: list[dict],
                        system: str | None, options: dict | None, tools: list[dict] | None = None,
                        think: bool | None = None, max_bytes: int | None = None, chat_id: str = "",
-                       arty_steps: bool = False):
+                       arty_steps: bool = False, addresses: tuple[str, ...] = ()):
     if arty_account.is_refused(base_url, model):
         logger.info("%s: refused an Arty request from an account that isn't an active admin", model)
         yield ("error", arty_account.OWNER_ONLY)
         return
     provider = _detect_provider(base_url)
     url = build_chat_url(base_url)
-    headers = {**build_headers(api_key, base_url), **arty_account.account_headers(base_url, model)}
+    headers = {**build_headers(api_key, base_url), **arty_account.account_headers(base_url, model),
+               "Accept-Encoding": IDENTITY_ENCODING}
     if chat_id:
         headers = {**headers, ARTY_CHAT_ID_HEADER: chat_id}
     if arty_steps:
         headers = {**headers, ARTY_STEPS_HEADER: "1"}
-    if max_bytes is not None:
-        headers = {**headers, "Accept-Encoding": IDENTITY_ENCODING}
     tools_param = build_tools_param(tools or [], base_url)
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=10.0)) as client:
+    async with client_for(addresses, timeout=httpx.Timeout(600.0, connect=10.0)) as client:
         try:
             if provider == "ollama":
                 payload = for_runner({
@@ -758,6 +830,10 @@ async def _stream_from(base_url: str, api_key: str | None, model: str, messages:
                 }
                 async for item in _iter_openai_asking_for_usage(client, url, headers, payload, max_bytes):
                     yield item
+        except ReplyTooLarge:
+            yield _too_long(max_bytes)
+        except CutToolCall:
+            yield ("error", CUT_CALL)
         except CALL_ERRORS as e:
             yield ("error", failed_connection(e))
 

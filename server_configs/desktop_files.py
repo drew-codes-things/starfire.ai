@@ -17,6 +17,7 @@ CALLER_NAME = "starfire Desktop files"
 CALLER_ID_PREFIX = "desktop-files-"
 FILE_TOOLS = frozenset({"read_file", "list_files", "search", "search_code", "impact", "write_file", "edit_file", "multi_edit",
                         "notebook_edit", "run_command", "command_output", "stop_command", "todo_write"})
+TOOLS_THAT_ONLY_LOOK = frozenset({"read_file", "list_files", "search", "search_code", "impact"})
 RUN_CLIENT_TOOLS = {"arty_client_tools": True}
 OWN_WORDS = {
     "model_not_found": "that model is no longer offered on this connection; pick another one in starfire",
@@ -41,6 +42,7 @@ class SignedInLedger:
 class DesktopCaller(AppKey):
     ledger = SignedInLedger()
     client_tools = FILE_TOOLS
+    client_tools_that_only_look = TOOLS_THAT_ONLY_LOOK
     own_tools_fields = RUN_CLIENT_TOOLS
 
 

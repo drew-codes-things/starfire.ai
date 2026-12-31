@@ -27,6 +27,7 @@ function createFolderChat({ bridge, onChange, onNote }) {
   let chatId = '';
   let isLookOnly = false;
   let listener = null;
+  let closedByLeaving = 0;
 
   function forget() {
     folder = null;
@@ -70,7 +71,10 @@ function createFolderChat({ bridge, onChange, onNote }) {
     const next = currentChatId || '';
     if (folder === null || next === chatId) return;
     if (chatId === '' && isSending) chatId = next;
-    else close();
+    else {
+      closedByLeaving += 1;
+      close();
+    }
   }
 
   function answerStream(text, model, signal) {
@@ -100,9 +104,11 @@ function createFolderChat({ bridge, onChange, onNote }) {
         signal.addEventListener('abort', stop, { once: true });
         try {
           if (signal.aborted) throw new DOMException('Stopped', 'AbortError');
+          const closedBefore = closedByLeaving;
           const answer = await bridge.ask(text, model.endpoint_id, model.id, isLookOnly ? FOLDER_LOOK_MODE : FOLDER_ASK_MODE);
           if (signal.aborted) throw new DOMException('Stopped', 'AbortError');
-          if (!answer || !answer.ok) send({ error: (answer && answer.error) || FOLDER_ASK_FAILED });
+          if (closedByLeaving !== closedBefore) send({ stopped: true });
+          else if (!answer || !answer.ok) send({ error: (answer && answer.error) || FOLDER_ASK_FAILED });
           else if (!hasText) send({ delta: FOLDER_SAID_NOTHING });
           controller.close();
         } catch (error) {

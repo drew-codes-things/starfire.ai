@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import json
 import logging
 import math
 import os
+import re
 import time
 from dataclasses import dataclass, field
 
 import httpx
 
 from atomic_io import atomic_write_json
+from capped_replies import IDENTITY_ENCODING, ReplyTooLarge, UnreadableReply, capped_body, parsed_json
 from logging_setup import logged_address
 from providers import build_headers, build_models_url, is_embedding_model
 
@@ -21,6 +24,7 @@ CHECK_EVERY_SECONDS = 60.0
 CHECK_TIMEOUT_SECONDS = 5.0
 CHECK_DEADLINE_SECONDS = 5.0
 MAX_LIST_BYTES = 1024 * 1024
+MEMORY_FOR_A_LIST = 24 * 1024 * 1024
 MAX_LISTED_MODELS = 1000
 MAX_MODEL_ID_CHARS = 200
 MAX_LABEL_CHARS = 200
@@ -37,7 +41,10 @@ UNAUTHORIZED = "unauthorized"
 SERVER_ERROR = "server_error"
 HTTP_ERROR = "http_error"
 BAD_ANSWER = "bad_answer"
-IDENTITY_ENCODING = "identity"
+MAX_BUILD_CHARS = 200
+PARAMETER_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*([KMBT])", re.IGNORECASE)
+BILLIONS_PER_UNIT = {"K": 1e-6, "M": 1e-3, "B": 1.0, "T": 1e3}
+ONE_BILLION = 1e9
 FAILURE_WORDS = {TIMEOUT: "timed out", UNREACHABLE: "unreachable", UNAUTHORIZED: "key refused",
                  SERVER_ERROR: "server error", HTTP_ERROR: "error answer", BAD_ANSWER: "unreadable answer"}
 
@@ -95,14 +102,31 @@ def listed_restriction(entry: dict) -> dict:
     return {"restricted": True} if entry.get("restricted") is True else {}
 
 
+def _ollama_facts(entry: dict) -> dict:
+    digest, details = entry.get("digest"), entry.get("details")
+    told = details.get("parameter_size") if isinstance(details, dict) else None
+    size = PARAMETER_SIZE.fullmatch(told.strip()) if isinstance(told, str) else None
+    return {**({"build": digest} if isinstance(digest, str) and 0 < len(digest) <= MAX_BUILD_CHARS else {}),
+            **({"params_b": float(size[1]) * BILLIONS_PER_UNIT[size[2].upper()]} if size else {})}
+
+
+def _openai_facts(entry: dict) -> dict:
+    meta = entry.get("meta")
+    if not isinstance(meta, dict) or not meta:
+        return {}
+    count = _finite_number(meta.get("n_params"))
+    build = hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).hexdigest()
+    return {"build": f"meta-{build}", **({"params_b": count / ONE_BILLION} if count and count > 0 else {})}
+
+
 def models_in_answer(endpoint, data) -> list[dict]:
     if endpoint.provider == OLLAMA_PROVIDER:
         return [{"id": m["name"], "endpoint_id": endpoint.id, "provider": OLLAMA_PROVIDER, "size": m.get("size"),
-                 **listed_label(m), **listed_restriction(m)}
+                 **listed_label(m), **listed_restriction(m), **_ollama_facts(m)}
                 for m in _listed_entries(endpoint, data, "models", "name")
                 if not is_embedding_model(m["name"]) and not m["name"].startswith(ENGINE_REMOTE_PREFIX)]
     return [{"id": m["id"], "endpoint_id": endpoint.id, "provider": endpoint.provider, **listed_label(m),
-             **listed_restriction(m)}
+             **listed_restriction(m), **_openai_facts(m)}
             for m in _listed_entries(endpoint, data, "data", "id")]
 
 
@@ -116,15 +140,6 @@ def deadline_seconds() -> float:
     return CHECK_DEADLINE_SECONDS
 
 
-async def _capped_body(answer: httpx.Response) -> bytes:
-    body = bytearray()
-    async for chunk in answer.aiter_bytes():
-        body += chunk
-        if len(body) > MAX_LIST_BYTES or answer.num_bytes_downloaded > MAX_LIST_BYTES:
-            raise CheckFailed(BAD_ANSWER)
-    return bytes(body)
-
-
 def list_headers(api_key: str | None, base_url: str) -> dict:
     return {**build_headers(api_key, base_url), "Accept-Encoding": IDENTITY_ENCODING}
 
@@ -135,13 +150,15 @@ async def fetch_models(client: httpx.AsyncClient, endpoint, api_key: str | None)
         async with client.stream("GET", url, headers=headers) as answer:
             if not answer.is_success:
                 raise CheckFailed(failure_kind(answer.status_code))
-            body = await _capped_body(answer)
+            body = await capped_body(answer, MAX_LIST_BYTES)
+    except (ReplyTooLarge, UnreadableReply) as error:
+        raise CheckFailed(BAD_ANSWER) from error
     except httpx.TimeoutException as error:
         raise CheckFailed(TIMEOUT) from error
     except httpx.HTTPError as error:
         raise CheckFailed(UNREACHABLE) from error
     try:
-        return models_in_answer(endpoint, json.loads(body))
+        return models_in_answer(endpoint, parsed_json(body, MEMORY_FOR_A_LIST))
     except (ValueError, RecursionError) as error:
         raise CheckFailed(BAD_ANSWER) from error
 

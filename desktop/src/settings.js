@@ -17,10 +17,15 @@ const DEFAULT_SETTINGS = Object.freeze({
   artyToken: '',
   artyPort: 8765,
   updateNotice: true,
+  artyParts: false,
+  artyAddress: '',
+  artyVoice: 'bm_george',
+  artyTold: true,
 });
-const BOOLEAN_KEYS = ['allowInsecure', 'startWithSystem', 'notifications', 'closeToTray', 'artyLink', 'artyAutoLink', 'artyLinkTurnedOff', 'artyLinkedByItself', 'updateNotice'];
-const LOCKED_KEYS = ['artyToken', 'artyPort', 'artyLinkTurnedOff', 'artyLinkedByItself'];
+const BOOLEAN_KEYS = ['allowInsecure', 'startWithSystem', 'notifications', 'closeToTray', 'artyLink', 'artyAutoLink', 'artyLinkTurnedOff', 'artyLinkedByItself', 'updateNotice', 'artyParts', 'artyTold'];
+const LOCKED_KEYS = ['artyToken', 'artyPort', 'artyLinkTurnedOff', 'artyLinkedByItself', 'artyParts', 'artyAddress', 'artyVoice', 'artyTold'];
 const ARTY_TOKEN_FORMAT = /^[A-Za-z0-9_-]{20,200}$/;
+const ARTY_VOICE_FORMAT = /^[a-z]{2}_[a-z]{1,30}$/;
 const MIN_ARTY_PORT = 1024;
 const MAX_ARTY_PORT = 65535;
 const PRIVATE_FILE_MODE = 0o600;
@@ -31,6 +36,10 @@ function isArtyToken(value) {
 
 function isArtyPort(value) {
   return Number.isInteger(value) && value >= MIN_ARTY_PORT && value <= MAX_ARTY_PORT;
+}
+
+function isArtyVoice(value) {
+  return typeof value === 'string' && ARTY_VOICE_FORMAT.test(value);
 }
 
 function booleanOrDefault(value, key) {
@@ -45,6 +54,9 @@ function normalizeStored(raw) {
   if (shortcut.ok) settings.shortcut = shortcut.accelerator;
   if (isArtyToken(source.artyToken)) settings.artyToken = source.artyToken;
   if (isArtyPort(source.artyPort)) settings.artyPort = source.artyPort;
+  if (isArtyVoice(source.artyVoice)) settings.artyVoice = source.artyVoice;
+  const artyAddress = normalizeAddress(source.artyAddress);
+  if (artyAddress.ok) settings.artyAddress = artyAddress.origin;
   if (typeof source.address === 'string' && source.address !== '') {
     const address = normalizeAddress(source.address, { allowInsecure: settings.allowInsecure });
     if (address.ok) settings.address = address.origin;
@@ -70,7 +82,8 @@ function loadSettings(file) {
 function saveSettings(file, settings) {
   const temporary = `${file}.${process.pid}.tmp`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`, { mode: PRIVATE_FILE_MODE });
+  fs.rmSync(temporary, { force: true });
+  fs.writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`, { mode: PRIVATE_FILE_MODE, flag: 'wx' });
   fs.renameSync(temporary, file);
 }
 
@@ -111,6 +124,14 @@ function publicSettings(settings) {
   return { ...shown, artyPaired: artyToken !== '' };
 }
 
+function withArtyChoice(current, { address, voice }) {
+  const checked = normalizeAddress(address);
+  if (typeof address === 'string' && /^\s*http:/i.test(address)) return refuse('Arty needs an https address.');
+  if (!checked.ok) return checked;
+  if (!isArtyVoice(voice)) return refuse('A voice has a name such as bm_george.');
+  return { ok: true, settings: { ...current, artyAddress: checked.origin, artyVoice: voice } };
+}
+
 function withArtyToken(current, token, { byItself = false } = {}) {
   if (token !== '' && !isArtyToken(token)) return refuse('That does not look like a token from Arty Desktop.');
   if (token === '') return { ok: true, settings: { ...current, artyToken: '', artyLinkedByItself: false, artyAutoLink: false } };
@@ -118,4 +139,4 @@ function withArtyToken(current, token, { byItself = false } = {}) {
   return { ok: true, settings: { ...current, artyToken: token, artyLinkedByItself: false } };
 }
 
-module.exports = { isArtyToken, DEFAULT_SETTINGS, loadSettings, saveSettings, applySettingsPatch, publicSettings, withArtyToken };
+module.exports = { isArtyToken, isArtyVoice, DEFAULT_SETTINGS, loadSettings, saveSettings, applySettingsPatch, publicSettings, withArtyChoice, withArtyToken };

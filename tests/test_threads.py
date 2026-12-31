@@ -80,7 +80,7 @@ def app(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def endpoint(app):
+def endpoint(app, every_model_passed_the_check):
     return routes.endpoints.add("https://models.example.com/v1", kind="api-key")
 
 
@@ -680,7 +680,10 @@ def test_the_content_check_sees_the_whole_question_and_stops_it(clients, endpoin
 
 def test_the_content_check_also_reads_the_answer(clients, endpoint, sent, monkeypatch):
     sam, _ = clients
-    monkeypatch.setattr(routes.screen_checks, "checked_text", lambda text, messages: f"checked {text}")
+
+    async def checked(text, messages):
+        return f"checked {text}"
+    monkeypatch.setattr(routes.screen_checks, "checked_text", checked)
     assert answered(sam, endpoint, chat(sam, "a", "x"), chat(sam, "b", "y"))["answer"] == "checked the answer"
 
 

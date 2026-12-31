@@ -37,6 +37,9 @@
       "preload-web.js",
       "preload-allow.js",
       "preload-viewer.js",
+      "preload-sign.js",
+      "preload-card.js",
+      "preload-told.js",
       "src/**/*",
       "pages/**/*",
       "assets/**/*"

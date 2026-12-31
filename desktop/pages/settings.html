@@ -91,8 +91,73 @@
         <ul id="capability-list" class="capabilities"></ul>
       </div>
     </div>
+    <div class="row">
+      <div class="what">
+        <strong>Arty on this computer <span class="light" id="arty-light" data-state="off"></span><span id="arty-state" class="light-label">Off</span></strong>
+        <small>Voice, a small window and screen control inside starfire Desktop. The voice parts are fetched when you turn this on.</small>
+        <small id="arty-detail"></small>
+        <small id="arty-message" class="warning" role="status" aria-live="polite"></small>
+        <div class="pair-actions">
+          <button id="arty-again" type="button" hidden>Try again</button>
+          <button id="arty-remove" type="button" hidden>Remove Arty's files</button>
+        </div>
+      </div>
+      <label class="switch"><input id="arty-switch" type="checkbox" aria-label="Arty on this computer"><span class="track"></span></label>
+    </div>
+    <div class="row" id="arty-setup" hidden>
+      <div class="what">
+        <strong>Set up Arty</strong>
+        <small>Arty answers with the models of your starfire. Make an app key for it in starfire under Settings, Accounts, App keys.</small>
+        <label for="arty-address">Address of starfire</label>
+        <input id="arty-address" type="text" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://">
+        <label for="arty-key">App key</label>
+        <input id="arty-key" type="password" autocomplete="off" spellcheck="false" maxlength="500" aria-describedby="arty-key-note">
+        <small id="arty-key-note"></small>
+        <label for="arty-voice">Voice</label>
+        <input id="arty-voice" type="text" autocomplete="off" spellcheck="false" maxlength="33" placeholder="bm_george">
+        <div class="pair-actions">
+          <button id="arty-save" type="button">Save</button>
+          <button id="arty-test" type="button">Test</button>
+          <button id="arty-remove-key" type="button" hidden>Remove the key</button>
+        </div>
+        <small id="arty-setup-message" role="status" aria-live="polite"></small>
+      </div>
+    </div>
+    <div class="row" id="arty-told-row" hidden>
+      <div class="what">
+        <strong>Show what Arty heard and said</strong>
+        <small>A small window on this screen, as plain text. The words are not kept, and are not sent to the starfire page or server from here.</small>
+      </div>
+      <label class="switch"><input id="arty-told" type="checkbox" aria-label="Show what Arty heard and said"><span class="track"></span></label>
+    </div>
+    <div class="row" id="arty-uses" hidden>
+      <div class="what">
+        <strong>Let Arty do something now</strong>
+        <small>A sign stays on the screen until it is over. The starfire page cannot press these.</small>
+        <small id="arty-notes" class="warning"></small>
+      <div class="use">
+        <span>Listen to me</span>
+        <button id="arty-listen-once" type="button" aria-label="Listen to me, once">Once</button>
+        <button id="arty-listen-keep" type="button" aria-label="Listen to me, until I stop it">Until I stop it</button>
+        <button id="arty-listen-stop" type="button" class="primary" aria-label="Stop: Listen to me" hidden>Stop</button>
+      </div>
+      <div class="use">
+        <span>Look at my screen</span>
+        <button id="arty-look-once" type="button" aria-label="Look at my screen, once">Once</button>
+        <button id="arty-look-keep" type="button" aria-label="Look at my screen, until I stop it">Until I stop it</button>
+        <button id="arty-look-stop" type="button" class="primary" aria-label="Stop: Look at my screen" hidden>Stop</button>
+      </div>
+      <div class="use">
+        <span>Use my mouse and keyboard</span>
+        <button id="arty-press-once" type="button" aria-label="Use my mouse and keyboard, once">Once</button>
+        <button id="arty-press-keep" type="button" aria-label="Use my mouse and keyboard, until I stop it">Until I stop it</button>
+        <button id="arty-press-stop" type="button" class="primary" aria-label="Stop: Use my mouse and keyboard" hidden>Stop</button>
+      </div>
+      </div>
+    </div>
     <p id="status" class="status" role="status" aria-live="polite"></p>
   </main>
   <script src="settings.js"></script>
+  <script src="settings-arty.js"></script>
 </body>
 </html>

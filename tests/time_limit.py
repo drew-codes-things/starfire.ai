@@ -1,4 +1,5 @@
 import signal
+from contextlib import contextmanager
 
 import pytest
 
@@ -16,3 +17,17 @@ def no_test_hangs():
     yield
     signal.setitimer(signal.ITIMER_REAL, 0)
     signal.signal(signal.SIGALRM, before)
+
+
+@contextmanager
+def processor_time_of_at_most(seconds):
+    def too_much(*_):
+        raise TimeoutError(f"this took over {seconds} s of processor time")
+
+    before = signal.signal(signal.SIGPROF, too_much)
+    signal.setitimer(signal.ITIMER_PROF, seconds, ASK_AGAIN_SECONDS)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
+        signal.signal(signal.SIGPROF, before)

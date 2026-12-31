@@ -211,7 +211,7 @@ ROUTES_BY_NEED = {
     ),
     ("connections.manage",): (
         "GET /api/model-endpoints", "POST /api/model-endpoints/test", "POST /api/model-endpoints",
-        "DELETE /api/model-endpoints/{endpoint_id}", "GET /api/discover",
+        "DELETE /api/model-endpoints/{endpoint_id}", "GET /api/discover", "GET /api/model-checks", "POST /api/model-checks",
     ),
     ("hardware.manage",): (
         "GET /api/hardware", "GET /api/hardware/local-server", "GET /api/hardware/ollama",

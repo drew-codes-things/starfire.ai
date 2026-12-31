@@ -101,7 +101,7 @@ def test_the_tool_is_in_the_catalogue_asks_for_itself_and_counts_as_untrusted_co
     schema = next(tool for tool in builtin_tools.TOOL_SCHEMAS if tool["function"]["name"] == TOOL)
     parameters = schema["function"]["parameters"]
     assert parameters["required"] == ["action"]
-    assert parameters["properties"]["action"]["enum"] == ["apps", "open", "click", "type", "key", "scroll", "screenshot"]
+    assert parameters["properties"]["action"]["enum"] == ["apps", "open", "click", "drag", "type", "key", "scroll", "screenshot"]
 
 
 def test_the_description_says_when_it_can_and_cannot_control_the_pc():
@@ -117,8 +117,28 @@ def test_the_description_says_when_it_can_and_cannot_control_the_pc():
 
 def test_every_step_maps_one_to_one_onto_one_of_arty_s_computer_tools():
     assert {action: step.tool for action, step in desktop_control.STEPS.items()} == {
-        "apps": "computer_apps", "open": "computer_open", "click": "computer_click", "type": "computer_type",
-        "key": "computer_key", "scroll": "computer_scroll"}
+        "apps": "computer_apps", "open": "computer_open", "click": "computer_click", "drag": "computer_drag",
+        "type": "computer_type", "key": "computer_key", "scroll": "computer_scroll"}
+
+
+def fields_that_are_set(field):
+    values = {"limit": field.limit, "choices": list(field.choices), "rule": field.rule}
+    return {name: value for name, value in values.items() if value}
+
+
+def test_the_server_has_exactly_the_steps_and_fields_of_the_table_starfire_desktop_also_uses():
+    with open(os.path.join(ROOT, "desktop", "tests", "control-steps.json"), encoding="utf-8") as source:
+        table = json.load(source)
+    assert {action: {"tool": step.tool, "required": list(step.required),
+                     "fields": {name: fields_that_are_set(field) for name, field in step.fields.items()}}
+            for action, step in desktop_control.STEPS.items()} == table
+
+
+def test_the_model_is_told_about_the_drag_and_every_field_of_every_step():
+    schema = next(tool for tool in builtin_tools.TOOL_SCHEMAS if tool["function"]["name"] == TOOL)["function"]
+    assert "drag drags from one place to another" in schema["description"]
+    named = {name for step in desktop_control.STEPS.values() for name in step.fields}
+    assert named <= set(schema["parameters"]["properties"])
 
 
 def test_a_step_goes_to_the_page_and_the_model_gets_what_arty_said_between_markers():
@@ -163,6 +183,9 @@ def test_nested_or_differently_cased_markers_cannot_close_the_result_early(forge
     {"action": "open", "app": "Discord"},
     {"action": "click", "target": "the search box"},
     {"action": "click", "x": 120, "y": 40.5, "button": "right", "double": True},
+    {"action": "drag", "from_target": "report.pdf", "to_target": "the upload box", "to_app": "Inbox: Mail / Work"},
+    {"action": "drag", "from_x": 10, "from_y": 20.5, "to_x": 0, "to_y": 100_000, "moves_window": True},
+    {"action": "drag", "from_target": "the slider", "to_x": 300, "to_y": 40, "to_app": "Mixer", "moves_window": False},
     {"action": "type", "text": "skype", "app": "Discord"},
     {"action": "key", "keys": "ctrl+k"},
     {"action": "scroll", "direction": "up", "amount": 3},
@@ -200,6 +223,20 @@ def test_each_step_reaches_the_page_with_exactly_the_values_it_was_given(argumen
     ({"action": "click", "x": 5, "y": -(10 ** 400)}, "y must be a number"),
     ({"action": "click", "target": "Send", "button": "middle"}, "button must be one of left, right"),
     ({"action": "click", "target": "Send", "double": "yes"}, "double must be true or false"),
+    ({"action": "drag"}, "say where the drag begins in from_target, or give both from_x and from_y"),
+    ({"action": "drag", "from_target": "a"}, "say where the drag ends in to_target, or give both to_x and to_y"),
+    ({"action": "drag", "from_x": 5, "to_target": "b"}, "say where the drag begins"),
+    ({"action": "drag", "from_target": "a", "to_y": 5}, "say where the drag ends"),
+    ({"action": "drag", "from_target": "a", "from_x": 5, "to_target": "b"}, "either from_target or both from_x and from_y"),
+    ({"action": "drag", "from_target": "a", "to_target": "b", "to_x": 5, "to_y": 5}, "either to_target or both to_x and to_y"),
+    ({"action": "drag", "from_target": "x" * 81, "to_target": "b"}, "from_target must be at most 80 characters"),
+    ({"action": "drag", "from_target": "a", "to_target": "b\nc"}, "must not contain line breaks"),
+    ({"action": "drag", "from_target": "a", "to_target": "b", "to_app": "x" * 81}, "to_app must be at most 80 characters"),
+    ({"action": "drag", "from_x": -1, "from_y": 5, "to_target": "b"}, "from_x must be a number from 0"),
+    ({"action": "drag", "from_target": "a", "to_x": 5, "to_y": 100_001}, "to_y must be a number from 0"),
+    ({"action": "drag", "from_target": "a", "to_target": "b", "moves_window": "yes"}, "moves_window must be true or false"),
+    ({"action": "drag", "from_target": "a", "to_target": "b", "to_app": "Mail", "moves_window": True}, "leave out to_app or moves_window"),
+    ({"action": "drag", "target": "a", "to_target": "b"}, "drag does not take target"),
     ({"action": "scroll", "amount": 0}, "amount must be a whole number from 1 to 50"),
     ({"action": "scroll", "amount": 2.5}, "amount must be a whole number"),
     ({"action": "scroll", "direction": "sideways"}, "direction must be one of"),
@@ -586,7 +623,7 @@ def login(app, email):
 
 
 @pytest.fixture
-def offered(monkeypatch):
+def replies_begun(monkeypatch):
     seen = []
 
     async def with_tools(base_url, api_key, model, messages, system, options, servers, tools, ctx, max_tools=None,
@@ -601,6 +638,11 @@ def offered(monkeypatch):
     monkeypatch.setattr(routes, "run_chat_with_tools", with_tools)
     monkeypatch.setattr(routes, "stream_chat", without_tools)
     return seen
+
+
+@pytest.fixture
+def offered(replies_begun, every_model_passed_the_check):
+    return replies_begun
 
 
 @pytest.fixture
@@ -649,9 +691,19 @@ def test_an_admin_that_was_demoted_is_not_offered_the_tool(app, offered, local):
     assert offered[0].tools is None
 
 
-def test_a_cloud_or_other_remote_host_is_never_offered_the_tool_while_the_look_still_is(app, offered, cloud):
+def test_a_cloud_or_other_remote_host_is_never_offered_the_tool_while_the_look_still_is(
+        app, offered, cloud):
     chat(login(app, "admin@example.com"), cloud.id, model="gpt-4o", desktop_control=True, desktop_screen=True)
     assert offered[0].tools == {SCREEN} and offered[0].ctx.desktop_control is False and offered[0].settings == {}
+
+
+def test_a_local_model_without_a_check_is_not_offered_the_tool_and_hears_why(
+        app, offered, local, no_model_was_checked):
+    chat(login(app, "admin@example.com"), local.id, tools=["manage_notes"], desktop_control=True, desktop_screen=True)
+    [run] = offered
+    assert TOOL not in run.tools and SCREEN not in run.tools
+    assert run.ctx.desktop_control is False and run.settings == {}
+    assert "has not passed starfire's check" in control_note(run)
 
 
 def test_a_remote_model_through_a_local_connection_is_never_offered_the_tool(app, offered):
@@ -807,7 +859,7 @@ def test_the_page_can_only_name_one_of_its_own_reasons(app, offered, local, valu
 def test_every_reason_has_a_single_plain_line_saying_why_and_what_to_change():
     assert desktop_control.PAGE_UNOFFERED_REASONS < set(desktop_control.UNOFFERED_REASONS)
     assert set(desktop_control.UNOFFERED_REASONS) - desktop_control.PAGE_UNOFFERED_REASONS == {
-        desktop_control.REMOTE_MODEL, desktop_control.MODEL_TOO_SMALL}
+        desktop_control.REMOTE_MODEL, desktop_control.MODEL_TOO_SMALL, desktop_control.MODEL_NOT_PASSED}
     for reason in desktop_control.UNOFFERED_REASONS:
         note = desktop_control.unoffered_note(reason)
         assert note.startswith(NOTE_START) and "\n" not in note and "\u2014" not in note

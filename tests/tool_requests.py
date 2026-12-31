@@ -85,6 +85,7 @@ EVERYDAY_REQUESTS = [
     ("click the search box and type hello", "control"),
     ("launch Spotify and play some jazz", "control"),
     ("scroll down a bit", "control"),
+    ("drag this file to the trash", "control"),
     ("press ctrl+s", "control"),
     ("close that window", "control"),
     ("mute the music", "control"),

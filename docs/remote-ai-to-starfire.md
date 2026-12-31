@@ -112,7 +112,8 @@ this list (and cannot be asked for), to stop relay loops:
 
 ```json
 {"object": "list", "data": [
-  {"id": "3f2a9c1b7d4e/qwen3:14b", "object": "model", "created": 0, "owned_by": "starfire", "available": true}
+  {"id": "3f2a9c1b7d4e/qwen3:14b", "object": "model", "created": 0, "owned_by": "starfire", "available": true,
+   "default": true}
 ]}
 ```
 
@@ -122,6 +123,10 @@ connections offering the same model name give two different ids. A model is list
 connection offered it at the last check, the key may use it and the key's account may use it.
 `available` is true while its connection answers starfire's check and false while it does not; a
 connection that stops answering keeps its last known models in the list.
+`default` is true for the model starfire itself uses first (the one set as default for chat, else
+`TASK_MODEL`), so that an app can start with it. At most one entry has it: when several
+connections offer that model, one that answers goes before one that does not, and then a local one before the others. When the
+key or its account may not use that model, no entry has it and the list does not mention the model.
 
 ### `POST /v1/chat/completions`
 
@@ -134,6 +139,9 @@ request goes only to that connection, with the model's own name.
   "Other (OpenAI-compatible)" servers) the request is passed on as it came and the answer is passed
   back as it came, so `tools`, `tool_calls` and `tool` messages work exactly as the model server
   handles them. The app runs its own tools.
+- A model that is too weak for tools or has not passed starfire's [check](tools.md#the-check) gets no tools from an app either.
+  starfire leaves `tools` and `tool_choice` out and says so in the header `X-Starfire-Tools-Left-Out`, with the level
+  (`none` or `careful`). The header is missing when the answer took more than ten seconds to begin.
 - On an Ollama or Anthropic connection starfire translates the request with its usual provider
   code and answers in OpenAI form, tool calls included.
 - `n` other than 1 is refused: one request is one reply.

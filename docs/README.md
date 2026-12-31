@@ -19,6 +19,7 @@ The [README](../README.md) covers what starfire is and how to start it. These pa
 | [Plugins](plugins.md) | Small files that change what a chat sends or what a reply shows |
 | [Email](email.md) | IMAP and SMTP mail |
 | [Arty, Arty CLI and starfire.ai](arty.md) | How the three projects link together |
+| [One desktop app](one-desktop-app.md) | How Arty Desktop moves into starfire Desktop, and what keeps the page away from the microphone, screen and mouse |
 | [Backup and restore](backup.md) | Downloading and restoring the data folder |
 | [Configuration](configuration.md) | Every environment variable |
 | [Data and security](data-and-security.md) | What is stored where and how |

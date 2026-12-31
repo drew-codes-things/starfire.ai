@@ -484,7 +484,7 @@ def model_server(monkeypatch):
 
 
 @pytest.fixture
-def endpoint(app):
+def endpoint(app, every_model_passed_the_check):
     return routes.endpoints.add("https://models.example.com/v1", kind="api-key")
 
 
@@ -627,7 +627,7 @@ def test_the_context_view_counts_the_tools_that_are_sent(app, endpoint):
 
 
 @pytest.mark.parametrize("model,chooses", [("qwen2.5:7b", False), ("qwen2.5:14b", True)])
-def test_a_small_local_model_keeps_the_full_list(app, monkeypatch, model, chooses):
+def test_a_small_local_model_keeps_the_full_list(app, monkeypatch, every_model_passed_the_check, model, chooses):
     endpoint = routes.endpoints.add("http://192.168.50.10:11434", kind="ollama")
     monkeypatch.setattr(routes.pc_session, "holding_the_pc_session", lambda generator, holder, name: generator)
     scripted = ScriptedModel([("delta", "done")])
@@ -644,6 +644,11 @@ def test_a_small_local_model_keeps_the_full_list(app, monkeypatch, model, choose
     switch(admin, account=False)
     off = admin.post(f"/api/chat/sessions/{session_id}/context", json=body).json()["tokens"]["tools"]
     assert (on < off) is chooses and on <= off
+
+
+def test_a_model_without_a_check_is_sent_its_few_tools_and_no_list_to_choose_from(app, endpoint, model_server, no_model_was_checked):
+    chat(login(app, "admin@example.com"), endpoint.id)
+    assert sorted(sent_tools(model_server.bodies[0])) == ["manage_memory", "manage_notes", "search_web"]
 
 
 RULED_TOOLS = ("search_web", "manage_notes", "manage_email", "manage_tasks")

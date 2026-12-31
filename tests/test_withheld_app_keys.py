@@ -76,7 +76,7 @@ def test_old_turns_of_an_app_are_checked_again(app, admin, remote_a, servers, ol
 
 
 @pytest.mark.parametrize("where", ["system", "tools", "after the newest message"])
-def test_what_cannot_be_left_out_stops_the_request(app, admin, remote_a, servers, where):
+def test_what_cannot_be_left_out_stops_the_request(app, admin, remote_a, servers, where, every_model_passed_the_check):
     rule_is_on()
     secret = test_app_keys.make_key(admin)["key"]
     tool = {"type": "function", "function": {"name": "f", "description": SECRET, "parameters": {"type": "object"}}}

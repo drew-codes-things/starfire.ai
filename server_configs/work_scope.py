@@ -11,6 +11,7 @@ MAX_KEPT_STEPS = 100
 RUNNING = "running"
 NO_LONGER_ALLOWED = "this account's role no longer allows this run, so it was stopped"
 
+current_user_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("starfire_user_id", default=None)
 current: contextvars.ContextVar["WorkScope | None"] = contextvars.ContextVar("starfire_work", default=None)
 
 

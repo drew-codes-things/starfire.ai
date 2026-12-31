@@ -44,6 +44,7 @@ const CONTROL_STEPS = Object.freeze({
   apps: { tool: 'computer_apps', fields: {}, required: [] },
   open: { tool: 'computer_open', fields: { app: TEXT_FIELD(MAX_APP_CHARS, APP_NAME_ONLY) }, required: ['app'] },
   click: { tool: 'computer_click', fields: { target: TEXT_FIELD(MAX_TARGET_CHARS), x: NUMBER_FIELD, y: NUMBER_FIELD, button: CHOICE_FIELD('left', 'right'), double: YES_OR_NO_FIELD }, required: [] },
+  drag: { tool: 'computer_drag', fields: { from_target: TEXT_FIELD(MAX_TARGET_CHARS), from_x: NUMBER_FIELD, from_y: NUMBER_FIELD, to_target: TEXT_FIELD(MAX_TARGET_CHARS), to_x: NUMBER_FIELD, to_y: NUMBER_FIELD, to_app: TEXT_FIELD(MAX_APP_CHARS), moves_window: YES_OR_NO_FIELD }, required: [] },
   type: { tool: 'computer_type', fields: { text: TEXT_FIELD(500, TYPED_TEXT), app: TEXT_FIELD(MAX_APP_CHARS, APP_NAME_ONLY) }, required: ['text'] },
   key: { tool: 'computer_key', fields: { keys: TEXT_FIELD(40) }, required: ['keys'] },
   scroll: { tool: 'computer_scroll', fields: { direction: CHOICE_FIELD('up', 'down', 'left', 'right'), amount: WHOLE_NUMBER_FIELD }, required: [] },
@@ -84,6 +85,7 @@ const UNEXPECTED_FAILURE = 'Something went wrong while talking to Arty Desktop, 
 const REFUSED_CONNECTION = 'ECONNREFUSED';
 const STEP_LOST = 'The connection to Arty Desktop broke or timed out after the step was sent, so it may or may not have happened.';
 const STEP_UNEXPECTED_FAILURE = 'Something went wrong while talking to Arty Desktop after the step was sent, so it may or may not have happened.';
+const STEP_UNKNOWN_TO_ARTY = 'This Arty Desktop does not know this step. A newer Arty Desktop may.';
 const STEP_ANSWER_PROBLEMS = ['EREDIRECT', 'ETOOLARGE', 'EBADBODY'];
 
 function requestFailure(message, code) {
@@ -272,7 +274,7 @@ function isFieldValue(field, value) {
   if (field.kind === 'number') return Number.isFinite(value) && value >= 0 && value <= field.limit;
   if (field.kind === 'whole') return Number.isSafeInteger(value) && value >= 1 && value <= field.limit;
   if (field.kind === 'choice') return field.choices.includes(value);
-  return typeof value === 'string' && value.trim() !== '' && value.length <= field.limit && ![...value].some((character) => character !== ' ' && HIDDEN_CHARACTER.test(character))
+  return typeof value === 'string' && value.trim() !== '' && [...value].length <= field.limit && ![...value].some((character) => character !== ' ' && HIDDEN_CHARACTER.test(character))
     && followsFieldRule(field.rule, value);
 }
 
@@ -320,11 +322,20 @@ function asArtyTypesIt(text) {
   return typed.replaceAll('\r\n', '\n');
 }
 
-function isClickSpot(args) {
-  const hasTarget = 'target' in args;
-  const hasX = 'x' in args;
-  const hasY = 'y' in args;
+function isOnePlace(args, target, x, y) {
+  const hasTarget = target in args;
+  const hasX = x in args;
+  const hasY = y in args;
   return hasTarget ? !hasX && !hasY : hasX && hasY;
+}
+
+function placeProblem(action, args) {
+  if (action === 'click' && !isOnePlace(args, 'target', 'x', 'y')) return 'A click takes a target, or both x and y.';
+  if (action !== 'drag') return '';
+  if (args.moves_window && 'to_app' in args) return 'A drag that moves the window itself cannot end in another app.';
+  if (!isOnePlace(args, 'from_target', 'from_x', 'from_y')) return 'A drag begins at from_target, or at both from_x and from_y.';
+  if (!isOnePlace(args, 'to_target', 'to_x', 'to_y')) return 'A drag ends at to_target, or at both to_x and to_y.';
+  return '';
 }
 
 function controlStepProblem(action, args) {
@@ -335,8 +346,7 @@ function controlStepProblem(action, args) {
   if (names.some((name) => !Object.hasOwn(step.fields, name))) return 'That step was given something it does not take.';
   if (step.required.some((name) => !names.includes(name))) return 'That step is missing something it needs.';
   if (names.some((name) => !isFieldValue(step.fields[name], args[name]))) return 'That step has a value that cannot be shown plainly on the Allow card.';
-  if (action === 'click' && !isClickSpot(args)) return 'A click takes a target, or both x and y.';
-  return '';
+  return placeProblem(action, args);
 }
 
 function controlResultText(value) {
@@ -348,7 +358,12 @@ function isControlOffForTool(tool, result) {
   return result === `There is no tool called ${tool}.`;
 }
 
-function describeControlRefusal(answer) {
+function isStepUnknownToArty(tool, answer) {
+  return answer.status === 400 && bodyOf(answer).error === `${tool} is not one of Arty's computer tools.`;
+}
+
+function describeControlRefusal(tool, answer) {
+  if (isStepUnknownToArty(tool, answer)) return lookFailure('bad_request', STEP_UNKNOWN_TO_ARTY);
   const body = bodyOf(answer);
   const said = typeof body.error === 'string' ? shownText(body.error) : `Arty Desktop answered ${answer.status}.`;
   if (CONTROL_REASONS.has(body.reason)) return lookFailure(body.reason, said);
@@ -525,7 +540,7 @@ function createArtyLink({ getSettings, setToken, request = requestArty, readOffe
       return stepFailure(error);
     }
     const body = bodyOf(answer);
-    if (answer.status !== 200 || body.ok !== true) return describeControlRefusal(answer);
+    if (answer.status !== 200 || body.ok !== true) return describeControlRefusal(tool, answer);
     const result = controlResultText(body.result);
     if (isControlOffForTool(tool, result)) return lookFailure('unavailable', 'Controlling the screen is turned off in Arty Desktop.');
     return { ok: true, result };
@@ -534,4 +549,4 @@ function createArtyLink({ getSettings, setToken, request = requestArty, readOffe
   return { status, pair, linkByItself, unpair, tryLink, lookAtScreen, openInBrowser, controlStep };
 }
 
-module.exports = { createArtyLink, requestArty, asArtyTypesIt, LOOPBACK_HOST };
+module.exports = { createArtyLink, requestArty, asArtyTypesIt, CONTROL_STEPS, LOOPBACK_HOST };

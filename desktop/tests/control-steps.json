@@ -1,0 +1,40 @@
+{
+  "apps": { "tool": "computer_apps", "required": [], "fields": {} },
+  "open": { "tool": "computer_open", "required": ["app"], "fields": { "app": { "limit": 80, "rule": "app name" } } },
+  "click": {
+    "tool": "computer_click",
+    "required": [],
+    "fields": {
+      "target": { "limit": 80 },
+      "x": { "limit": 100000 },
+      "y": { "limit": 100000 },
+      "button": { "choices": ["left", "right"] },
+      "double": {}
+    }
+  },
+  "drag": {
+    "tool": "computer_drag",
+    "required": [],
+    "fields": {
+      "from_target": { "limit": 80 },
+      "from_x": { "limit": 100000 },
+      "from_y": { "limit": 100000 },
+      "to_target": { "limit": 80 },
+      "to_x": { "limit": 100000 },
+      "to_y": { "limit": 100000 },
+      "to_app": { "limit": 80 },
+      "moves_window": {}
+    }
+  },
+  "type": {
+    "tool": "computer_type",
+    "required": ["text"],
+    "fields": { "text": { "limit": 500, "rule": "typed text" }, "app": { "limit": 80, "rule": "app name" } }
+  },
+  "key": { "tool": "computer_key", "required": ["keys"], "fields": { "keys": { "limit": 40 } } },
+  "scroll": {
+    "tool": "computer_scroll",
+    "required": [],
+    "fields": { "direction": { "choices": ["up", "down", "left", "right"] }, "amount": { "limit": 50 } }
+  }
+}

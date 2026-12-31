@@ -40,7 +40,7 @@ html, body {
   font: 15px/1.5 var(--font);
 }
 
-body { display: flex; align-items: center; justify-content: center; padding: 24px; }
+body { display: flex; align-items: safe center; justify-content: center; padding: 24px; }
 
 main { width: 100%; max-width: 440px; }
 
@@ -55,7 +55,7 @@ p.error-detail { font-family: var(--mono); font-size: 0.85rem; overflow-wrap: an
 
 label.field { display: block; font-weight: 500; margin-bottom: 6px; }
 
-input[type="text"], textarea {
+input[type="text"], input[type="password"], textarea {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--line-strong);
@@ -65,7 +65,7 @@ input[type="text"], textarea {
   font: inherit;
 }
 
-input[type="text"]:focus-visible, textarea:focus-visible, button:focus-visible, .switch input:focus-visible + .track {
+input[type="text"]:focus-visible, input[type="password"]:focus-visible, textarea:focus-visible, button:focus-visible, .switch input:focus-visible + .track {
   outline: 2px solid var(--accent-text);
   outline-offset: 2px;
 }
@@ -117,6 +117,9 @@ kbd {
 .light[data-state="unreachable"] { background: #e0a93b; }
 .light[data-state="unproven"] { background: var(--accent); }
 .light[data-state="connected"] { background: var(--ok); box-shadow: 0 0 0 3px rgba(95, 217, 144, 0.25); }
+.light[data-state="fetching"], .light[data-state="starting"], .light[data-state="setup"], .light[data-state="other"] { background: #e0a93b; }
+.light[data-state="problem"] { background: var(--accent); }
+.light[data-state="on"] { background: var(--ok); }
 .light-label { font-weight: 400; font-size: 0.85rem; color: var(--muted); }
 .pair-actions { display: flex; gap: 8px; flex: none; }
 .pair-actions button, #link-pair { padding: 7px 14px; }
@@ -142,3 +145,31 @@ body.quick { display: block; padding: 0; background: var(--bg); border: 1px soli
 .capabilities li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: 0.9rem; }
 .capability-on { color: var(--ok); }
 .capability-off { color: var(--muted); }
+
+.row .what small.warning { color: var(--accent-text); }
+.use { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 0.9rem; }
+.use span { flex: 1; }
+.use button { padding: 5px 10px; }
+
+body.sign { padding: 14px 16px; border: 2px solid var(--accent); }
+body.sign p { margin: 0 0 10px; color: var(--text); font-weight: 600; font-size: 0.9rem; }
+#arty-again, #arty-remove { margin-top: 10px; }
+#arty-setup label { display: block; margin-top: 10px; font-size: 0.9rem; }
+#arty-setup .pair-actions { margin-top: 10px; flex-wrap: wrap; }
+
+body.card, body.told { display: block; padding: 16px 18px; border: 2px solid var(--line-strong); }
+body.card main, body.told main { display: flex; flex-direction: column; height: 100%; max-width: none; }
+body.card h1 { flex: none; font-size: 1.1rem; line-height: 1.5; overflow: hidden; overflow-wrap: anywhere; unicode-bidi: isolate-override; direction: ltr; }
+body.card p { margin: 0 0 8px; font-size: 0.85rem; }
+.card-words { flex: 1; min-height: 60px; margin-bottom: 8px; padding: 8px 12px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); font: 0.86rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: bidi-override; direction: ltr; }
+.card-line { display: block; line-height: 1.5; overflow: hidden; unicode-bidi: isolate-override; direction: ltr; }
+.card-mark { background: var(--accent-fill); color: #ffffff; border-radius: 3px; padding: 0 3px; }
+.card-line.card-mark { width: fit-content; }
+body.card .card-sources { color: var(--accent-text); }
+body.card .status { min-height: 1.5em; }
+body.card .actions { margin-top: 0; justify-content: flex-end; }
+.told-lines { flex: 1; min-height: 0; margin-bottom: 10px; overflow-y: auto; font-size: 0.9rem; }
+.told-lines p { overflow: hidden; margin: 0 0 6px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.told-lines span { unicode-bidi: isolate; }
+.card-words:focus-visible, .told-lines:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+body.told button { align-self: flex-end; padding: 5px 12px; }

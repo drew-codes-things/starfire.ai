@@ -5,47 +5,63 @@ function saveDraft() {
   try { localStorage.setItem('sf_draft_messages', JSON.stringify(messages)); } catch (_) {}
 }
 
-async function persistSession() {
-  if (isTemporaryChat()) return;
+function openChat() {
+  return {
+    messages, sessionId: currentSessionId, isTemporary: isTemporaryChat(), project_id: currentProjectId(), sideChat,
+    folderId: chosenFolderId(),
+  };
+}
+
+function isShown(chat) {
+  return messages === chat.messages;
+}
+
+function modelAndControls() {
   const model = currentModel();
-  const isNewSession = !currentSessionId;
+  return { endpoint_id: model ? model.endpoint_id : '', model: model ? model.id : '', ...currentChatControls() };
+}
+
+async function persistSession(chat = openChat()) {
+  if (chat.isTemporary) return;
+  const chosenHere = isShown(chat) ? modelAndControls() : {};
+  const isNewSession = !chat.sessionId;
+  const folderId = isNewSession ? chat.folderId : '';
   try {
-    if (!currentSessionId) {
+    if (isNewSession) {
       const r = await fetch('/api/chat/sessions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: (messages[0]?.content || 'New chat').slice(0, 60), project_id: currentProjectId() }),
+        body: JSON.stringify({ title: (chat.messages[0]?.content || 'New chat').slice(0, 60), project_id: chat.project_id }),
       });
-      if (!r.ok) return;
+      if (!r.ok) throw new Error('the chat was not made');
       const session = await r.json();
-      currentSessionId = session.id;
-      try { localStorage.setItem('sf_current_session', currentSessionId); } catch (_) {}
-      onChatChanged();
+      chat.sessionId = session.id;
+      if (isShown(chat)) {
+        currentSessionId = session.id;
+        try { localStorage.setItem('sf_current_session', currentSessionId); } catch (_) {}
+        onChatChanged();
+      }
     }
-    const folderId = isNewSession ? takePendingFolderId() : '';
-    const sessionId = currentSessionId;
-    const saved = messages;
     const removed = [...removedAnswers];
-    const r = await fetch('/api/chat/sessions/' + sessionId, {
+    const r = await fetch('/api/chat/sessions/' + chat.sessionId, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        messages, removed_answers: removed, endpoint_id: model ? model.endpoint_id : '', model: model ? model.id : '',
-        ...currentChatControls(),
+        messages: chat.messages, removed_answers: removed, ...chosenHere,
         ...(folderId ? { folder_id: folderId } : {}),
       }),
     });
     if (r.status === 409) {
-      setTimeout(showRefusedSave, 0);
+      if (isShown(chat)) setTimeout(showRefusedSave, 0);
       return;
     }
-    try { localStorage.removeItem('sf_draft_messages'); } catch (_) {}
+    if (isShown(chat)) {
+      try { localStorage.removeItem('sf_draft_messages'); } catch (_) {}
+    }
     refreshSidebar();
     if (!r.ok) return;
     removed.forEach(id => removedAnswers.delete(id));
     const { kept_answers: kept } = await r.json();
-    if (messages === saved && sessionId === currentSessionId && addKeptAnswers(messages, kept)) rerenderInPlace();
-  } catch (_) {
-
-  }
+    if (addKeptAnswers(chat.messages, kept) && isShown(chat)) rerenderInPlace();
+  } catch (_) {}
 }
 
 async function restoreSession() {
@@ -198,16 +214,19 @@ async function send(text, overrideModel, extra = {}) {
   if (isOfflineModel(model) && await refuseOfflineModel(model)) return;
 
   busy = true;
-  return releasingOnFailure(() => sendWhileBusy(text, model, extra), failure => {
-    releaseComposer();
-    hideArtyWait();
-    setStatus('error', 'error');
-    printLine('error: ' + failure.message, 'err');
-  });
+  return releasingOnFailure(() => sendWhileBusy(text, model, extra), releaseAfterFailure);
+}
+
+function releaseAfterFailure(failure) {
+  releaseComposer();
+  hideArtyWait();
+  setStatus('error', 'error');
+  printLine('error: ' + failure.message, 'err');
 }
 
 async function sendWhileBusy(text, model, extra) {
-  const turn = beginTurn({ turnId: newTurnId(crypto) });
+  const chat = openChat();
+  const turn = beginTurn({ turnId: newTurnId(crypto), isTemporary: chat.isTemporary });
   clearFollowUps();
   showArtyWait(model);
   els.sendBtn.disabled = true;
@@ -232,11 +251,21 @@ async function sendWhileBusy(text, model, extra) {
     els.input.style.height = 'auto';
   }
 
-  const startsNewChat = !currentSessionId && !isTemporaryChat();
-  await persistSession();
-  if (turn.stopped) return endTurnStoppedBeforeReply(model);
-  const sessionId = isTemporaryChat() ? '' : currentSessionId || '';
-  const aiIdx = messages.length;
+  const startsNewChat = !chat.sessionId && !chat.isTemporary;
+  const isInFolder = isFolderOpenHere();
+  const answering = isInFolder ? concreteModel() : null;
+  const sourceId = sourceSessionId();
+  const askedHere = {
+    system: els.sysPrompt.value.trim() || undefined,
+    options: chatOptions(),
+    memory_commands: !isTemporaryChat(),
+    project_id: currentProjectId(),
+    ...switchedOnToolsField(toolsSwitchedOnHere),
+  };
+  await persistSession(chat);
+  if (turn.stopped) return endTurnStoppedBeforeReply(model, chat);
+  const sessionId = chat.isTemporary ? '' : chat.sessionId || '';
+  const aiIdx = chat.messages.length;
   const giveBack = () => {
     const sentAt = messages.indexOf(userMessage);
     if (sentAt < 0) return;
@@ -249,24 +278,23 @@ async function sendWhileBusy(text, model, extra) {
     }
     if (sessionId) persistSession();
   };
-  if (isFolderOpenHere()) {
-    const answering = concreteModel();
+  if (isInFolder) {
     const hasPictures = Boolean(extra.attachments && extra.attachments.length);
     await streamReply({
-      turn, model: answering, aiIdx, startsNewChat, giveBack,
+      turn, chat, model: answering, aiIdx, startsNewChat, giveBack,
       open: signal => folderChat.ask({ text: extra.content || text, model: answering, signal, hasPictures }),
     });
     return;
   }
   const desktopScreen = await desktopScreenOffered();
-  if (turn.stopped) return endTurnStoppedBeforeReply(model);
+  if (turn.stopped) return endTurnStoppedBeforeReply(model, chat);
   const desktopBrowser = await desktopBrowserOffered();
-  if (turn.stopped) return endTurnStoppedBeforeReply(model);
+  if (turn.stopped) return endTurnStoppedBeforeReply(model, chat);
   const desktopControl = await desktopControlForThisChat();
-  if (turn.stopped) return endTurnStoppedBeforeReply(model);
+  if (turn.stopped) return endTurnStoppedBeforeReply(model, chat);
 
   await streamReply({
-    turn, model, aiIdx, startsNewChat, giveBack,
+    turn, chat, model, aiIdx, startsNewChat, giveBack,
     open: signal => fetch('/api/chat_stream', {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -274,13 +302,11 @@ async function sendWhileBusy(text, model, extra) {
       body:    JSON.stringify({
         endpoint_id: model.endpoint_id,
         model:       model.id,
-        messages:    apiMessages(sideChatContext(sideChat, messages)),
-        system:      els.sysPrompt.value.trim() || undefined,
-        options:     chatOptions(),
+        messages:    apiMessages(sideChatContext(chat.sideChat, chat.messages)),
+        ...askedHere,
         enabled_mcp_servers: modelHasOwnTools(model) ? [] : [...enabledMcpServers],
         enabled_builtin_tools: modelHasOwnTools(model) ? [] : [...enabledBuiltinTools],
-        earlier_untrusted_content: sideChatContext(sideChat, messages).some(m => m.untrustedRead === true),
-        ...switchedOnToolsField(toolsSwitchedOnHere),
+        earlier_untrusted_content: sideChatContext(chat.sideChat, chat.messages).some(m => m.untrustedRead === true),
         names_a_model: true,
         show_steps:  true,
         turn_id:     turn.turnId,
@@ -288,9 +314,7 @@ async function sendWhileBusy(text, model, extra) {
         ...(desktopBrowser ? { desktop_browser: true } : {}),
         ...(desktopControl.offered ? { desktop_control: true } : {}),
         ...(desktopControl.off ? { desktop_control_off: desktopControl.off } : {}),
-        memory_commands: !isTemporaryChat(),
-        project_id: currentProjectId(),
-        ...(sessionId ? { session_id: sessionId, reply_index: aiIdx } : { source_session_id: sourceSessionId() }),
+        ...(sessionId ? { session_id: sessionId, reply_index: aiIdx } : { source_session_id: sourceId }),
       }),
     }),
   });
@@ -302,8 +326,12 @@ function followRunningReply(running, runningMs = 0) {
   els.sendBtn.disabled = true;
   els.input.disabled   = true;
   els.stopBtn.hidden    = false;
+  releasingOnFailure(() => showRunningReply(running, runningMs), releaseAfterFailure);
+}
+
+async function showRunningReply(running, runningMs) {
   keepThePlaceOfAReaderAbove();
-  streamReply({
+  await streamReply({
     turn: beginTurn({ replyId: running.id }),
     model: currentModel() || autoModelEntry(), aiIdx: running.reply_index, startsNewChat: running.reply_index === 1,
     earlierMs: runningMs,
@@ -368,10 +396,10 @@ function releaseComposer() {
   els.input.focus();
 }
 
-function endTurnStoppedBeforeReply(model) {
-  setStatus('ready', modelDisplayName(model));
-  printLine('- stopped -', 'info');
+function endTurnStoppedBeforeReply(model, chat) {
   releaseComposer();
+  setStatus('ready', modelDisplayName(model));
+  if (isShown(chat)) printLine('- stopped -', 'info');
   hideArtyWait();
 }
 
@@ -380,9 +408,22 @@ function showReplyWithoutText(index, message) {
   rerenderInPlace();
 }
 
-async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, earlierMs = 0 }) {
+function leaveRunningReply() {
+  if (!currentTurn) return;
+  currentTurn.leave();
+  stopServerSpeech();
+  forgetOpenQuestions();
+  liveChatStats.stop();
+  hideArtyWait();
+}
+
+const EVENTS_FOR_A_SHOWN_CHAT = ['question', 'question_closed', 'tool_start', 'tool_result', 'shell_pending', 'screen_request',
+  'browser_request', 'control_request'];
+
+async function streamReply({ turn, chat = openChat(), model, aiIdx, startsNewChat, open, giveBack, earlierMs = 0 }) {
   const typing = showTypingIndicator(modelDisplayName(model));
-  const liveSteps = showLiveSteps(els.output, aiIdx, earlierMs);
+  if (!isShown(chat)) typing.remove();
+  const liveSteps = showLiveSteps(isShown(chat) ? els.output : document.createElement('div'), aiIdx, earlierMs, () => isAnsweredByArty(replyModel));
 
   let replyModel = model;
   let autoRole = null;
@@ -390,6 +431,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
   let aiActions = null;
   let aiRow = null;
   let renderer = null;
+  let written = '';
   let gotToken = false;
   let replyStarted = false;
   stopServerSpeech();
@@ -406,7 +448,8 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
 
   setStatus('loading', 'waiting...');
   const replyMeter = createReplyMeter({ countsSteps: !modelHasOwnTools(model) });
-  liveChatStats.follow(replyMeter);
+  const followMeter = () => { if (isShown(chat)) liveChatStats.follow(replyMeter); };
+  followMeter();
   liveChatStats.redraw();
   let readUntrusted = false;
   let streamError = null;
@@ -418,6 +461,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
 
   const onEvent = obj => {
     if (turn.stopped) return;
+    if (!isShown(chat) && EVENTS_FOR_A_SHOWN_CHAT.some(name => obj[name])) return;
     if (obj.done) {
       sawDone = true;
     } else if (obj.stopped) {
@@ -437,12 +481,15 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
     } else if (obj.model_choice) {
       replyModel = pickedModel(obj.model_choice);
       autoRole = obj.model_choice.role || null;
-      if (persistedChoice(obj.model_choice)) pickModel(replyModel);
       replyMeter.countsSteps = !modelHasOwnTools(replyModel);
+      if (!isShown(chat)) return;
+      if (persistedChoice(obj.model_choice)) pickModel(replyModel);
       if (!speaker) startSpeaker(replyModel);
       setStatus('loading', replyLabel());
     } else if (obj.delta) {
       replyStarted = true;
+      written += obj.delta;
+      if (!isShown(chat)) return;
       if (!gotToken) { gotToken = true; hideArtyWait(); setStatus('ready', replyLabel()); }
       if (!aiLine) {
         typing.remove();
@@ -458,16 +505,16 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
       if (speaker && !isCutOffNote(obj.delta)) speaker.push(obj.delta);
       scrollToNewest();
       noteText(replyMeter, obj.delta.length, performance.now());
-      liveChatStats.follow(replyMeter);
+      followMeter();
     } else if (obj.tool_start) {
       noteStep(replyMeter);
-      liveChatStats.follow(replyMeter);
+      followMeter();
       printLine('» calling ' + obj.tool_start.replace(/^mcp__[^_]+__/, '') + '…', 'info');
     } else if (obj.step || obj.steps) {
       liveSteps.take(obj);
     } else if (obj.folder_step) {
       liveSteps.takeFolderStep(obj.folder_step);
-      printLine('» ' + obj.folder_step, 'info');
+      if (isShown(chat)) printLine('» ' + obj.folder_step, 'info');
     } else if (obj.tool_result) {
       showToolResult(obj.tool_result);
     } else if (obj.shell_pending) {
@@ -480,7 +527,7 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
       startControlStep(obj.control_request);
     } else if (obj.usage) {
       noteRoundUsage(replyMeter, obj.usage);
-      liveChatStats.follow(replyMeter);
+      followMeter();
     } else if (obj.sources) {
       sources.push(...obj.sources);
     } else if (obj.untrusted_read) {
@@ -493,10 +540,26 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
     }
   };
   const replyRecordNow = () => {
-    const cited = citedSources(renderer ? renderer.text() : '', sources);
+    const cited = citedSources(written, sources);
     const stepList = liveSteps.record();
     return { ...replyRecord(replyMeter), ...(autoRole ? { auto: autoRole } : {}),
       ...(cited.length ? { sources: cited } : {}), ...(stepList ? { stepList } : {}), ...(plugins ? { plugins } : {}), ...asked };
+  };
+  const keepWhatWasStopped = () => {
+    if (written) messages[aiIdx] = { ...assistantMessage(written, replyModel, readUntrusted, replyRecordNow()), stopped: true };
+    rerenderInPlace();
+    setStatus('ready', replyLabel());
+    printLine('- stopped -', 'info');
+    persistSession();
+  };
+  const keepInItsOwnChat = async ({ isStopped = false } = {}) => {
+    if (written && !turn.replyId) {
+      const reply = assistantMessage(written, replyModel, readUntrusted, replyRecordNow());
+      if (isStopped) reply.stopped = true;
+      chat.messages[aiIdx] = reply;
+      await persistSession(chat);
+    }
+    setTimeout(() => { showModelStatus(); listenForCallTurn(); }, 0);
   };
 
   try {
@@ -510,8 +573,9 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
 
     if (streamError) throw Object.assign(new Error(streamError), { fromServer: true });
     if (stoppedElsewhere) throw Object.assign(new Error('stopped'), { name: 'AbortError' });
+    if (!isShown(chat)) return await keepInItsOwnChat();
     if (turn.replyId && !turn.stopped && !sawDone) {
-      await recoverBrokenReply(aiIdx, renderer ? renderer.text() : '');
+      await recoverBrokenReply(aiIdx, renderer ? renderer.text() : '', keepWhatWasStopped);
       return;
     }
 
@@ -542,10 +606,11 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
   } catch (e) {
     if (leavingPage) return;
     const aborted = e.name === 'AbortError';
+    if (!isShown(chat)) return await keepInItsOwnChat({ isStopped: aborted });
     if (speaker && aborted) speaker.stop();
     if (!aborted && !e.fromServer && replyStarted && turn.replyId) {
       setStatus('error', 'connection lost');
-      await recoverBrokenReply(aiIdx, renderer ? renderer.text() : '');
+      await recoverBrokenReply(aiIdx, renderer ? renderer.text() : '', keepWhatWasStopped);
       return;
     }
     if (gotToken && aiLine) {
@@ -575,12 +640,12 @@ async function streamReply({ turn, model, aiIdx, startsNewChat, open, giveBack, 
     }
     if (callModeActive()) setTimeout(() => speakThenListen("Sorry, that didn't work. Try again."), 0);
   } finally {
+    releaseComposer();
     followTheEnd();
     typing.remove();
     liveSteps.end();
     forgetOpenQuestions();
     liveChatStats.stop();
-    releaseComposer();
     hideArtyWait();
     watchArtyHeld(replyModel);
   }
@@ -605,7 +670,8 @@ async function continueResponse(idx) {
   busy = true;
   els.sendBtn.disabled = true;
   els.stopBtn.hidden = false;
-  const turn = beginTurn({});
+  const chat = openChat();
+  const turn = beginTurn({ isTemporary: chat.isTemporary });
   contentEl.classList.add('streaming');
   setStatus('loading', 'continuing...');
   let streamError = null;
@@ -639,7 +705,7 @@ async function continueResponse(idx) {
       if (obj.plugins) plugins = obj.plugins;
       if (!obj.delta) return;
       noteText(continueMeter, obj.delta.length, performance.now());
-      liveChatStats.follow(continueMeter);
+      if (isShown(chat)) liveChatStats.follow(continueMeter);
       added += obj.delta;
       contentEl.innerHTML = markdownRender(kept + separator + added);
       linkCitations(contentEl, target.sources);
@@ -649,7 +715,7 @@ async function continueResponse(idx) {
     delete target.stopped;
     setStatus('ready', modelDisplayName(model));
   } catch (e) {
-    if (e.name !== 'AbortError') {
+    if (e.name !== 'AbortError' && isShown(chat)) {
       setStatus('error', 'error');
       printLine('error: ' + e.message, 'err');
     } else {
@@ -668,9 +734,11 @@ async function continueResponse(idx) {
     currentTurn = null;
     els.sendBtn.disabled = false;
     els.stopBtn.hidden = true;
-    rerenderAll();
-    persistSession();
-    const refreshed = els.output.querySelector(`[data-msg-index="${idx}"]`);
+    const isStillShown = isShown(chat);
+    if (isStillShown) rerenderAll();
+    else showModelStatus();
+    persistSession(isStillShown ? openChat() : chat);
+    const refreshed = isStillShown && els.output.querySelector(`[data-msg-index="${idx}"]`);
     if (added && refreshed) verifyCodeBlocks(refreshed, idx, model);
   }
 }
@@ -706,7 +774,9 @@ function downloadChatAs(format, chat) {
 }
 
 function clearChat() {
+  leaveRunningReply();
   discardSideChat();
+  takePendingFolderId();
   toolsSwitchedOnHere.clear();
   messages = [];
   currentSessionId = null;
@@ -799,6 +869,10 @@ function modelHasOwnTools(model) {
   return !!model && model.own_tools === true;
 }
 
+function isAnsweredByArty(model) {
+  return modelIsArty(model) || modelHasOwnTools(model);
+}
+
 async function checkModelToolCapability() {
   const model = currentModel();
   const ownTools = modelHasOwnTools(model);
@@ -809,9 +883,12 @@ async function checkModelToolCapability() {
     return;
   }
   try {
-    const r = await fetch(`/api/model-capabilities?provider=${encodeURIComponent(model.provider)}&model=${encodeURIComponent(model.id)}`);
-    const { supports_tools, tool_tier, basic_tools } = await r.json();
-    if (supports_tools === false) {
+    const r = await fetch(`/api/model-capabilities?provider=${encodeURIComponent(model.provider)}&model=${encodeURIComponent(model.id)}&endpoint_id=${encodeURIComponent(model.endpoint_id || '')}`);
+    const { supports_tools, tool_tier, basic_tools, note: levelNote } = await r.json();
+    if (levelNote) {
+      els.capabilityWarning.textContent = `ℹ️ ${levelNote}`;
+      els.capabilityWarning.hidden = false;
+    } else if (supports_tools === false) {
       els.capabilityWarning.textContent =
         `⚠️ ${model.id} likely doesn't support tool-calling - enabled tools may be silently ignored.`;
       els.capabilityWarning.hidden = false;
@@ -820,7 +897,7 @@ async function checkModelToolCapability() {
       const heldBack = [...enabledBuiltinTools].filter(name => !basic.has(name));
       const note = heldBack.length ? ` Held back for this model: ${heldBack.map(n => n.replace(/_/g, ' ')).join(', ')}.` : '';
       els.capabilityWarning.textContent =
-        `ℹ️ ${model.id} is a smaller model, so it gets the basic tool set only (web search, knowledge, memory, notes, images, scheduled tasks; at most 8 tools). Models of 12B and up get everything.${note}`;
+        `ℹ️ ${model.id} is a smaller model, so it gets the basic tool set only (web search, knowledge, memory, notes, images, scheduled tasks; at most 8 tools). A good check does not change that: only models of 12B and up get everything.${note}`;
       els.capabilityWarning.hidden = false;
     } else {
       els.capabilityWarning.hidden = true;
@@ -881,6 +958,7 @@ async function openSession(id) {
     const r = await fetch('/api/chat/sessions/' + id);
     if (!r.ok) return;
     const session = await r.json();
+    if (busy) return;
     currentSessionId = id;
     try { localStorage.setItem('sf_current_session', id); } catch (_) {}
     discardSideChat();

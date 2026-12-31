@@ -145,6 +145,38 @@ const SUGGESTIONS = [
   { title: 'Plan something', sub: 'a week, a trip, a project', text: 'Help me plan a realistic week: I want to fit in three workouts and two evenings of side-project work.' },
 ];
 
+const suggestionRowScreen = window.matchMedia?.('(max-width: 600px)');
+let suggestionSizes = null;
+
+function markHiddenSuggestions() {
+  const row = $('suggestions');
+  const shown = row.getBoundingClientRect();
+  const buttons = [...row.children].map(button => button.getBoundingClientRect());
+  row.classList.toggle('hides-left', buttons.some(button => button.left < shown.left - 1));
+  row.classList.toggle('hides-right', buttons.some(button => button.right > shown.right + 1));
+}
+
+function placeSuggestions() {
+  const suggestions = $('suggestions');
+  const focused = document.activeElement;
+  if (suggestionRowScreen.matches) els.form.before(suggestions);
+  else els.chatStats.after(suggestions);
+  if (suggestions.contains(focused)) focused.focus();
+}
+
+function showWholeSuggestion(event) {
+  if (event.target.matches(':focus-visible')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+if (suggestionRowScreen) {
+  $('suggestions').addEventListener('focusin', showWholeSuggestion);
+  $('suggestions').addEventListener('scroll', markHiddenSuggestions);
+  suggestionRowScreen.addEventListener('change', placeSuggestions);
+  placeSuggestions();
+  if (window.ResizeObserver) suggestionSizes = new ResizeObserver(markHiddenSuggestions);
+  suggestionSizes?.observe($('suggestions'));
+}
+
 window.renderSuggestions = container => {
   if (!container) return;
   container.innerHTML = '';
@@ -161,5 +193,6 @@ window.renderSuggestions = container => {
       els.input.setSelectionRange(s.text.length, s.text.length);
     };
     container.appendChild(btn);
+    suggestionSizes?.observe(btn);
   }
 };

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from atomic_io import atomic_write_json, holds_file_lock, read_json_store
+from capped_replies import asked_with_a_cap
 from config import config
 from logging_setup import logged_address, with_logged_addresses
 from providers import THIS_MACHINE_HOSTS, _detect_provider, _host_match, _ollama_api_root
@@ -21,6 +22,7 @@ OLLAMA_PORT = 11434
 AUTO_DETECT_PORTS = [ARTY_ENGINE_PORT, OLLAMA_PORT]
 DISCOVERY_PORTS = [ARTY_ENGINE_PORT, OLLAMA_PORT, 1234, 8080]
 PROBE_TIMEOUT = 1.5
+PROBE_DEADLINE_SECONDS = 5.0
 LOOPBACK_CONNECT_TIMEOUT = 0.5
 AUTO_DETECT_TIMEOUT = httpx.Timeout(PROBE_TIMEOUT, connect=LOOPBACK_CONNECT_TIMEOUT)
 OLLAMA_KIND = "ollama"
@@ -40,6 +42,10 @@ NOT_FOUND = 404
 TAGS_ANSWERS_WITHOUT_THE_OLLAMA_API = (OK, NOT_FOUND)
 OLLAMA_MODELS_KEY = "models"
 OPENAI_MODELS_KEY = "data"
+
+
+async def _asked(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    return await asked_with_a_cap(client, "GET", url, max_seconds=PROBE_DEADLINE_SECONDS)
 
 
 async def detect_ollama(env_override: str | None) -> str | None:
@@ -68,7 +74,7 @@ def _server_header_names_arty_engine(response: httpx.Response) -> bool:
 
 async def _greets_as_arty_engine(client: httpx.AsyncClient, server_root: str) -> bool:
     try:
-        r = await client.get(f"{server_root}/")
+        r = await _asked(client, f"{server_root}/")
     except httpx.HTTPError as error:
         logger.debug("no greeting from %s: %s", logged_address(server_root), with_logged_addresses(repr(error)))
         return False
@@ -78,7 +84,7 @@ async def _greets_as_arty_engine(client: httpx.AsyncClient, server_root: str) ->
 async def _ollama_api_backend(client: httpx.AsyncClient, base_url: str) -> str | None:
     api_root = _ollama_api_root(base_url)
     try:
-        r = await client.get(f"{api_root}/tags")
+        r = await _asked(client, f"{api_root}/tags")
     except httpx.HTTPError as error:
         logger.debug("no Ollama API at %s: %s", logged_address(base_url), with_logged_addresses(repr(error)))
         return None
@@ -114,7 +120,7 @@ async def discover_servers() -> list[dict]:
                     found.append({"base_url": base, "kind": "ollama", "label": f"{backend} ({host}:{port})"})
                     continue
                 try:
-                    r = await client.get(f"{base}/v1/models")
+                    r = await _asked(client, f"{base}/v1/models")
                     if _lists_openai_models(r):
                         found.append({"base_url": f"{base}{OPENAI_PATH_SUFFIX}", "kind": OPENAI_COMPATIBLE_KIND,
                                       "label": f"Local server ({host}:{port})"})
@@ -359,7 +365,7 @@ def _lists_models_under(response: httpx.Response, key: str) -> bool:
         return False
     try:
         return isinstance(response.json().get(key), list)
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return False
 
 
@@ -374,12 +380,12 @@ def _lists_openai_models(response: httpx.Response) -> bool:
 async def _api_spoken_by(client: httpx.AsyncClient, base_url: str) -> str | None:
     root = _server_root(base_url)
     try:
-        tags = await client.get(f"{root}{API_PATH_SUFFIX}/tags")
+        tags = await _asked(client, f"{root}{API_PATH_SUFFIX}/tags")
         if lists_ollama_models(tags):
             return OLLAMA_KIND
         if tags.status_code not in TAGS_ANSWERS_WITHOUT_THE_OLLAMA_API:
             return None
-        models = await client.get(f"{root}{OPENAI_PATH_SUFFIX}/models")
+        models = await _asked(client, f"{root}{OPENAI_PATH_SUFFIX}/models")
     except httpx.HTTPError as error:
         logger.debug("could not tell which API %s speaks: %s", logged_address(base_url),
                      with_logged_addresses(repr(error)))

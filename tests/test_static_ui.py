@@ -2,6 +2,7 @@ import os
 import re
 from collections import Counter
 from html.parser import HTMLParser
+from pathlib import Path
 
 import pytest
 
@@ -11,7 +12,7 @@ PAGES = ["index.html", "login.html", "setup.html", "offline.html"]
 APP_JS_PARTS = ["appState.js", "artyLiveLogic.js", "artyLive.js", "pluginNotes.js", "chatMessages.js", "codeBlocks.js", "chatCards.js", "desktopFilesLogic.js",
                 "desktopFiles.js", "chatSend.js", "helperTasks.js",
                 "settings.js", "settingsMemoryTasks.js", "taskWatch.js", "settingsArtyMemory.js", "settingsArtyLater.js",
-                "settingsRoles.js", "settingsAppKeys.js", "settingsWebhooks.js", "settingsAnalytics.js",
+                "settingsRoles.js", "settingsAppKeys.js", "settingsWebhooks.js", "settingsModelChecks.js", "settingsAnalytics.js",
                 "settingsPlugins.js",
                 "settingsEmail.js", "settingsNotes.js", "settingsModelAccess.js",
                 "settingsSystem.js", "settingsChannels.js", "compare.js", "palette.js",
@@ -131,6 +132,16 @@ def test_the_chat_page_loads_the_workspace_parts_after_app_js_with_workspace_js_
     first = scripts.index(WORKSPACE_JS_PARTS[0])
     assert scripts[first - 1] == "app.js"
     assert scripts[first:] == WORKSPACE_JS_PARTS
+
+
+def test_github_checks_the_syntax_of_every_script_a_page_loads():
+    loaded = {script for page in Path(STATIC).glob("*.html")
+              for script in re.findall(r'<script src="([^"]+)"', page.read_text(encoding="utf-8"))
+              if not script.startswith("vendor/")}
+    workflow = Path(ROOT, ".github", "workflows", "tests.yml").read_text(encoding="utf-8")
+    checked = set(re.findall(r"node --check static/([\w./-]+)", workflow))
+    assert {"app.js", "login.js", "setup.js"} <= loaded
+    assert sorted(loaded - checked) == []
 
 
 def test_scripts_only_look_up_elements_that_exist():

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 import permissions
 from atomic_io import atomic_write_json, holds_file_lock, json_from_store, lock_for, set_aside_unreadable
+from writable_text import holds_lone_surrogate, with_whole_name
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +185,10 @@ def _stored_key(item) -> AppKey | None:
     if not isinstance(item, dict):
         return None
     try:
-        return _with_areas_from_digest(AppKey(**{name: value for name, value in item.items() if name in KNOWN_FIELDS}))
+        known = {name: value for name, value in item.items() if name in KNOWN_FIELDS}
+        if holds_lone_surrogate(with_whole_name(known)):
+            return None
+        return _with_areas_from_digest(AppKey(**with_whole_name(known)))
     except TypeError:
         return None
 

@@ -121,6 +121,10 @@ function takePendingFolderId() {
   return folderId;
 }
 
+function chosenFolderId() {
+  return currentSessionId ? '' : pendingFolderId;
+}
+
 function startChatInFolder(folderId) {
   clearChat();
   pendingFolderId = folderId;

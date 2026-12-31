@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import tempfile
+from contextlib import asynccontextmanager
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="starfire-test-"))
 
@@ -384,6 +385,10 @@ def test_speak_reports_a_missing_voice_file(client, monkeypatch, tmp_path):
     assert "gone.onnx" in response.json()["detail"]
 
 
+def an_empty_reply(method, url):
+    return httpx.Response(200, request=httpx.Request(method, url))
+
+
 def test_warming_a_brain_model_asks_the_brain_to_load_it(client, monkeypatch):
     calls = []
 
@@ -397,13 +402,10 @@ def test_warming_a_brain_model_asks_the_brain_to_load_it(client, monkeypatch):
         async def __aexit__(self, *exc):
             return False
 
-        async def post(self, url, json=None, headers=None):
+        @asynccontextmanager
+        async def stream(self, method, url, json=None, headers=None):
             calls.append((url, json, headers))
-            return FakeResponse()
-
-    class FakeResponse:
-        async def aclose(self):
-            pass
+            yield an_empty_reply(method, url)
 
     class Endpoint:
         id, provider, base_url = "brain", "openai", "http://brain:8081/v1/"
@@ -413,7 +415,8 @@ def test_warming_a_brain_model_asks_the_brain_to_load_it(client, monkeypatch):
     monkeypatch.setattr(routes.config, "own_tools_models", "Arty,side/*")
     assert client.post("/api/warm", json={"endpoint_id": "brain", "model": "side/one"}).json() == {"ok": True}
     assert client.post("/api/warm", json={"endpoint_id": "brain", "model": "gpt-4o"}).json() == {"ok": True}
-    assert calls == [("http://brain:8081/v1/warm", {"model": "side/one"}, {"Authorization": "Bearer key-1"})]
+    assert calls == [("http://brain:8081/v1/warm", {"model": "side/one"},
+                      {"Authorization": "Bearer key-1", "Accept-Encoding": "identity"})]
 
 
 class FakeOllamaClient:
@@ -428,14 +431,10 @@ class FakeOllamaClient:
     async def __aexit__(self, *exc):
         return False
 
-    async def post(self, url, json=None, headers=None):
+    @asynccontextmanager
+    async def stream(self, method, url, json=None, headers=None):
         FakeOllamaClient.calls.append((url, json))
-        return FakeOllamaResponse()
-
-
-class FakeOllamaResponse:
-    async def aclose(self):
-        pass
+        yield an_empty_reply(method, url)
 
 
 def test_warming_an_ollama_model_asks_for_the_brains_window_without_context_shift(client, monkeypatch):
@@ -593,7 +592,7 @@ def test_pending_approvals_are_listed_for_their_owner_only(client):
         file_edit_tool.remove_pending(other_id, "someone-else")
 
 
-def test_a_task_the_model_creates_in_a_chat_runs_on_that_chat_endpoint(client, as_an_ordinary_account, monkeypatch):
+def test_a_task_the_model_creates_in_a_chat_runs_on_that_chat_endpoint(client, as_an_ordinary_account, monkeypatch, every_model_passed_the_check):
     import asyncio
     from types import SimpleNamespace
 

@@ -198,6 +198,40 @@ def test_a_long_step_stays_on_one_line_next_to_the_seconds_on_a_phone(running):
     page.run("finishReply(); reply")
 
 
+HOSTILE_LABELS = ["<img src=x onerror=window.hacked=1><script>window.hacked=1</script>", "Searching " * 500, "w" * 5000, "\u200b\u2060\u2800",
+                  "\u202eSearching \u2067the web\u200f " * 20, "\u05d7\u05d9\u05e4\u05d5\u05e9 " * 60, "a" + "\u0301" * 100]
+
+
+@pytest.mark.parametrize("label", HOSTILE_LABELS)
+def test_a_hostile_label_of_arty_stays_one_line_of_text_on_a_small_phone(page, label):
+    page.call("Emulation.setDeviceMetricsOverride", width=320, height=640, deviceScaleFactor=1, mobile=True)
+    page.run(START_REPLY.replace("provider: ''", "provider: '', is_arty: true"))
+    wait_for(lambda: page.run("!!window.tell && !!document.querySelector('.steps-line')"), "the line of the running reply")
+    page.run(f"pageMs = 754000; tell({{ step: {json.dumps({**SEARCH, 'label': label, 'state': 'running', 'ms': None})}, ms: 6 }}); 0")
+    wait_for(lambda: page.run("document.querySelector('.steps-words').textContent") != "Thinking...", "the step")
+    wait_for(lambda: page.run("document.querySelector('.steps-seconds').textContent") == "12m 34s", "the seconds")
+    line, words, seconds = page.run("""['.steps-line', '.steps-words', '.steps-seconds'].map(name => {
+      const box = document.querySelector(name).getBoundingClientRect(); return { height: box.height, left: box.left, right: box.right }; })""")
+    assert line["height"] == 44
+    assert 0 < words["right"] - words["left"] and words["right"] <= seconds["left"] < seconds["right"] <= line["right"] <= 320
+    assert page.run("document.documentElement.scrollWidth") <= 320
+    assert page.run("document.querySelectorAll('.steps-line img, .steps-line script').length") == 0
+    assert page.run("typeof window.hacked") == "undefined"
+    page.run("finishReply(); reply")
+
+
+def test_a_new_chat_takes_the_line_of_arty_away_and_stops_its_clock(page):
+    page.run("""window.clocks = new Set();
+      const startClock = window.setInterval, stopClock = window.clearInterval;
+      window.setInterval = (run, ms) => { const clock = startClock(run, ms); clocks.add(clock); return clock; };
+      window.clearInterval = clock => { clocks.delete(clock); stopClock(clock); }; 0""")
+    page.run(START_REPLY.replace("provider: ''", "provider: '', is_arty: true"))
+    wait_for(lambda: page.run("clocks.size") == 1, "the clock of the line")
+    page.run("clearChat(); 0")
+    wait_for(lambda: page.run("clocks.size") == 0, "the clock to stop")
+    page.run("finishReply(); reply")
+
+
 def test_the_words_can_be_read_in_both_themes(page):
     page.run(f"messages = [{{ role: 'assistant', content: 'a', stepList: {{ ms: 1, steps: [{json.dumps(FAILED)}] }} }}]; rerenderAll(); document.querySelector('.steps-line').click()")
     colours = """(() => { const of = (s, p) => getComputedStyle(document.querySelector(s))[p];

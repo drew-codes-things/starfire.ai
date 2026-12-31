@@ -26,6 +26,8 @@ def separate_data_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "data_dir", data_dir)
     monkeypatch.setattr(routes, "auto_model_settings", auto_model.AutoModelSettings(data_dir))
     monkeypatch.setattr(routes, "server_tool_selection", tool_selection.ToolSelectionStore(data_dir))
+    for line in ("_new", "_waiting", "_for_the_button", "_progress", "_problems", "_tries"):
+        monkeypatch.setattr(routes.checks, line, {})
     for module in (routes, arty_devices):
         monkeypatch.setattr(module, "endpoints", ModelEndpointStore(data_dir))
         monkeypatch.setattr(module, "api_keys", APIKeyManager(data_dir))
@@ -48,6 +50,16 @@ def unreadable_model_lists(monkeypatch):
 
     monkeypatch.setattr(connection_health, "models_or_failure", unreadable)
     monkeypatch.setattr(routes, "connection_health", ConnectionHealth(lambda: routes.endpoints.list(), lambda e: None))
+
+
+@pytest.fixture
+def every_model_passed_the_check(monkeypatch):
+    monkeypatch.setattr(routes.model_checks, "measured_tier", lambda result, listed, now: "full")
+
+
+@pytest.fixture
+def no_model_was_checked(monkeypatch):
+    monkeypatch.setattr(routes.model_checks, "measured_tier", lambda result, listed, now: None)
 
 
 @pytest.fixture

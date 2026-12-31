@@ -109,16 +109,67 @@ Two more builtin tools in Settings → Tools:
 
 ## Tool levels for local models
 
-Not every model can juggle fifteen tool schemas. starfire picks a level from the Ollama model's
-parameter count (the `7b`, `14b` in its name) and tells you in a banner above the chat:
+Not every model can juggle fifteen tool schemas, and a tool call that looks right does not mean the model understood you.
+starfire gives each model one level, and every way of using the model goes through it: chats (also regenerated, compared
+and spoken ones, the side chat, and models picked by **Auto** or by a plugin), scheduled tasks and webhooks, app keys,
+folders in starfire Desktop and desktop control. A banner above the chat says when a model gets less.
 
 | Level | Models | What the model is given |
 |---|---|---|
-| none | under 3B, or known non-tool models | no tools at all, whatever you ticked |
-| basic | 3B up to 12B | web search, knowledge, memory, notes, find/generate images, scheduled tasks, plus MCP servers, capped at 8 tools in total |
-| full | 12B and up, and every hosted provider | everything you enabled |
+| none | under 3B, known non-tool models, or a failed check | no tools at all, whatever you ticked |
+| careful | not checked yet, whatever its size, or it passed only part of the check | web search, knowledge, finding images, memory and notes; no MCP servers; every change waits for your approval, whatever your approval settings say |
+| basic | 3B up to 12B, after a good check too | web search, knowledge, memory, notes, find/generate images, scheduled tasks, plus MCP servers, capped at 8 tools in total |
+| full | 12B and up or of unknown size once it passed the check, and the official hosted connections | everything you enabled |
 
-The thresholds are two constants at the top of `server_configs/model_capabilities.py`.
+The size comes from the model server itself where it tells one (Ollama, llama.cpp) and from the name (`7b`, `14b`). It is only a
+claim: it can lower a level at once, but it never lifts a model above what the check measured. What is trusted is the
+connection, by its real address: `https://` at OpenAI, Anthropic and Ollama Cloud, and Arty at `ARTY_BASE_URL`. A name such as
+`x:cloud`, `Arty` or `gpt-4o` on any other server gives nothing, also on the Ollama of this machine. The size limits are two
+constants at the top of `server_configs/model_capabilities.py`.
+
+A scheduled task has nobody to ask, so a change by a careful model is refused there. In an app or a Desktop folder the tools
+belong to the app, and starfire cannot show a card for them: a careful model gets no app tools, and in a folder only
+those that read. On a connection under [remote rules](configuration.md), whose app tools are limited by name anyway, it keeps
+those of `REMOTE_TOOLS` that only look things up (web search, knowledge, finding images).
+
+### The check
+
+Every local model and every model on an address added by hand is checked once, unless it is known to be too small for
+tools. A passed check gives all tools to a model of 12B and up or of unknown size. The model is asked 24 made-up questions, and up to 24 other ones where a result is narrow. Code judges the
+answers: does it pick the right tool with the right arguments, leave tools alone when none is needed, understand short
+replies, get dates and sums right, keep to a limit, and ignore an order hidden in a tool result, also after it has given
+the right answer. An answer that cannot
+be read counts as wrong. One area with more than two wrong answers fails; failing at tool calls or at short replies
+means chat only.
+
+- It starts by itself after somebody first picks such a model, but only when every address of the server is private or local
+  and the connection has no key. The check then goes to exactly these addresses. An address that leads through a tunnel over
+  the internet (6to4, Teredo) is not one of the home. All other models wait for an admin: under
+  **Settings → Connections → Model checks** one line says how many wait, with a button for each connection. Each model costs
+  about 8,000 to 15,000 tokens there, more if it thinks at length, so it can cost a little money. A name that says `cloud` and a
+  connection under [remote rules](configuration.md) always wait for the button. The line forgets on a restart who waited, until
+  the model is picked again; the button in the row of a model always works.
+- A server at home that passes requests on to a paid service without asking for a key is checked by itself too.
+- It runs in the background when nobody is chatting, stops when somebody writes and goes on later. A question may take
+  90 seconds, the whole check 15 minutes. A check that breaks off is tried again after six hours. After three tries that broke off,
+  or in which the model changed, it stays careful until an admin presses the button.
+- It never loads a second local model: it waits until the model is the one loaded. A server that does not speak Ollama's
+  API does not tell what is loaded, so there it runs only within ten minutes of an answer by that model. A server
+  whose name leads to a private address, as in a container, or to no known address counts as local here.
+- Only the made-up questions are sent, never chats, names or files.
+- The result belongs to the exact build: Ollama's digest, or what llama.cpp tells about the file. A new build is careful
+  again, within about a minute. A server that tells no build cannot show a swap, so a passed check there ends after 30 days.
+  A failed check never ends that way: with a new build, a lost list or after a restart the model gets careful at most.
+- **OpenAI, Anthropic and Ollama Cloud keep all tools without a check**, because each check there costs you money. An admin may
+  still check them with the button.
+- Arty brings its own tools and is not checked.
+
+**What the check does not prove.** It is a small sample of easy questions. It says nothing certain about hidden instructions: a
+model that ignored four made-up ones can still follow a cleverer one. What protects you are the approval cards, the account
+roles and the blocks in starfire's own code, and those stay the same for a model that passed.
+
+A model that only chats may still claim to have done something. When its answer says so in English ("I've sent the email"),
+starfire adds one line under it that nothing happened. The line goes by words, so it can miss a claim.
 
 ## Only the tools a request needs
 

@@ -96,17 +96,17 @@ def test_the_store_and_an_import_keep_no_half_character(tmp_path, kept_as):
     assert Path(users.path).read_bytes() == before
 
 
-def test_a_backup_with_half_a_character_in_an_account_is_not_restored(clients):
+def test_a_backup_with_half_a_character_in_an_account_is_restored_and_shown_with_a_replacement(app, clients):
     ana = clients[0]
-    before = accounts_file().read_bytes()
-    accounts = [{**item, "name": HALF} for item in json.loads(before)]
+    accounts = [{**item, "name": HALF} for item in json.loads(accounts_file().read_bytes())]
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as archive:
         archive.writestr("notes.txt", "x")
         archive.writestr("users.json", json.dumps(accounts))
     answer = ana.post("/api/restore", files={"file": ("backup.zip", packed.getvalue(), "application/zip")})
-    assert answer.status_code == 400 and "half of a character" in answer.json()["detail"]
-    assert accounts_file().read_bytes() == before and not (accounts_file().parent / "notes.txt").exists()
+    assert answer.status_code == 200 and (accounts_file().parent / "notes.txt").exists()
+    again = client_for(app, ANA)
+    assert [shown["name"] for shown in again.get("/api/auth/users").json()["users"]] == [SHOWN] * 4
 
 
 def test_an_account_that_already_holds_half_a_character_is_shown_and_can_be_put_right(app, clients):

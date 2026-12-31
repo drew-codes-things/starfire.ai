@@ -370,6 +370,12 @@ def test_the_pattern_of_the_page_takes_no_longer_than_the_text_is_long(shape):
     assert counted.search(hostile) is None and counted.search("Read a file (done)")
 
 
+def test_the_page_knows_the_plain_words_of_the_server():
+    with open(STEPS_ON_THE_PAGE, encoding="utf-8") as page:
+        [table] = re.findall(r"const PLAIN_LABELS = \{(.+?)\};", page.read(), re.DOTALL)
+    assert dict(re.findall(r"(\w+): '([^']+)'", table)) == reply_steps.PLAIN_LABELS
+
+
 @pytest.mark.parametrize("secret", [
     "password: hunter2", "Bearer abcdefghijkl1", "sk-abcdefghijklmnopqrst", "eyJhbGciOiJub25l.eyJhIjoi", "sam@example.com",
     "x-eyJhbGciOiJub.a", "https://sam:open-sesame@box/", "https://sam:" + "very-long-" * 40 + "@box/", "192.168.77.20", "nas.local", "a1b2c3d4e5f6a7b8c9d0e1f2"])
@@ -565,3 +571,42 @@ def test_research_tells_its_search_each_page_and_its_report_as_they_happen(monke
         ("search", "running"), ("search", "done"), ("page 0", "running"), ("page 0", "done"), ("page 1", "running"), ("page 1", "failed"),
         ("report", "running"), ("report", "done")]
     assert told[1]["results"] == 2 and told[2]["detail"] == "sea.example"
+
+
+def joined_after(*events):
+    log = step_log.StepLog(clock=Clock())
+    log.take_arty(arty_steps(*[step(id=number) for number in range(60)])["arty_steps"])
+    for event in events:
+        log.take_arty({"step": event})
+    return log.whole()["steps"]["steps"][-1]
+
+
+SEARCHES = step(id=60, label="Searching the web", state="running", ms=None)
+ASKS = step(id=61, kind="computer", label="Running a command", state="waiting", ms=None)
+
+
+def test_past_the_limit_a_step_of_arty_that_runs_is_named_before_one_that_waits_and_is_not_the_last():
+    joined = joined_after(SEARCHES, ASKS, step(id=62))
+    assert (joined["state"], joined["now"]["label"]) == ("running", "Searching the web")
+    assert joined_after(SEARCHES, ASKS)["now"]["label"] == "Running a command"
+    left_waiting = joined_after(ASKS, step(id=62))
+    assert (left_waiting["state"], "now" in left_waiting) == ("done", False)
+
+
+def test_past_the_limit_the_steps_starfire_writes_itself_are_named_as_before():
+    finished = [{**step(), "id": number} for number in range(60)]
+    kept = reply_steps.limited([*finished, SEARCHES, ASKS, {**step(), "id": 62}])[-1]
+    assert (kept["state"], kept["now"]["label"]) == ("waiting", "Running a command")
+
+
+def test_past_the_limit_the_page_is_told_that_words_were_taken_back_while_another_step_runs():
+    log = step_log.StepLog(clock=Clock())
+    log.take_arty(arty_steps(*[step(id=number) for number in range(60)], SEARCHES)["arty_steps"])
+    log.whole()
+    log.take_arty({"step": step(id=61, label="Reading a page", state="running", ms=None)})
+    [reading] = log.changes()
+    assert "emptied" not in reading["step"]
+    log.take_arty({"step": {"id": 60, "kind": "search", "state": "running", "start_ms": 0, "ms": None}})
+    [emptied] = log.changes()
+    assert (emptied["step"]["now"]["label"], emptied["step"]["emptied"]) == ("Reading a page", 1)
+    assert "emptied" not in reply_steps.saved_steps(log.whole()["steps"])["steps"][-1]

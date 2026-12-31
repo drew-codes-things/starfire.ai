@@ -137,3 +137,33 @@ test('the page loads the folder scripts before the ones that use them, and hides
   assert.deepEqual(order, [...order].sort((one, other) => one - other));
   assert.match(page, /data-act="folder" id="plusFolder" hidden/);
 });
+
+test('a reply whose folder closes because its chat was left ends as stopped, not as finished or failed', async () => {
+  for (const answer of [{ ok: true, stopReason: 'cancelled' }, { ok: false, error: 'ArtyCode was ended.' }]) {
+    let leave = null;
+    const { chat, calls } = rig({ answer, during: (tell) => { tell({ kind: 'text', text: 'Half' }); leave(); } });
+    await chat.open(MODEL, 'chat-1');
+    leave = () => chat.follow('', true);
+    assert.deepEqual(await framesOf(ask(chat)), [{ delta: 'Half' }, { stopped: true }]);
+    assert.ok(calls.some(([name]) => name === 'close'));
+  }
+});
+
+test('a folder that stays open for a new chat ends its reply as usual', async () => {
+  let follow = null;
+  const { chat } = rig({ during: (tell) => { tell({ kind: 'text', text: 'Whole' }); follow(); } });
+  await chat.open(MODEL, '');
+  follow = () => chat.follow('new-id', true);
+  assert.deepEqual(await framesOf(ask(chat)), [{ delta: 'Whole' }]);
+});
+
+test('a folder closed by its button or by the desktop app keeps its own message and is not marked as stopped', async () => {
+  const ways = [({ chat }) => chat.close(), ({ tell }) => tell({ kind: 'closed', error: 'ArtyCode ended.' })];
+  for (const closeIt of ways) {
+    let closeNow = null;
+    const made = rig({ answer: { ok: false, error: 'No folder is open.' }, during: () => closeNow() });
+    await made.chat.open(MODEL, 'chat-1');
+    closeNow = () => closeIt(made);
+    assert.deepEqual(await framesOf(ask(made.chat)), [{ error: 'No folder is open.' }]);
+  }
+});

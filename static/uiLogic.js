@@ -348,16 +348,24 @@ async function releasingOnFailure(run, release) {
   }
 }
 
-function createReplyTurn({ turnId = '', replyId = '', post }) {
+function createReplyTurn({ turnId = '', replyId = '', isTemporary = false, post }) {
   const controller = new AbortController();
   let knownReplyId = replyId;
   let stopped = false;
+  let left = false;
   return {
     turnId,
     signal: controller.signal,
     get replyId() { return knownReplyId; },
     get stopped() { return stopped; },
-    setReplyId(id) { knownReplyId = id; },
+    setReplyId(id) {
+      knownReplyId = id;
+      if (left) controller.abort();
+    },
+    leave() {
+      left = true;
+      if (knownReplyId || isTemporary) controller.abort();
+    },
     async stop() {
       stopped = true;
       controller.abort();

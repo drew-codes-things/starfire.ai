@@ -516,7 +516,7 @@ def offered(monkeypatch):
 
 
 @pytest.fixture
-def endpoint():
+def endpoint(every_model_passed_the_check):
     return routes.endpoints.add("https://models.example.com/v1", kind="api-key")
 
 

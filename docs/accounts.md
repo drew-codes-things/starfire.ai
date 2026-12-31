@@ -81,6 +81,11 @@ finishes the job. An account that owns [team channels](channels.md#channels-with
 deleted only after an admin has given away or deleted each of them. The import script only adds accounts that don't exist here yet; an account that
 already exists keeps its role, password and disabled setting, and the script lists it as kept.
 
+A new name or email address, at creation or a rename, may not hold a character nobody sees or one that turns the text
+round, such as a zero-width or control character, so joined emoji cannot be used in names. The import script takes such
+characters out of names and refuses such an address, and goes on with the other accounts. Names and addresses made before
+keep working. Accounts may share a name, because they are told apart by their email address.
+
 Each account has its own chats, folders, memory, knowledge documents, notes and templates,
 automations, email accounts and rules, prompts, presets, usage figures, attachments and
 generated files, stored under `data/users/<id>/`. What's shared is the house's infrastructure:

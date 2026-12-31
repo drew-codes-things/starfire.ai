@@ -20,6 +20,11 @@ const FILES_CHANNELS = {
   close: 'starfire-web:files-close',
   event: 'starfire-web:files-event',
 };
+const ARTY_CHANNELS = {
+  offered: 'starfire-web:arty',
+  state: 'starfire-web:arty-state',
+  settings: 'starfire-web:arty-settings',
+};
 const FILES_OPEN_FIELDS = ['endpointId', 'model'];
 const FILES_ASK_FIELDS = ['text', 'endpointId', 'model', 'mode'];
 const LOOK_FIELDS = ['app'];
@@ -147,6 +152,30 @@ function registerReplyNotice({ ipcMain, controller, isMainWindow, onReplyReady }
   });
 }
 
+function registerArtyBridge({ ipcMain, controller, isMainWindow, consumeGesture, getState, openSettings }) {
+  function isMainStarfirePage(event) {
+    return isMainWindow(event) && isStarfirePage(event.senderFrame, controller.get().address);
+  }
+
+  function handle(channel, handler) {
+    ipcMain.handle(channel, async (event, request) => {
+      if (!isMainStarfirePage(event)) throw new Error(`Refused ${channel}: it did not come from the starfire page.`);
+      if (!isTextRequest(request, [])) return refuseLook('That is not a request starfire Desktop knows.');
+      return handler(event);
+    });
+  }
+
+  ipcMain.on(ARTY_CHANNELS.offered, (event) => {
+    event.returnValue = isMainStarfirePage(event);
+  });
+  handle(ARTY_CHANNELS.state, () => ({ state: getState() }));
+  handle(ARTY_CHANNELS.settings, (event) => {
+    if (!consumeGesture(event.sender)) return { ok: false, reason: 'click', error: 'Click in this window to open the settings.' };
+    openSettings();
+    return { ok: true };
+  });
+}
+
 function registerFilesBridge({ ipcMain, controller, isMainWindow, consumeGesture, folder }) {
   function isMainStarfirePage(event) {
     return isMainWindow(event) && isStarfirePage(event.senderFrame, controller.get().address);
@@ -178,6 +207,6 @@ function sendFilesEvent({ window, address, value }) {
 }
 
 module.exports = {
-  WEB_CHANNELS, VERSION_CHANNEL, NOTICE_CHANNELS, FILES_CHANNELS, isBridgeOffered, isStarfirePage, isPageBridgeChanged, registerWebBridge,
-  registerVersionAnswer, registerReplyNotice, registerFilesBridge, sendFilesEvent,
+  WEB_CHANNELS, VERSION_CHANNEL, NOTICE_CHANNELS, FILES_CHANNELS, ARTY_CHANNELS, isBridgeOffered, isStarfirePage, isPageBridgeChanged, registerWebBridge,
+  registerVersionAnswer, registerReplyNotice, registerFilesBridge, registerArtyBridge, sendFilesEvent,
 };

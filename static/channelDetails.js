@@ -45,13 +45,24 @@ function personRow(name, note, choices) {
   return row;
 }
 
+async function loadSignInNames() {
+  if (!holdsAny(currentUser, 'accounts.manage')) return;
+  const { users } = await apiJson('/api/auth/users');
+  channelsView.signIns = new Map(users.map(user => [user.id, user.email]));
+}
+
+function withSignInName(person) {
+  const signIn = channelsView.signIns?.get(person.id);
+  return signIn ? `${person.name} (${signIn})` : person.name;
+}
+
 function renderChannelPeople() {
   const { channel } = channelsView;
   const hadFocus = $('channelPeople').contains(document.activeElement) || $('channelCandidates').contains(document.activeElement);
   const roles = channel.roles.map(role => personRow(`Everyone with the role ${role.name}`, '',
     moderates(channel) ? [['Remove', () => removeFromChannel(role)]] : []));
   $('channelPeople').replaceChildren(...roles, ...channel.members.map(member =>
-    personRow(member.name, STANDING_WORDS[member.standing], memberChoices(member))));
+    personRow(withSignInName(member), STANDING_WORDS[member.standing], memberChoices(member))));
   $('channelAdding').hidden = !moderates(channel);
   $('channelForm').hidden = !moderates(channel);
   $('channelOwnerFields').hidden = $('channelDeleteBtn').hidden = channel.standing !== 'owner';
@@ -83,13 +94,14 @@ async function listCandidates() {
   await actInChannel(async () => {
     const wanted = $('channelAddSearch').value.trim();
     const { accounts, roles, more } = await apiJson(channelUrl(`/candidates?q=${encodeURIComponent(wanted)}`));
+    await actInChannel(loadSignInNames);
     if (visit !== channelsView.visit || wanted !== $('channelAddSearch').value.trim()) return;
     const add = async body => {
       if (await changeChannel('/members', 'POST', body)) await listCandidates();
     };
     const roleRows = roles.filter(role => role.name.toLowerCase().includes(wanted.toLowerCase()))
       .map(role => personRow(`Everyone with the role ${role.name}`, '', [['Add', () => add({ roles: [role.id] })]]));
-    $('channelCandidates').replaceChildren(...accounts.map(account => personRow(account.name, '', [['Add', () => add({ accounts: [account.id] })]])), ...roleRows);
+    $('channelCandidates').replaceChildren(...accounts.map(account => personRow(withSignInName(account), '', [['Add', () => add({ accounts: [account.id] })]])), ...roleRows);
     if (more) $('channelCandidates').append(threadElement('li', 'channels-hint', 'There are more; type a name.'));
   });
 }
@@ -101,6 +113,7 @@ function openChannelDetails() {
   renderChannelHead();
   renderChannelPeople();
   fillChannelForm();
+  actInChannel(loadSignInNames).then(() => { if (channelsView.mode === 'details') renderChannelPeople(); });
   if (moderates(channelsView.channel)) listCandidates();
   $('channelTitle').focus();
 }

@@ -3,7 +3,13 @@
 The layout is the familiar chat-app one: a collapsible sidebar of chats on the left, a compact
 model picker in the header, a centred conversation and a rounded message box. A new chat opens
 on a centred greeting with the message box in the middle and four suggestion chips under it;
-after the first message the box sits at the bottom. Everything is drawn from one set of design
+after the first message the box sits at the bottom. On a phone the box is already at the
+bottom and the suggestions are one row of small buttons right above it, swiped sideways. They show only their titles;
+screen readers still read the second line. The row shows only on a high enough page: 500 pixels above the keyboard while the
+box is empty, 800 with a short notice open, 840 with a model warning or a list of Arty's held steps, or once the box holds
+words, files or tools. At any height the row is hidden by six files or six tools, files and tools together, two notices, a
+notice over a box that holds something, or a notice while the keyboard is open. A phone held sideways has no row. The box
+itself never moves for it. Everything is drawn from one set of design
 tokens (colours, radii, spacing, shadows) in `static/style.css`, with a dark and a light set.
 
 - **Sidebar**: new chat, Workspace and Notes shortcuts, search (`tag:name` searches by tag),

@@ -239,7 +239,7 @@ async def answer_without_tools(endpoint, model: str, system: str, messages: list
     routes.usage.record(endpoint.provider, model, "\n".join(m["content"] for m in leaving.messages), text)
     if leaving.ruled:
         return await routes._reply_under_the_rules(text, leaving.ruled, leaving.caller, messages)
-    return await asyncio.to_thread(screen_checks.checked_text, text, messages)
+    return await screen_checks.checked_text(text, messages)
 
 
 async def _answer(endpoint, model: str, asked, project: Project | None, messages: list[dict]) -> str:

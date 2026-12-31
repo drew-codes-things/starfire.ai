@@ -5,7 +5,10 @@ const KEPT_FILES = KEPT_PREFIX + STARFIRE_BUILD;
 const BUILD_HEADER = 'X-Starfire-Build';
 const OFFLINE_PAGE = '/offline.html';
 const OFFLINE_FILES = [OFFLINE_PAGE, '/style.css', '/vendor/fonts.css', '/assets/logo.svg'];
+const PAGE_WAIT_MILLISECONDS = 8000;
 const PAGE_PATH = /^\/(?:[\w-]+\.html)?$/;
+
+let unansweredPages = 0;
 
 function versioned(path) {
   return `${path}?v=${STARFIRE_BUILD}`;
@@ -34,13 +37,48 @@ async function forgetOtherVersions() {
   await Promise.all(names.filter(name => name.startsWith(KEPT_PREFIX) && name !== KEPT_FILES).map(name => caches.delete(name)));
 }
 
+function keptOfflinePage() {
+  return caches.match(versioned(OFFLINE_PAGE), { cacheName: KEPT_FILES });
+}
+
+async function offlinePageIfAnswerIsLate(answer) {
+  let timer;
+  const wait = new Promise(resolve => { timer = setTimeout(resolve, PAGE_WAIT_MILLISECONDS); });
+  const late = wait.then(keptOfflinePage).catch(error => console.warn('the offline page could not be read', error));
+  try {
+    return await Promise.race([answer.then(() => undefined), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function countAsUnanswered(answer) {
+  const forget = () => { unansweredPages -= 1; };
+  unansweredPages += 1;
+  answer.then(forget, forget);
+}
+
+function isTryAgain({ referrer, url }) {
+  return referrer === url;
+}
+
 async function openPage(event) {
   try {
-    const response = await fetch(event.request);
+    const answer = fetch(event.request, unansweredPages ? { cache: 'no-store' } : undefined);
+    if (isTryAgain(event.request)) {
+      countAsUnanswered(answer);
+    } else {
+      const lateOffline = await offlinePageIfAnswerIsLate(answer);
+      if (lateOffline) {
+        countAsUnanswered(answer);
+        return lateOffline;
+      }
+    }
+    const response = await answer;
     event.waitUntil(keepOfflineFiles().catch(error => console.warn('the offline page could not be kept', error)));
     return response;
   } catch (error) {
-    const offline = await caches.match(versioned(OFFLINE_PAGE), { cacheName: KEPT_FILES });
+    const offline = await keptOfflinePage();
     if (offline) return offline;
     throw error;
   }

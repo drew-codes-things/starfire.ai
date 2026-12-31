@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+const LINES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'desktop_app_lines.json'), 'utf8'));
 const NOREPLY_ADDRESS = /^\d+\+[A-Za-z0-9-]+@users\.noreply\.github\.com$/;
 
 function linuxTargetNames() {
@@ -33,4 +34,10 @@ test('the package author is a no-reply address, not a personal one', () => {
 
 test('there is an npm script for the Debian package', () => {
   assert.match(pkg.scripts.deb, /electron-builder .*--linux deb/);
+});
+
+test('the names the windows have on Linux, Windows and macOS are the ones Arty knows as the app', () => {
+  const { productName, linux } = pkg.build;
+  const names = [linux.executableName, path.basename(pkg.desktopName, '.desktop'), productName, pkg.build.win.executableName || productName, pkg.build.mac.executableName || productName];
+  assert.deepEqual([...new Set(names)], LINES.windows);
 });

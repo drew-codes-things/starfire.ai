@@ -45,9 +45,10 @@ starfire shows **Open the sign-in**. The button loads the page again, so the acc
 ## What the phone keeps
 
 On phones a small service worker keeps starfire's own scripts, styles and logo for the current version, and one
-page that says starfire cannot be reached. It never keeps chats, pictures, files or any answer of the API. Logging out
-removes the kept files, except those the login page and the offline page need. A new version is used the next time
-the app is opened, and the old files are removed.
+page that says starfire cannot be reached. That page opens without a connection, and also when starfire has not begun
+to answer after about 8 seconds. It never keeps chats, pictures, files or any answer of the API. Logging out removes
+the kept files, except those the login page and the offline page need. A new version is used the next time the app is
+opened, and the old files are removed.
 
 `SERVICE_WORKER=false` (and a restart) switches it off: each phone removes the worker and its files the next time it
 opens starfire. See [Configuration](configuration.md).

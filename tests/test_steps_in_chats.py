@@ -112,7 +112,6 @@ def test_a_tool_name_the_model_made_up_is_not_in_the_steps(app, endpoint, model_
 
 def test_arty_is_asked_for_its_steps_and_they_are_shown_when_tools_are_on_too(app, endpoint, model_answers, monkeypatch):
     monkeypatch.setattr(config, "arty_base_url", endpoint.base_url)
-    monkeypatch.setattr(routes.model_capabilities, "supports_tools", lambda provider, model: True)
     monkeypatch.setattr(routes, "stream_chat", None)
     model_answers["answers"] = [sse({"choices": [], "arty": {"timeline": {"steps": [ARTY_STEP], "ms": 40}}}, says("Free all day."))]
     client = login(app, "admin@example.com")

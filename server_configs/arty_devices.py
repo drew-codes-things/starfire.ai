@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 import access
 from api_key_manager import APIKeyManager
+from capped_replies import MAX_JSON_REPLY_BYTES, asked_with_a_cap
 from config import config
 from logging_setup import logged_address, with_logged_addresses
 from model_endpoints import ModelEndpointStore
@@ -98,8 +99,10 @@ async def ask_brain(method: str, path: str, json_body: dict | None = None, param
     address = brain_address()
     try:
         async with httpx.AsyncClient(timeout=timeout, transport=brain_transport) as client:
-            response = await client.request(method, f"{address.removesuffix(API_SUFFIX)}{path}", json=json_body,
-                                            params=params, headers={"Authorization": f"Bearer {key}"})
+            response = await asked_with_a_cap(client, method, f"{address.removesuffix(API_SUFFIX)}{path}",
+                                              headers={"Authorization": f"Bearer {key}"},
+                                              max_bytes=MAX_JSON_REPLY_BYTES, max_seconds=timeout, json=json_body,
+                                              params=params)
     except httpx.HTTPError as error:
         logger.warning("Arty didn't answer %s %s at %s: %s", method, path, logged_address(address),
                        with_logged_addresses(error))

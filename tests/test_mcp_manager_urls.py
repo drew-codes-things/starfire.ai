@@ -26,7 +26,7 @@ TOKEN_URL = f"https://{USER_TOKEN}@mcp.example.test/sse"
 
 def test_a_failed_connection_names_the_server_without_its_url_credentials(monkeypatch):
     @asynccontextmanager
-    async def refusing_sse_client(url, headers=None):
+    async def refusing_sse_client(url, headers=None, **options):
         raise RuntimeError(f"Client error '401 Unauthorized' for url '{url}'")
         yield
 
@@ -58,7 +58,7 @@ def test_a_dropped_connection_is_logged_without_its_url_credentials(monkeypatch,
             return type("Listed", (), {"tools": []})()
 
     @asynccontextmanager
-    async def dropping_sse_client(url, headers=None):
+    async def dropping_sse_client(url, headers=None, **options):
         yield (None, None)
         raise RuntimeError(f"stream from {url} ended")
 

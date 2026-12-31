@@ -5,6 +5,7 @@ from collections.abc import Callable
 import httpcore
 import httpx
 
+from capped_replies import drop_the_body_of_a_redirect
 from mcp_oauth import is_public_address, resolve_addresses
 
 
@@ -44,13 +45,19 @@ class PublicOnlyBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-def public_only_transport(backend: httpcore.AsyncNetworkBackend | None = None,
-                          is_also_refused: Callable[..., bool] = _nothing_more) -> httpx.AsyncHTTPTransport:
+def transport_over(backend: httpcore.AsyncNetworkBackend) -> httpx.AsyncHTTPTransport:
     transport = httpx.AsyncHTTPTransport(trust_env=False)
-    transport._pool = httpcore.AsyncConnectionPool(ssl_context=httpx.create_ssl_context(),
-                                                   network_backend=PublicOnlyBackend(backend, is_also_refused))
+    transport._pool = httpcore.AsyncConnectionPool(ssl_context=httpx.create_ssl_context(), network_backend=backend)
     return transport
 
 
+def public_only_transport(backend: httpcore.AsyncNetworkBackend | None = None,
+                          is_also_refused: Callable[..., bool] = _nothing_more) -> httpx.AsyncHTTPTransport:
+    return transport_over(PublicOnlyBackend(backend, is_also_refused))
+
+
 def public_only_client(is_also_refused: Callable[..., bool] = _nothing_more, **options) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=public_only_transport(is_also_refused=is_also_refused), trust_env=False, **options)
+    client = httpx.AsyncClient(transport=public_only_transport(is_also_refused=is_also_refused), trust_env=False, **options)
+    hooks = client.event_hooks
+    client.event_hooks = {**hooks, "response": [drop_the_body_of_a_redirect, *hooks["response"]]}
+    return client

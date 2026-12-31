@@ -5,6 +5,14 @@ const STEP_STATE_WORDS = {
 };
 const OPEN_STEP_STATES = new Set(['running', 'waiting']);
 const THINKING_TEXT = 'Thinking...';
+const PLAIN_LABELS = {
+  thinking: 'Thinking', search: 'Search', read: 'Page', calendar: 'Calendar', mail: 'Mail', memory: 'Memory', file: 'File',
+  computer: 'Computer', code: 'Code', home: 'Home', job: 'Job', check: 'Check', writing: 'Writing', other: 'Step',
+};
+const LABEL_STAYS_MS = 700;
+const MOST_LINE_CHARS = 120;
+const UNSEEN_CHARS = /(?!\s)[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const SEEN_CHAR = /[\p{L}\p{N}\p{P}\p{S}]/u;
 const MOST_STEPS_SHOWN = 60;
 const FOLDER_STEP_OUTCOME = /\((not done|done)\)$/;
 
@@ -32,17 +40,21 @@ function runningStepIn(joined) {
   return label ? { now: { kind: plainText(joined.kind), label } } : {};
 }
 
-function withoutRunningStep({ now, ...step }) {
+function withoutRunningStep({ now, emptied, ...step }) {
   return step;
+}
+
+function plainWordFor(kind) {
+  return Object.hasOwn(PLAIN_LABELS, kind) ? PLAIN_LABELS[kind] : PLAIN_LABELS.other;
 }
 
 function usableStep(raw) {
   if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.id)) return null;
   const state = Object.hasOwn(STEP_STATE_WORDS, raw.state) ? raw.state : 'done';
-  const counts = Object.fromEntries(['count', 'results'].map(name => [name, wholeNumber(raw[name])]).filter(([, count]) => count !== null));
+  const counts = Object.fromEntries(['count', 'results', 'emptied'].map(name => [name, wholeNumber(raw[name])]).filter(([, count]) => count !== null));
   const pages = (Array.isArray(raw.pages) ? raw.pages : []).map(stepLink).filter(Boolean);
   return {
-    id: raw.id, kind: plainText(raw.kind) || 'other', label: plainText(raw.label) || 'Step', state,
+    id: raw.id, kind: plainText(raw.kind) || 'other', label: plainText(raw.label) || plainWordFor(raw.kind), state,
     start_ms: wholeNumber(raw.start_ms) || 0, ms: wholeNumber(raw.ms),
     ...(plainText(raw.detail) ? { detail: raw.detail } : {}), ...counts, ...runningStepIn(raw.now),
     ...(pages.length ? { pages: pages.map(page => ({ site: page.host, title: page.title, url: page.href })) } : {}),
@@ -69,6 +81,44 @@ function runningStepText(steps) {
   const { kind, label } = running.now || running;
   if (kind === 'thinking') return THINKING_TEXT;
   return running.state === 'waiting' ? `${label}, ${STEP_STATE_WORDS.waiting}` : label;
+}
+
+function seenText(label) {
+  const text = label.slice(0, MOST_LINE_CHARS).replace(UNSEEN_CHARS, '').replace(/\s+/g, ' ').trim();
+  return SEEN_CHAR.test(text) ? text : '';
+}
+
+function lineTextOf(step) {
+  const { kind, label } = step.now || step;
+  return `${seenText(label) || plainWordFor(kind)}...`;
+}
+
+function hasPlainWord(step) {
+  const { kind } = step.now || step;
+  return lineTextOf(step) === `${plainWordFor(kind)}...`;
+}
+
+function stepGoingOn(steps) {
+  return steps.filter(({ state }, at) => state === 'running' || (state === 'waiting' && at === steps.length - 1)).at(-1);
+}
+
+function plainStepLine(now) {
+  return { id: null, text: THINKING_TEXT, isJoined: false, emptied: 0, since: now, changesIn: null };
+}
+
+function mayStillBeShown(line, steps) {
+  return line.id === null || steps.some(step => step.id === line.id
+    && (lineTextOf(step) === line.text || (!hasPlainWord(step) && Boolean(step.now) === line.isJoined && (step.emptied || 0) === line.emptied)));
+}
+
+function nextStepLine(line, steps, now) {
+  const step = stepGoingOn(steps);
+  const next = step
+    ? { id: step.id, text: lineTextOf(step), isJoined: Boolean(step.now), emptied: step.emptied || 0, since: now, changesIn: null }
+    : plainStepLine(now);
+  if (next.text === line.text) return { ...next, since: line.since };
+  const changesIn = line.since + LABEL_STAYS_MS - now;
+  return changesIn > 0 && mayStillBeShown(line, steps) ? { ...line, changesIn } : next;
 }
 
 function stepTimeText(step) {
@@ -131,6 +181,6 @@ function createStepList({ now, earlierMs = 0 }) {
 if (typeof module !== 'undefined') {
   module.exports = {
     STEP_STATE_WORDS, stepLink, usableStep, usableSteps, durationText, workedForText, runningStepText, stepTimeText, stepResultsText,
-    createStepList,
+    plainStepLine, nextStepLine, createStepList,
   };
 }

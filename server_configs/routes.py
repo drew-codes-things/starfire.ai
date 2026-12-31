@@ -36,6 +36,7 @@ import chat_session_store
 import citations
 import deep_research
 import code_check
+import deed_claims
 import desktop_control
 import content_screen
 import model_access
@@ -50,7 +51,9 @@ import helper_tasks
 import image_service
 import logging_setup
 import mcp_oauth
+import model_activity
 import model_capabilities
+import model_checks
 import model_voices
 import ollama_manager
 import pc_session
@@ -77,9 +80,11 @@ from withheld_messages import MarkedChat, checked_conversation, what_may_leave
 from reply_runs import (ChatHold, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, answered_reply,
                         finished_reply)
 from generation_quota import GenerationQuota
+from capped_replies import IDENTITY_ENCODING, asked_with_a_cap
 from channel_store import REPAIR_CHANNEL, ChannelStore, is_channel_state
 from chat_options import ChatOptions
-from chat_stream import _sse_line, announce_model_error, fixed_context_for, stream_chat
+from chat_stream import (ENDLESS_REPLY, UNREADABLE_JSON, _lines, _sse_line, announce_model_error, fixed_context_for,
+                         stream_chat)
 import main_model as main_model_setting
 from main_model import main_model
 from config import config
@@ -91,6 +96,7 @@ from local_gen_store import ComfyUIConfigStore, CustomWorkflowStore, PiperConfig
 from email_rule_checker import EmailRuleChecker
 from mail_runner import MailRefused, mail_runner
 from mcp_manager import McpConnectionError, mcp_manager
+from mcp_oauth import is_public_address, resolve_addresses
 from mcp_servers_store import (MCP_SERVER_REPOSITORY, NEEDS_SIGN_IN, REFERENCE_SERVERS, REREGISTER, SIGN_IN_SERVICES,
                                McpServerStore, has_missing_secrets, needs_sign_in)
 from model_endpoints import (LOCAL_SERVER_KINDS, OLLAMA_KIND, ModelEndpointStore, adopt_started_ollama, chosen_backend_url,
@@ -98,7 +104,6 @@ from model_endpoints import (LOCAL_SERVER_KINDS, OLLAMA_KIND, ModelEndpointStore
                              lists_ollama_models, ollama_tags_url)
 from ollama_runner import for_runner
 from providers import _host_match, build_models_url
-from remote_text import with_ordinary_encoding
 from task_scheduler import TaskScheduler, compute_next_run
 from upload_limits import MIB, require_room, room_on_disk, too_large
 from task_store import ScheduledTask
@@ -106,7 +111,7 @@ import tool_selection
 import user_data
 import work_scope
 from version import VERSION
-from writable_text import holds_lone_surrogate
+from writable_text import holds_lone_surrogate, with_whole_texts
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +239,9 @@ def _control_unoffered_reason(body, endpoint, model: str, control_offered: bool,
         return body.desktop_control_off
     if not _runs_on_a_local_model(endpoint, model):
         return desktop_control.REMOTE_MODEL
-    return desktop_control.MODEL_TOO_SMALL
+    tier_of_its_size = model_capabilities.tier_before_a_check(_model_facts(endpoint, model))
+    could_still_pass = tier_of_its_size in (None, model_capabilities.FULL)
+    return desktop_control.MODEL_NOT_PASSED if could_still_pass else desktop_control.MODEL_TOO_SMALL
 
 def _with_control_note(system: str | None, reason: str) -> str | None:
     if not reason:
@@ -434,6 +441,81 @@ async def _require_listed_model(endpoint, model: str) -> None:
         return
     raise HTTPException(404, f"{_connection_label(endpoint)} does not offer the model {model}; pick another model")
 
+def _listed_entry(endpoint, model: str) -> dict | None:
+    state = connection_health.state(endpoint.id)
+    return next((entry for entry in state.models if entry.get("id") == model), None) if state else None
+
+def _is_arty_with_own_tools(endpoint, model: str) -> bool:
+    return _brings_own_tools(model) and arty_account.is_artys_own_address(endpoint.base_url)
+
+def _is_an_official_connection(endpoint) -> bool:
+    is_encrypted = endpoint.base_url.strip().lower().startswith("https://")
+    return is_encrypted and _is_providers_own_server(endpoint, endpoint.provider)
+
+def _is_a_trusted_connection(endpoint) -> bool:
+    return _is_an_official_connection(endpoint) or arty_account.is_artys_own_address(endpoint.base_url)
+
+def _model_facts(endpoint, model: str) -> model_capabilities.ModelFacts:
+    listed, now = _listed_entry(endpoint, model), time.time()
+    has_a_fresh_list = listed is not None and connection_health.state(endpoint.id).available
+    result = model_checks.ModelCheckStore(config.data_dir).get(endpoint.id, model)
+    return model_capabilities.ModelFacts(
+        endpoint.provider, model, has_own_tools=_is_arty_with_own_tools(endpoint, model),
+        on_a_trusted_connection=_is_a_trusted_connection(endpoint), params_b=(listed or {}).get("params_b"),
+        measured=model_checks.measured_tier(result, listed if has_a_fresh_list else None, now),
+        needs_no_other_check=model_checks.is_settled(result, listed, now))
+
+def _tool_tier(endpoint, model: str) -> str:
+    facts = _model_facts(endpoint, model)
+    _want_a_check(endpoint, facts)
+    return model_capabilities.tool_tier(facts)
+
+ARTY_IS_NOT_CHECKED = "Arty brings its own tools and keeps its own memory, so starfire does not check it"
+
+def _reason_not_to_check(endpoint) -> str:
+    return ARTY_IS_NOT_CHECKED if arty_account.is_artys_own_address(endpoint.base_url) else ""
+
+def _want_a_check(endpoint, facts: model_capabilities.ModelFacts) -> None:
+    if facts.needs_no_other_check or facts.on_a_trusted_connection:
+        return
+    if model_capabilities.tier_before_a_check(facts) == model_capabilities.NONE:
+        return
+    if _listed_entry(endpoint, facts.name) and not _reason_not_to_check(endpoint):
+        checks.want(endpoint.id, facts.name)
+
+def _sends_a_secret(endpoint) -> bool:
+    address = urlsplit(endpoint.base_url)
+    return bool(_endpoint_key(endpoint) or address.username or address.password or address.query)
+
+def _may_be_checked_by_itself(endpoint, model: str, is_at_home: bool) -> bool:
+    is_billed_elsewhere = desktop_control.runs_in_the_cloud(model) or remote_rules.applies_to(endpoint, _all_endpoints)
+    return is_at_home and not is_billed_elsewhere and not _sends_a_secret(endpoint)
+
+async def _check_target(endpoint_id: str, model: str, is_asked_anew: bool) -> model_checks.Target | None:
+    endpoint = endpoints.get(endpoint_id)
+    if endpoint is None or _reason_not_to_check(endpoint):
+        return None
+    await (connection_health.check(endpoint) if is_asked_anew else connection_health.check_unchecked([endpoint.id]))
+    listed = _listed_entry(endpoint, model)
+    if listed is None:
+        return None
+    addresses = await resolve_addresses(remote_rules.host_of(endpoint))
+    is_public = bool(addresses) and all(map(is_public_address, addresses))
+    is_at_home = bool(addresses) and all(remote_rules.is_home_address(remote_rules.plain_address(str(address)))
+                                         for address in addresses)
+    return model_checks.Target(endpoint.base_url, _endpoint_key(endpoint), endpoint.provider, model,
+                               listed.get("build", ""), uses_memory_here=not is_public,
+                               runs_elsewhere_by_its_name=desktop_control.runs_in_the_cloud(model),
+                               addresses=tuple(map(str, addresses)) if is_at_home else (),
+                               runs_by_itself=_may_be_checked_by_itself(endpoint, model, is_at_home))
+
+checks = model_checks.ModelChecks(lambda: model_checks.ModelCheckStore(config.data_dir), _check_target,
+                                  lambda: {endpoint.id for endpoint in endpoints.list()}, model_activity.activity)
+
+def _policy_for_tier(policy: ApprovalPolicy, tier: str) -> ApprovalPolicy:
+    is_careful = tier == model_capabilities.CAREFUL
+    return policy.tightened_by(is_careful, is_careful)
+
 def _health_view(endpoint_id: str) -> dict | None:
     state = connection_health.state(endpoint_id)
     return state.public() if state else None
@@ -454,7 +536,7 @@ ADD_AS_OPENAI_INSTEAD = "add it as an OpenAI-compatible server instead"
 async def _get_with_key(url: str, base_url: str, api_key: str | None) -> httpx.Response:
     from providers import build_headers
     async with httpx.AsyncClient(timeout=ENDPOINT_PROBE_SECONDS) as client:
-        return await client.get(url, headers=build_headers(api_key, base_url))
+        return await asked_with_a_cap(client, "GET", url, headers=build_headers(api_key, base_url))
 
 async def _probe_model_list(base_url: str, api_key: str | None) -> tuple[httpx.Response | None, str]:
     url = build_models_url(base_url)
@@ -647,6 +729,8 @@ def _fixed_window(model: dict) -> int:
     endpoint = endpoints.get(model.get("endpoint_id") or "")
     return fixed_context_for(endpoint.base_url, model["id"]) if endpoint else 0
 
+BUILD_FACTS = ("build", "params_b")
+
 def _for_the_picker(models: list[dict]) -> list[dict]:
     labels = config.labels()
     shown = []
@@ -655,7 +739,7 @@ def _for_the_picker(models: list[dict]) -> list[dict]:
             continue
         label = _model_label(m["id"], labels) or m.get("label") or ""
         fixed = _fixed_window(m)
-        unlabelled = {key: value for key, value in m.items() if key != "label"}
+        unlabelled = {key: value for key, value in m.items() if key not in ("label", *BUILD_FACTS)}
         shown.append({**unlabelled, **({"label": label} if label else {}), **({"fixed_context": fixed} if fixed else {})})
     return shown
 
@@ -750,8 +834,8 @@ async def _warm_brain_model(endpoint, model: str) -> None:
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            r = await client.post(endpoint.base_url.rstrip("/") + "/warm", json={"model": model}, headers=headers)
-            await r.aclose()
+            await asked_with_a_cap(client, "POST", endpoint.base_url.rstrip("/") + "/warm", json={"model": model},
+                                   headers=headers)
     except httpx.HTTPError as error:
         logging.getLogger(__name__).info("couldn't ask %s to warm %s: %s",
                                          logging_setup.logged_address(endpoint.base_url), model,
@@ -770,12 +854,12 @@ async def warm(body: dict):
         return {"ok": True}
     if not endpoint or endpoint.provider != "ollama" or not model:
         return {"ok": True}
+    _want_a_check(endpoint, _model_facts(endpoint, model))
     from providers import _ollama_api_root
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            r = await client.post(_ollama_api_root(endpoint.base_url) + "/generate",
-                                    json=for_runner({"model": model, "keep_alive": -1}))
-            await r.aclose()
+            await asked_with_a_cap(client, "POST", _ollama_api_root(endpoint.base_url) + "/generate",
+                                   json=for_runner({"model": model, "keep_alive": -1}))
     except httpx.HTTPError as error:
         logger.info("couldn't ask %s to warm %s: %s", logging_setup.logged_address(endpoint.base_url), model,
                     logging_setup.with_logged_addresses(error))
@@ -1360,30 +1444,34 @@ def _task_chat_fn(endpoint_id, model, prompt, enabled_mcp_servers, enabled_built
     _refuse_arty_for_another_account(model, endpoint)
     _check_scheduled_generation(model)
     api_key = _api_key_for(endpoint.id, endpoint.provider)
-    ctx = _tool_context(base_url=endpoint.base_url, api_key=api_key, model=model, endpoint_id=endpoint.id,
-                        policy=approval_policy.get())
-    ctx.untrusted_read = woken
     if woken:
         enabled_builtin_tools = builtin_tools.tools_for_a_woken_run(set(enabled_builtin_tools), web_chosen)
-    tier = model_capabilities.tool_tier(endpoint.provider, model)
+    wanted_tools = set(enabled_builtin_tools) - builtin_tools.DESKTOP_TOOLS
+
+    def context_for(tier: str) -> builtin_tools.ToolContext:
+        ctx = _tool_context(base_url=endpoint.base_url, api_key=api_key, model=model, endpoint_id=endpoint.id,
+                            policy=_policy_for_tier(approval_policy.get(), tier))
+        ctx.untrusted_read = woken
+        ctx.asks_before_changes = tier == model_capabilities.CAREFUL
+        return ctx
+
     if remote_rules.applies_to(endpoint, _all_endpoints):
-        builtins = remote_rules.allowed_tools(set(enabled_builtin_tools) - builtin_tools.DESKTOP_TOOLS)
-        return _after_the_listed_check(endpoint, model, lambda: _remote_task_chat(
-            endpoint, api_key, model, prompt, ctx, model_capabilities.tools_for_tier(tier, builtins),
+        builtins = remote_rules.allowed_tools(wanted_tools)
+        return _after_the_listed_check(endpoint, model, lambda tier: _remote_task_chat(
+            endpoint, api_key, model, prompt, context_for(tier), model_capabilities.tools_for_tier(tier, builtins),
             model_capabilities.tool_cap_for_tier(tier)))
     messages = [{"role": "user", "content": prompt}]
-    return _after_the_listed_check(endpoint, model, lambda: screen_checks.checked_collected(
+    return _after_the_listed_check(endpoint, model, lambda tier: screen_checks.checked_collected(
         model, messages, run_chat_collected(
             endpoint.base_url, api_key, model, messages,
-            enabled_server_ids=set(enabled_mcp_servers),
-            enabled_builtin_tools=model_capabilities.tools_for_tier(
-                tier, set(enabled_builtin_tools) - builtin_tools.DESKTOP_TOOLS),
-            ctx=ctx, max_tools=model_capabilities.tool_cap_for_tier(tier),
+            enabled_server_ids=set(model_capabilities.mcp_servers_for_tier(tier, enabled_mcp_servers)),
+            enabled_builtin_tools=model_capabilities.tools_for_tier(tier, wanted_tools),
+            ctx=context_for(tier), max_tools=model_capabilities.tool_cap_for_tier(tier),
         )))
 
 async def _after_the_listed_check(endpoint, model: str, start_reply):
     await _require_listed_model_for_a_job(endpoint, model)
-    return await start_reply()
+    return await start_reply(_tool_tier(endpoint, model))
 
 async def _remote_task_chat(endpoint, api_key, model, prompt, ctx, builtins, max_tools) -> str:
     return await _ruled_collected(endpoint, api_key, model, [{"role": "user", "content": prompt}],
@@ -1407,7 +1495,7 @@ async def _reply_under_the_rules(text: str, ruled, caller, messages: list[dict])
     text = await remote_rules.off_the_loop(remote_rules.without_rules_text, text,
                                            remote_rules.rules_text(ruled, caller.everything(),
                                                                    remote_rules.earlier_replies(messages)))
-    return remote_rules.checked_reply(text, messages)
+    return remote_rules.without_em_dashes(await screen_checks.checked_text(text, messages))
 
 def _active_account_ids() -> list[str]:
     return [user_id for user_id in registry.user_ids() if _account_may(user_id, permissions.AUTOMATE)]
@@ -2649,9 +2737,10 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
     if ruled:
         requested_builtin_tools = remote_rules.allowed_tools(requested_builtin_tools)
         screen_offered = browser_offered = control_offered = False
+    tier = _tool_tier(endpoint, model)
     tools_requested = bool(enabled_mcp_servers or requested_builtin_tools) and not auto_chose_own_tools
-    tools_usable = tools_requested and model_capabilities.supports_tools(endpoint.provider, model)
-    tier = model_capabilities.tool_tier(endpoint.provider, model)
+    tools_usable = tools_requested and tier != model_capabilities.NONE
+    enabled_mcp_servers = model_capabilities.mcp_servers_for_tier(tier, enabled_mcp_servers)
     offered_builtin_tools = model_capabilities.tools_for_tier(tier, requested_builtin_tools)
     if not (ruled or ruled_connection):
         system = _with_control_note(system, _control_unoffered_reason(
@@ -2669,9 +2758,10 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
             except McpConnectionError as e:
                 logger.warning("could not reconnect MCP server %s: %s", server_id, e)
         ctx = _tool_context(base_url=endpoint.base_url, api_key=api_key, model=model, endpoint_id=endpoint.id,
-                            policy=approval_policy.get().tightened_by(body.require_shell_approval,
-                                                                      body.require_edit_approval),
+                            policy=_policy_for_tier(approval_policy.get(), tier).tightened_by(
+                                body.require_shell_approval, body.require_edit_approval),
                             interactive=True)
+        ctx.asks_before_changes = tier == model_capabilities.CAREFUL
         if project:
             _scope_to_project(ctx, project)
         ctx.untrusted_read = _turn_starts_with_untrusted_content(body)
@@ -2701,6 +2791,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
             generator = _marking_the_chat_untrusted(generator, ctx, body.session_id)
     else:
         generator = stream_chat(endpoint.base_url, api_key, model, messages, system, options, **arty_arguments)
+        if tier == model_capabilities.NONE:
+            generator = deed_claims.honest_about_deeds(generator)
     if endpoint.provider == OLLAMA_PROVIDER:
         generator = pc_session.holding_the_pc_session(generator, pc_session.new_holder(), model)
 
@@ -2796,6 +2888,7 @@ def _sign_in_of(request: Request) -> reply_keeping.SignIn:
 
 @router.post("/chat_stream")
 async def chat_stream_endpoint(body: ChatBody, request: Request):
+    model_activity.activity.somebody_writes()
     return await _unless_the_account_ends(_answer_or_remember(body, _sign_in_of(request)))
 
 async def _unless_the_account_ends(answering):
@@ -3270,19 +3363,19 @@ def _window_and_source(endpoint, model: str, options: dict | None, messages: lis
 def _offered_tool_schemas(endpoint, model: str, body: ContextBody, project: Project | None, session) -> list[dict]:
     builtins = set(body.enabled_builtin_tools) - builtin_tools.DESKTOP_TOOLS
     mcp_ids = set(_project_mcp_servers(project, body.enabled_mcp_servers))
-    provider = endpoint.provider if endpoint else ""
-    if not (builtins or mcp_ids) or _brings_own_tools(model) or not model_capabilities.supports_tools(provider, model):
+    if not endpoint or not (builtins or mcp_ids) or _brings_own_tools(model):
         return []
-    if endpoint and remote_rules.applies_to(endpoint, _all_endpoints):
+    ruled = remote_rules.applies_to(endpoint, _all_endpoints)
+    if ruled:
         builtins, mcp_ids = remote_rules.allowed_tools(builtins), set()
-    tier = model_capabilities.tool_tier(provider, model)
-    ctx = _tool_context(base_url=endpoint.base_url if endpoint else "", model=model, endpoint_id=endpoint.id if endpoint else "")
+    tier = _tool_tier(endpoint, model)
+    mcp_ids = set(model_capabilities.mcp_servers_for_tier(tier, mcp_ids))
+    ctx = _tool_context(base_url=endpoint.base_url, model=model, endpoint_id=endpoint.id)
     usable = builtin_tools.tools_for_account(model_capabilities.tools_for_tier(tier, builtins), ctx)
     usable_mcp = mcp_ids if ctx.may_use_host_tools else set()
     schemas = builtin_tools.schemas_for(usable) + mcp_manager.get_all_openai_schemas(usable_mcp)
     cap = model_capabilities.tool_cap_for_tier(tier)
     schemas = schemas[:cap] if cap is not None else schemas
-    ruled = bool(endpoint) and remote_rules.applies_to(endpoint, _all_endpoints)
     chooses = schemas and tier == "full" and not ruled
     request = _tool_request(model, session.id, session.messages, []) if chooses else None
     return tool_selection.Selection(schemas, request).tools() if request else schemas
@@ -3309,7 +3402,7 @@ async def _summary_reply(endpoint, model: str, messages: list[dict]) -> str:
         raise HTTPException(400, COMPACT_DECLINED)
     api_key = _api_key_for(endpoint.id, endpoint.provider)
     text = await run_chat_collected(endpoint.base_url, api_key, model, messages)
-    if screen_checks.checked_text(text, messages) != text:
+    if await screen_checks.checked_text(text, messages) != text:
         raise HTTPException(400, COMPACT_DECLINED)
     return text
 
@@ -3519,7 +3612,7 @@ async def _quickly_completed(body: QuickCompleteBody) -> dict:
     changed = await plugins.changed_text(text)
     if changed == text:
         return {"text": text}
-    return {"text": await asyncio.to_thread(screen_checks.checked_text, changed, messages), "changed_by_plugins": True}
+    return {"text": await screen_checks.checked_text(changed, messages), "changed_by_plugins": True}
 
 class CodeCheckBody(BaseModel):
     language: str = ""
@@ -3535,11 +3628,18 @@ async def get_usage():
     return usage.summary()
 
 @router.get("/model-capabilities")
-async def get_model_capabilities(provider: str, model: str):
-    tier = model_capabilities.tool_tier(provider, model)
+async def get_model_capabilities(provider: str, model: str, endpoint_id: str = ""):
+    endpoint = endpoints.get(endpoint_id) if endpoint_id else None
+    facts = model_capabilities.ModelFacts(provider, model)
+    if endpoint and _may_use_model(model, endpoint):
+        await connection_health.check_unchecked([endpoint.id])
+        facts = _model_facts(endpoint, model)
+        _want_a_check(endpoint, facts)
+    tier = model_capabilities.tool_tier(facts)
     return {
-        "supports_tools": model_capabilities.supports_tools(provider, model),
+        "supports_tools": tier != model_capabilities.NONE,
         "tool_tier": tier,
+        "note": model_capabilities.note_for_a_member(facts),
         "tier_description": model_capabilities.tier_description(tier),
         "basic_tools": model_capabilities.BASIC_TIER_TOOLS,
     }
@@ -3584,14 +3684,18 @@ async def pull_model(body: dict):
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0)) as client:
                 async with client.stream("POST", ollama_url.rstrip("/") + "/api/pull",
+                                           headers={"Accept-Encoding": IDENTITY_ENCODING},
                                            json={"model": model, "stream": True}) as r:
                     reported_error = False
-                    async for line in with_ordinary_encoding(r).aiter_lines():
+                    async for line in _lines(r, None):
+                        if line is None:
+                            yield _sse_line({"error": ENDLESS_REPLY})
+                            return
                         if not line.strip():
                             continue
                         try:
                             obj = json.loads(line)
-                        except json.JSONDecodeError:
+                        except UNREADABLE_JSON:
                             continue
                         if not isinstance(obj, dict):
                             continue
@@ -4191,25 +4295,55 @@ def _restored_mcp_servers(zf: zipfile.ZipFile, members: list) -> list | None:
 
 ACCOUNTS_FILE = "users.json"
 NO_ADMIN_IN_BACKUP = "refusing to restore: the accounts in that backup have no active admin, so nobody could manage starfire"
-HALF_A_CHARACTER_IN_BACKUP = "refusing to restore: an account in that backup holds half of a character in its name or another text"
+
+SHARED_IDENTITY_IN_BACKUP = ("refusing to restore: accounts in that backup, or one there and one here, would share an id "
+                             "or an email address once its damaged characters are read")
+
+def _identity_of(account) -> tuple[str | None, str | None]:
+    row = with_whole_texts(account) if isinstance(account, dict) else {}
+    account_id, email = row.get("id"), row.get("email")
+    return (account_id if isinstance(account_id, str) else None,
+            auth.normalise_email(email) if isinstance(email, str) else None)
+
+def _accounts_here(data_dir: str) -> list:
+    try:
+        with open(os.path.join(data_dir, ACCOUNTS_FILE), "r", encoding="utf-8") as f:
+            accounts = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return []
+    return accounts if isinstance(accounts, list) else []
+
+def _has_a_damaged_identity(account) -> bool:
+    return isinstance(account, dict) and holds_lone_surrogate([account.get("id"), account.get("email")])
+
+def _shares_an_identity(accounts: list, present: list) -> bool:
+    identities = [_identity_of(account) for account in accounts]
+    for values in zip(*identities):
+        known = [value for value in values if value is not None]
+        if len(set(known)) != len(known):
+            return True
+    here = [_identity_of(account) for account in present]
+    return any((account_id == other_id) != (email == other_email)
+               for account, (account_id, email) in zip(accounts, identities) if _has_a_damaged_identity(account)
+               for other_id, other_email in here)
 
 def _names_an_active_admin(accounts) -> bool:
     return isinstance(accounts, list) and any(
         isinstance(account, dict) and account.get("role") == permissions.ADMIN_ROLE and not account.get("disabled")
         for account in accounts)
 
-def _require_usable_accounts_in_backup(zf: zipfile.ZipFile, members: list) -> None:
+def _require_usable_accounts_in_backup(zf: zipfile.ZipFile, members: list, data_dir: str) -> None:
     for info in members:
         if _extracted_name(info.filename).lower() != ACCOUNTS_FILE:
             continue
         try:
-            accounts = json.loads(zf.read(info))
+            accounts = json.loads(zf.read(info).decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             accounts = None
         if not _names_an_active_admin(accounts):
             raise HTTPException(400, NO_ADMIN_IN_BACKUP)
-        if holds_lone_surrogate(accounts):
-            raise HTTPException(400, HALF_A_CHARACTER_IN_BACKUP)
+        if _shares_an_identity(accounts, _accounts_here(data_dir)):
+            raise HTTPException(400, SHARED_IDENTITY_IN_BACKUP)
 
 def _add_to_backup(zf: zipfile.ZipFile, full_path: str, relative_path: str) -> None:
     if _holds_credentials(relative_path):
@@ -4267,7 +4401,7 @@ async def restore_data(file: UploadFile):
             skipped = sorted(info.filename for info in zf.infolist() if _holds_credentials(info.filename))
             unpacked = sum(info.file_size for info in kept)
             require_room(data_dir, unpacked, config.min_free_disk_mb, "that backup")
-            _require_usable_accounts_in_backup(zf, kept)
+            _require_usable_accounts_in_backup(zf, kept, data_dir)
             restored_servers = _restored_mcp_servers(zf, kept)
             if restored_servers is not None:
                 kept = [info for info in kept if _extracted_name(info.filename) != MCP_SERVERS_FILE]

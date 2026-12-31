@@ -17,6 +17,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
+from capped_replies import IDENTITY_ENCODING, MAX_WAIT_SECONDS, ReplyTooLarge, capped_body, no_longer_than
 from connection_words import connection_reason
 from version import VERSION
 
@@ -276,15 +277,16 @@ class BoundedAnswer:
         return json.loads(self.body)
 
 
-async def bounded_request(client: httpx.AsyncClient, method: str, url: str, **options) -> BoundedAnswer:
-    async with client.stream(method, url, **options) as response:
-        body = bytearray()
-        async for chunk in response.aiter_bytes():
-            body.extend(chunk)
-            if len(body) > MAX_RESPONSE_BYTES:
-                raise ResponseTooLarge(f"the answer from {_origin(url)} was larger than "
-                                       f"{MAX_RESPONSE_BYTES // 1024} KiB")
-        return BoundedAnswer(response.status_code, response.headers, bytes(body))
+async def bounded_request(client: httpx.AsyncClient, method: str, url: str, headers: dict | None = None,
+                          **options) -> BoundedAnswer:
+    plain = {**(headers or {}), "Accept-Encoding": IDENTITY_ENCODING}
+    async with no_longer_than(MAX_WAIT_SECONDS), client.stream(method, url, headers=plain, **options) as response:
+        try:
+            body = await capped_body(response, MAX_RESPONSE_BYTES)
+        except ReplyTooLarge as error:
+            raise ResponseTooLarge(f"the answer from {_origin(url)} was larger than "
+                                   f"{MAX_RESPONSE_BYTES // 1024} KiB") from error
+        return BoundedAnswer(response.status_code, response.headers, body)
 
 
 def _origin(url: str) -> str:

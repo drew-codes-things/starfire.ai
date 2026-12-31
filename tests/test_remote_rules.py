@@ -53,7 +53,7 @@ class FakeBrain:
 
 
 @pytest.fixture
-def connections(monkeypatch, unreadable_model_lists):
+def connections(monkeypatch, unreadable_model_lists, every_model_passed_the_check):
     calls = []
 
     async def plain(base_url, api_key, model, messages, system, options):
@@ -242,6 +242,16 @@ def test_a_remote_model_gets_only_safe_tools_and_no_connectors_or_desktop(app, c
     assert call["tools"] == {"search_web"}
     assert call["servers"] == set()
     assert (call["screen"], call["browser"]) == (False, False)
+
+
+def test_a_model_without_a_check_gets_only_what_looks_things_up_with_and_without_arty_s_rules(
+        app, connections, no_model_was_checked):
+    remote_a, local, calls, _ = connections
+    admin = login(app, "admin@example.com")
+    for endpoint, model in ((remote_a, REMOTE_A_MODEL), (local, "gpt-4o")):
+        chat(admin, endpoint.id, model, enabled_builtin_tools=["run_shell", "deep_research", "search_web"],
+             enabled_mcp_servers=["some-server"])
+    assert [(call["tools"], call["servers"]) for call in calls] == [({"search_web"}, set())] * 2
 
 
 def test_a_remote_model_with_only_unsafe_tools_asked_for_chats_without_tools(app, connections):

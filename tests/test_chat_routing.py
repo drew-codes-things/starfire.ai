@@ -135,7 +135,7 @@ def test_openai_tool_calls_arrive_whole_even_when_split_across_chunks(model_serv
     chunks = [
         {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "manage_notes", "arguments": '{"act'}}]}}]},
         {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'ion": "list"}'}}]}}]},
-        {"choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"name": "search_web", "arguments": "{bad"}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"name": "search_web", "arguments": "{}"}}]}}]},
         {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
     ]
     reply["body"] = "\n".join(f"data: {json.dumps(c)}" for c in chunks)

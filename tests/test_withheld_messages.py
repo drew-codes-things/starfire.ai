@@ -138,7 +138,8 @@ def test_a_blocked_message_is_not_remembered(sam, told, cards):
     assert "Saved to memory" in said(ask(sam, "remember: I like tea", memory_commands=True))
 
 
-def test_the_words_that_choose_tools_and_the_request_check_leave_a_blocked_message_out(admin, sam, told, cards, monkeypatch):
+def test_the_words_that_choose_tools_and_the_request_check_leave_a_blocked_message_out(
+        admin, sam, told, cards, monkeypatch, every_model_passed_the_check):
     words, checked = [], []
     chosen_by, declined_by = routes.tool_selection.user_words, screen_checks.declined_request
 
@@ -192,7 +193,7 @@ def test_a_message_that_was_stopped_before_its_check_is_checked_with_the_next_on
     assert "4111" not in told[0] and "good morning" in told[0]
 
 
-def test_a_blocked_answer_to_a_question_ends_the_reply_and_stays_out(admin, sam, cards, monkeypatch):
+def test_a_blocked_answer_to_a_question_ends_the_reply_and_stays_out(admin, sam, cards, monkeypatch, every_model_passed_the_check):
     rounds = []
 
     async def asking(base_url, api_key, model, messages, system, options, *tools, **extra):

@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from capped_replies import MAX_PICTURE_REPLY_BYTES, asked_with_a_cap
+
 logger = logging.getLogger(__name__)
 
 GENERATIONS_PATH = "/v1/images/generations"
@@ -101,7 +103,8 @@ async def generate_image(service: ImageService, prompt: str, size: str | None = 
     headers = {"Authorization": f"Bearer {read_key(service.key_file)}"}
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-            response = await client.post(url, headers=headers, json=request_body(prompt, size))
+            response = await asked_with_a_cap(client, "POST", url, headers=headers, max_bytes=MAX_PICTURE_REPLY_BYTES,
+                                              max_seconds=timeout, json=request_body(prompt, size))
     except httpx.TimeoutException as error:
         raise ImageServiceError(TIMED_OUT.format(seconds=timeout)) from error
     except httpx.HTTPError as error:

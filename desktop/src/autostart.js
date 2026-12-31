@@ -4,7 +4,15 @@ const path = require('node:path');
 
 const HIDDEN_FLAG = '--hidden';
 const AUTOSTART_FILE_NAME = 'starfire-desktop.desktop';
+const REAL_PROGRAM_SUFFIX = '.bin';
 const UNSAFE_PATH_CHARACTERS = /[\r\n\0]/;
+
+function programPath({ env = process.env, execPath = process.execPath, isThere = fs.existsSync } = {}) {
+  if (env.APPIMAGE) return env.APPIMAGE;
+  if (!execPath.endsWith(REAL_PROGRAM_SUFFIX)) return execPath;
+  const launcher = execPath.slice(0, -REAL_PROGRAM_SUFFIX.length);
+  return isThere(launcher) ? launcher : execPath;
+}
 
 function quoteExecArgument(value) {
   const quoted = value.replace(/[\\"`$]/g, '\\$&');
@@ -48,4 +56,4 @@ function applyAutostart({ enabled, platform, fsImpl = fs, env = process.env, hom
   fsImpl.writeFileSync(file, entry, { mode: 0o644 });
 }
 
-module.exports = { autostartEntry, autostartFilePath, applyAutostart, HIDDEN_FLAG };
+module.exports = { autostartEntry, autostartFilePath, applyAutostart, programPath, HIDDEN_FLAG };

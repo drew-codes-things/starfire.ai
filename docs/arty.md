@@ -123,8 +123,8 @@ starfire or the model. Only http and https addresses are accepted, and scheduled
 When **Use your mouse and keyboard** is available (Arty Desktop's computer control and screen control both on), an
 admin chatting with a **local** model can ask the chat to do things on the PC, such as "open my Discord and open the chat
 with skype". The model calls `control_my_pc` one step at a time, using Arty Desktop's own steps: list the open windows,
-open an app, click, type, press keys, scroll, and a screenshot to see what happened. Every step shows Arty's Allow card
-and runs only after you allow it; once anything from outside has entered the reply (a web page, a document, an email,
+open an app, click, drag, type, press keys, scroll, and a screenshot to see what happened. Every step shows Arty's Allow
+card and runs only after you allow it; once anything from outside has entered the reply (a web page, a document, an email,
 the screen or a step's result), starfire shows its own approval card first as well. A reply may take at most 8 steps.
 Remote and ruled connections, `remote/` models, cloud models (`-cloud` or `:cloud` in the name), small models,
 ordinary accounts, `/v1` and scheduled tasks never get the tool. When an admin in starfire Desktop is not offered it,

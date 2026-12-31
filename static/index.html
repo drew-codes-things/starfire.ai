@@ -475,6 +475,21 @@
               <ul class="endpoint-list" id="endpointList"></ul>
             </div>
 
+            <div class="settings-card">
+              <h3>Model checks</h3>
+              <p class="settings-hint">Every model, except those of OpenAI, Anthropic, Ollama Cloud and Arty, answers 24 to 48 made-up questions once and only looks things up until it passed. The check starts by itself only on a home address without a key. It runs while the model is loaded and nobody is chatting. It never sends chats, names or files. It says nothing certain about hidden instructions: the approval cards are what protects.</p>
+              <p class="settings-hint" id="modelChecksWaiting" hidden></p>
+              <div class="settings-row" id="modelChecksWaitingButtons"></div>
+              <ul class="endpoint-list" id="modelCheckList"></ul>
+              <div class="settings-row">
+                <select id="modelCheckOther" aria-label="Another model to check"></select>
+                <button type="button" class="btn ghost" id="checkOtherModelBtn">Check this one</button>
+                <button type="button" class="btn ghost" id="refreshModelChecksBtn">Refresh</button>
+              </div>
+              <p class="settings-hint">Models of OpenAI, Anthropic and Ollama Cloud keep all tools without a check, because each check there costs money.</p>
+              <p class="settings-hint" id="modelCheckResult" role="status"></p>
+            </div>
+
             <div class="settings-card admin-only">
               <h3>ArtyBox</h3>
               <p class="settings-hint">With an address here, every chat gets a "Continue in ArtyBox" button. It opens ArtyBox in a new tab and hands it the words of that one chat, only after a click. Leave it empty to hide the button.</p>
@@ -1668,6 +1683,7 @@
   <script src="settingsRoles.js"></script>
   <script src="settingsAppKeys.js"></script>
   <script src="settingsWebhooks.js"></script>
+  <script src="settingsModelChecks.js"></script>
   <script src="settingsAnalytics.js"></script>
   <script src="settingsPlugins.js"></script>
   <script src="settingsEmail.js"></script>

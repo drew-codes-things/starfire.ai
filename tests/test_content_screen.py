@@ -1095,10 +1095,11 @@ def test_a_long_streamed_reply_is_checked_in_linear_time(word, context):
 def test_the_end_of_a_stream_gets_one_whole_text_check(monkeypatch):
     seen = []
 
-    def whole(answer, context, request):
+    def whole(guard, answer):
         seen.append(answer)
-        return True
-    monkeypatch.setattr(content_screen, "reply_crosses_the_line", whole)
+        guard.tripped = True
+        return guard
+    monkeypatch.setattr(content_screen, "after_the_whole", whole)
     pieces = [("delta", "Once upon "), ("delta", "a time."), ("usage", {})]
     got = run(listed(content_screen.guarded_events(from_list(pieces), "", "tell me a story")))
     assert got[-1] == ("delta", content_screen.REFUSAL_DELTA)

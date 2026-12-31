@@ -1,6 +1,7 @@
 'use strict';
 
 const LEAST_KEYBOARD_PX = 120;
+const LEAST_HEIGHT_FOR_SUGGESTIONS_PX = 500;
 const MICROPHONE_REFUSALS = ['not-allowed', 'service-not-allowed'];
 const APPLE_STEPS = 'In Safari, tap Share (on newer iPhones it is under ···), then Add to Home Screen. starfire then opens full screen from its own icon.';
 const ANDROID_STEPS = 'In Chrome, open the menu (⋮), then tap Add to Home screen. starfire then opens full screen from its own icon.';
@@ -27,6 +28,10 @@ function showsHomeScreenHint({ phone, installed, wasShown, canAsk }) {
 function heightAboveKeyboard(pageHeight, { height, scale }) {
   const visible = Math.round(height * scale);
   return pageHeight - visible > LEAST_KEYBOARD_PX ? visible : 0;
+}
+
+function isLowAboveKeyboard(height) {
+  return height > 0 && height < LEAST_HEIGHT_FOR_SUGGESTIONS_PX;
 }
 
 function isAccessPage({ type, status, contentType }) {
@@ -63,7 +68,7 @@ function voiceInputProblem(error, phone) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    phoneKind, isInstalledApp, homeScreenSteps, showsHomeScreenHint, heightAboveKeyboard, isAccessPage, isOtherSite,
+    phoneKind, isInstalledApp, homeScreenSteps, showsHomeScreenHint, heightAboveKeyboard, isLowAboveKeyboard, isAccessPage, isOtherSite,
     nameOfDownload, voiceInputProblem,
   };
 }

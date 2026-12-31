@@ -128,6 +128,7 @@ Open Settings from the tray icon menu or the **starfire** menu (press Alt if the
 | Notify when a reply finishes | On by default. Only fires when the starfire window is hidden, minimised or in the background. Click the notification to open the window. |
 | Closing the window keeps starfire in the tray | On by default, so closing the window does not quit the app. Turn it off to quit when the window closes (do this on a desktop with no system tray). Use the tray menu's **Quit** to exit fully. |
 | Address | Shows the server address; **Change** reopens the address screen. |
+| Arty on this computer | Off by default, and **this version has no voice parts to fetch yet**, so turning it on says so and stays off. Later it fetches Arty's voice, small window and screen control after asking once with the size and the folder, and then asks for an address, an app key and a voice. See [One desktop app](../docs/one-desktop-app.md). |
 | Link to Arty Desktop | See [Link starfire Desktop with Arty Desktop](#5-link-starfire-desktop-with-arty-desktop-optional). |
 
 Starting starfire again while it is running does not open a second copy: it brings the existing window forward.
@@ -228,6 +229,7 @@ model calls the `control_my_pc` tool, one step at a time, with Arty Desktop's ow
 | `apps` | `computer_apps` | nothing: lists the open windows and which is in front |
 | `open` | `computer_open` | `app`, the app's name only (at most 80 characters): no `/`, `\`, `~` or `:` and no leading `.`, so no file paths or web addresses |
 | `click` | `computer_click` | `target` (what to click, at most 80 characters, Arty's own limit) or `x` and `y`; `button` left or right; `double` |
+| `drag` | `computer_drag` | `from_target` (what to drag, at most 80 characters) or `from_x` and `from_y`; `to_target` (where to let go, at most 80 characters) or `to_x` and `to_y`; `to_app`, the app or whole window title it ends in when that is another window (at most 80 characters); `moves_window` when the drag moves the window itself, never together with `to_app`. An Arty Desktop without this tool refuses the step, and the chat says that it does not know it |
 | `type` | `computer_type` | `text` on one line (at most 500 characters); sent only when Arty Desktop would type it exactly as written (starfire works this out the way Arty does), so a written-out `\n`, entities such as `&#10;`, `&amp;` or `&vert;`, and text whose literal form Arty would change, such as `?a=1&timestamp=2` (Arty reads `&times` as ×), can't be typed through the link, while `C:\Users\name\notes.txt` and `R&D; budget` go as written; `app`, the app it must go into |
 | `key` | `computer_key` | `keys`, such as `ctrl+k` or `return` (at most 40 characters) |
 | `scroll` | `computer_scroll` | `direction` up, down, left or right; `amount` 1 to 50 |
@@ -391,7 +393,8 @@ Deleting the config folder also forgets the Arty link on this PC; unlink in Arty
 - **Notifications** - when a reply finishes and the window is hidden, minimised or in the background, a desktop
   notification says so. Click it to open the window. Off in Settings if you prefer.
 - **Start with the PC** - off by default. On Linux it writes `~/.config/autostart/starfire-desktop.desktop`; on Windows it
-  uses the login item. It starts hidden in the tray.
+  uses the login item. It starts hidden in the tray. An entry from an older version that left out the launcher of the
+  Debian package is put right the next time the app starts.
 - **Link to Arty Desktop** - a switch in Settings, with a second switch to link by itself when Arty Desktop runs as the
   same user (see step 5), and a light that says Off, Not paired, Arty Desktop is not running,
   Arty Desktop did not prove itself, or Connected. Switched on, you pair once: Arty Desktop's tray menu has **Link
@@ -422,12 +425,18 @@ Deleting the config folder also forgets the Arty link on this PC; unlink in Arty
 Global shortcuts need X11. The AppImage starts as an X11 client (through XWayland) like Arty Desktop does. The shortcut
 registers in the headless checks below but has not been tried on a real Wayland desktop. If your desktop does not pass
 it through, bind a shortcut in your desktop's own settings to `~/Applications/starfire.AppImage --quick-ask`: it asks the
-running app to show the quick-ask window. `STARFIRE_WAYLAND=1` starts the app as a native Wayland client instead.
+running app to show the quick-ask window. `STARFIRE_WAYLAND=1` starts the app as a native Wayland client instead. **Arty on this computer** may
+then not listen, look or press, because the sign cannot be kept in sight there. The same holds when the program is started
+without its launcher (`starfire.bin` in the installed folder); the settings say which of the two it is.
 
 ---
 
 ## Security
 
+- **Arty's own program**: the starfire page can ask for Arty's state and open the settings after a click, and nothing
+  else. Listening, looking at the screen and using the mouse and keyboard each need a click in the settings window, for
+  one use or until stopped, and a sign stays on the screen meanwhile. The program opens no port. See
+  [One desktop app](../docs/one-desktop-app.md).
 - `contextIsolation` on, `nodeIntegration` off, `sandbox` on and no remote module in every window. The starfire window
   has one narrow preload (`preload-web.js`): only the top frame of the configured starfire origin gets it, only while the
   Arty link is on and paired, and it exposes just `linkStatus()`, `lookAtScreen(app)`, `openInBrowser(url, browser)`

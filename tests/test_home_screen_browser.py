@@ -200,6 +200,22 @@ def test_without_a_connection_the_offline_page_opens_and_try_again_leads_back(si
     wait_for(lambda: phone.run("document.title.startsWith('Arty CLI')"), "the page after trying again")
 
 
+def test_try_again_opens_a_server_that_always_needs_longer_than_the_wait(site, phone):
+    worker = os.path.join(site.static, "sw.js")
+    with open(worker, encoding="utf-8") as script:
+        code = script.read()
+    assert code.count("PAGE_WAIT_MILLISECONDS = 8000;") == 1
+    with open(worker, "w", encoding="utf-8") as script:
+        script.write(code.replace("PAGE_WAIT_MILLISECONDS = 8000;", "PAGE_WAIT_MILLISECONDS = 300;"))
+    phone.open_with_worker()
+    site.slow_file = "/"
+    phone.open(ready="document.title.startsWith('Offline')")
+    phone.run("window.left = true; 0")
+    phone.browser.click(".offline-retry")
+    wait_for(lambda: phone.run("!window.left && document.readyState === 'complete'"), "the page after trying again")
+    assert phone.run("typeof els === 'object'")
+
+
 def test_a_new_version_opens_whole_at_the_next_opening_and_the_old_files_go(site, phone):
     phone.open_with_worker()
     old = site.build()

@@ -22,6 +22,7 @@ from atomic_io import ProcessLock, atomic_write_json, holds_file_lock, json_kept
 from auth import SESSION_LIFETIME_SECONDS
 from passkey_codec import (COORDINATE_BYTES, PasskeyError, check_signature, decode_cbor, decode_cbor_prefix,
                            from_base64url, read_public_key, to_base64url)
+from writable_text import holds_lone_surrogate, with_whole_name
 
 logger = logging.getLogger(__name__)
 
@@ -347,12 +348,16 @@ def _are_session_expiries(value) -> bool:
 
 
 def _readable_passkey(row) -> Passkey | None:
+    if not isinstance(row, dict):
+        return None
     try:
-        passkey = Passkey(**row)
+        passkey = Passkey(**with_whole_name(row))
         from_base64url(passkey.credential_id, MAX_CREDENTIAL_ID_BYTES)
     except (TypeError, PasskeyError):
         return None
     fields = asdict(passkey)
+    if holds_lone_surrogate(fields):
+        return None
     has_right_types = (type(fields.pop("sign_count")) is int and type(fields.pop("backup_eligible")) is bool
                        and type(fields.pop("kept_through_change")) is bool
                        and _are_session_expiries(fields.pop("sessions"))

@@ -75,8 +75,8 @@ test('past sixty steps the panel shows the step that runs under how many more th
 
 test('a reply stopped past sixty steps no longer names a step that runs', () => {
   const list = listAt({ now: 0 });
-  list.take({ steps: { steps: [JOINED], ms: 9 } });
-  assert.deepEqual(list.record().steps.map(step => [step.state, 'now' in step]), [['stopped', false]]);
+  list.take({ steps: { steps: [{ ...JOINED, emptied: 2 }], ms: 9 } });
+  assert.deepEqual(list.record().steps.map(step => [step.state, 'now' in step, 'emptied' in step]), [['stopped', false, false]]);
 });
 
 test('the running line has nothing new to say while no step runs', () => {
@@ -154,6 +154,183 @@ test('a joined reply starts its line at the time it was given', async () => {
   page.showLiveSteps = (output, index, earlierMs) => { given.push([index, earlierMs]); throw new Error('far enough'); };
   await assert.rejects(page.streamReply({ turn: {}, model: {}, aiIdx: 1, earlierMs: 2500 }), /far enough/);
   assert.deepEqual(given, [[1, 2500]]);
+});
+
+const going = (id, label, more = {}) => ({ id, kind: 'search', label, state: 'running', start_ms: 0, ms: null, ...more });
+const SEARCHING = going(1, 'Searching the web', { detail: 'lighthouse' });
+const EMPTIED = { id: 1, kind: 'search', state: 'running', start_ms: 0, ms: null };
+
+function artyTextsAt(...moments) {
+  let line = logic.plainStepLine(0);
+  return moments.map(([now, ...steps]) => {
+    line = logic.nextStepLine(line, logic.usableSteps({ steps }).steps, now);
+    return line.text;
+  });
+}
+
+const artyText = (...steps) => artyTextsAt([10000, ...steps])[0];
+
+test('with Arty the line names the newest running step, or a waiting one that is the last', () => {
+  const asking = going(2, 'Waiting for your OK', { state: 'waiting' });
+  assert.equal(artyText(), 'Thinking...');
+  assert.equal(artyText(STEP), 'Thinking...');
+  assert.equal(artyText(SEARCHING, going(2, 'Reading a page'), { ...STEP, id: 3 }), 'Reading a page...');
+  assert.equal(artyText(SEARCHING, asking), 'Waiting for your OK...');
+  assert.equal(artyText(SEARCHING, asking, { ...STEP, id: 3 }), 'Searching the web...');
+  assert.equal(artyText(asking, { ...STEP, id: 3 }), 'Thinking...');
+  assert.equal(artyText(going(1, 'Thinking about your message', { kind: 'thinking' })), 'Thinking about your message...');
+  assert.equal(artyText({ ...EMPTIED, kind: 'thinking' }), 'Thinking...');
+  assert.equal(artyText({ ...JOINED, now: { kind: 'thinking', label: 'Thinking about what came back' } }), 'Thinking about what came back...');
+  assert.equal(artyText(SEARCHING, { ...JOINED, now: { kind: 'read', label: 'Reading a page' } }), 'Reading a page...');
+});
+
+test('with Arty a label stays for 0.7 seconds, and then the newest one comes', () => {
+  const searched = { ...SEARCHING, label: 'Searched the web', state: 'done' };
+  assert.deepEqual(artyTextsAt([1000, SEARCHING], [1100, searched, going(2, 'Reading a page')], [1699, searched, going(3, 'Checking the answer')],
+    [1700, searched, going(3, 'Checking the answer')]),
+  ['Searching the web...', 'Searching the web...', 'Searching the web...', 'Checking the answer...']);
+  assert.deepEqual(artyTextsAt([1000, SEARCHING], [1100, searched], [1700, searched]), ['Searching the web...', 'Searching the web...', 'Thinking...']);
+});
+
+test('with Arty words that were taken back leave the line at once', () => {
+  const plain = { ...EMPTIED, label: 'Search' };
+  for (const emptied of [EMPTIED, plain]) {
+    assert.deepEqual(artyTextsAt([1000, SEARCHING], [1001, emptied]), ['Searching the web...', 'Search...']);
+    assert.deepEqual(artyTextsAt([1000, SEARCHING], [1001, { ...emptied, state: 'done' }, going(2, 'Reading a page')]), ['Searching the web...', 'Reading a page...']);
+  }
+  assert.deepEqual(artyTextsAt([1000, SEARCHING], [1001]), ['Searching the web...', 'Thinking...']);
+  assert.deepEqual(artyTextsAt([1000, JOINED], [1001, { ...JOINED, now: { kind: 'search', label: 'Search' } }]), ['Searching the web...', 'Search...']);
+  assert.deepEqual(artyTextsAt([1000, JOINED], [1001, { ...JOINED, state: 'done', now: undefined }]), ['Searching the web...', 'Thinking...']);
+});
+
+test('with Arty words taken back past sixty steps leave at once, also while the next step runs', () => {
+  const reading = { ...JOINED, now: { kind: 'read', label: 'Reading a page' } };
+  assert.deepEqual(artyTextsAt([1000, JOINED], [1001, reading], [1002, { ...reading, emptied: 1 }]),
+    ['Searching the web...', 'Searching the web...', 'Reading a page...']);
+  assert.deepEqual(artyTextsAt([1000, { ...JOINED, emptied: 1 }], [1001, { ...reading, emptied: 1 }], [1700, { ...reading, emptied: 1 }]),
+    ['Searching the web...', 'Searching the web...', 'Reading a page...']);
+});
+
+test('with Arty a label told again keeps the time it began', () => {
+  assert.deepEqual(artyTextsAt([1000, SEARCHING], [1600, { ...SEARCHING, results: 1 }], [1700, { ...SEARCHING, state: 'done' }, going(2, 'Reading a page')]),
+    ['Searching the web...', 'Searching the web...', 'Reading a page...']);
+});
+
+test('a step without words shows the plain word for its kind', () => {
+  assert.equal(logic.usableStep(EMPTIED).label, 'Search');
+  assert.equal(logic.usableStep({ ...EMPTIED, kind: 'constructor' }).label, 'Step');
+});
+
+test('with Arty a label nobody can see becomes the plain word, and turning marks are left out', () => {
+  for (const unseen of ['\u200b\u200b', '\u202e\u2066', '\u2800', '\u3164', ' \n\t', '\u0301', '\u{E0041}']) {
+    assert.equal(artyText(going(1, unseen)), 'Search...', JSON.stringify(unseen));
+  }
+  assert.equal(artyText(going(1, '\u202eReading\u200f\n a \u2067page')), 'Reading a page...');
+  assert.equal(artyText(going(1, '\u05d7\u05d9\u05e4\u05d5\u05e9')), '\u05d7\u05d9\u05e4\u05d5\u05e9...');
+  assert.ok(artyText(going(1, 'w'.repeat(5000))).length < 200);
+});
+
+function liveLine({ isArty = () => true } = {}) {
+  const clock = { now: 0 };
+  const timers = new Map();
+  let lastTimer = 0;
+  const start = kind => (run, ms) => { timers.set(lastTimer += 1, { kind, run, ms }); return lastTimer; };
+  const stop = timer => timers.delete(timer);
+  const page = newPage({ performance: { now: () => clock.now }, setTimeout: start('once'), clearTimeout: stop, setInterval: start('clock'), clearInterval: stop });
+  page.load('replyStepsLogic.js', 'replySteps.js');
+  const live = page.showLiveSteps(page.output, 1, 3000, isArty);
+  const [button] = page.output.childNodes;
+  button.closest = () => null;
+  button.isConnected = true;
+  const [words, seconds] = button.childNodes;
+  const waiting = () => [...timers].filter(([, { kind }]) => kind === 'once');
+  return {
+    live, clock, button, words, seconds, timers, waiting,
+    fire() { for (const [timer, { run }] of waiting()) { timers.delete(timer); run(); } },
+    tick() { for (const { kind, run } of [...timers.values()]) if (kind === 'clock') run(); },
+  };
+}
+
+test('the line of Arty changes when the first label has stood long enough, without a new event', () => {
+  const { live, clock, words, seconds, waiting, fire } = liveLine();
+  assert.deepEqual([words.textContent, seconds.textContent, seconds.attributes['aria-hidden']], ['Thinking...', '3s', 'true']);
+  clock.now = 1000;
+  live.take({ step: SEARCHING });
+  assert.deepEqual([words.textContent, waiting().length], ['Searching the web...', 0]);
+  clock.now = 1200;
+  live.take({ step: { ...SEARCHING, state: 'done' } });
+  live.take({ step: going(2, 'Reading a page') });
+  assert.deepEqual([words.textContent, waiting().map(([, { ms }]) => ms)], ['Searching the web...', [500]]);
+  clock.now = 1700;
+  fire();
+  assert.deepEqual([words.textContent, waiting().length], ['Reading a page...', 0]);
+});
+
+test('a line that moves above the reply keeps its one clock', () => {
+  const { live, timers } = liveLine();
+  live.moveInto(new PageElement(), new PageElement());
+  assert.deepEqual([...timers.values()].map(({ kind }) => kind), ['clock']);
+  live.end();
+  assert.equal(timers.size, 0);
+});
+
+test('no timer of the line outlives the reply', () => {
+  const { live, clock, timers } = liveLine();
+  clock.now = 1000;
+  live.take({ step: SEARCHING });
+  live.take({ step: going(2, 'Reading a page') });
+  assert.equal(timers.size, 2);
+  live.end();
+  assert.equal(timers.size, 0);
+});
+
+test('the timers of the line end when another chat takes its place, and go on when the line comes back', () => {
+  const { live, clock, button, words, seconds, timers, tick } = liveLine();
+  clock.now = 1000;
+  live.take({ step: SEARCHING });
+  live.take({ step: going(2, 'Reading a page') });
+  button.isConnected = false;
+  tick();
+  live.take({ step: going(3, 'Checking the answer') });
+  assert.equal(timers.size, 0);
+  button.isConnected = true;
+  clock.now = 5000;
+  live.moveInto(new PageElement(), new PageElement());
+  assert.deepEqual([words.textContent, seconds.textContent, timers.size], ['Checking the answer...', '8s', 1]);
+});
+
+test('the line of another model stays as it was', () => {
+  const { live, clock, words, waiting } = liveLine({ isArty: () => false });
+  const texts = [SEARCHING, going(2, 'Running a command', { state: 'waiting' }), going(2, 'Ran a command', { state: 'done' }), { ...SEARCHING, state: 'done' }].map(step => {
+    clock.now += 10;
+    live.take({ step });
+    return words.textContent;
+  });
+  assert.deepEqual(texts, ['Searching the web', 'Running a command, waiting for you', 'Searching the web', 'Searching the web']);
+  assert.equal(waiting().length, 0);
+});
+
+test('the reply says whether Arty answers it, also when Auto picks the model later', async () => {
+  const picks = [{ id: 'Arty', endpoint_id: 'a', own_tools: true }, { id: 'x', endpoint_id: 'a', is_arty: true }, { id: 'm', endpoint_id: 'e' }];
+  for (const [at, expected] of [true, true, false].entries()) {
+    const said = [];
+    const page = newPage({ $: () => new PageElement(), showTypingIndicator: () => ({ remove() {} }), modelDisplayName: () => 'm', models: picks });
+    page.load('chatSend.js');
+    let isArty = null;
+    page.showLiveSteps = (output, index, earlierMs, asked) => {
+      isArty = asked;
+      return { take: () => said.push(isArty()), record: () => null, end() {} };
+    };
+    Object.assign(page, {
+      isAutoModel: model => model.id === 'auto', autoPickLabel: name => name, setStatus() {}, stopServerSpeech() {}, callModeActive: () => false,
+      createReplyMeter: () => ({}), liveChatStats: { follow() {}, redraw() {}, stop() {} }, persistedChoice: () => false, persistSession: async () => {},
+      replyRecord: () => ({}), wasAnswered: () => false, followTheEnd() {}, forgetOpenQuestions() {}, hideArtyWait() {}, watchArtyHeld() {},
+    });
+    const events = [{ step: STEP }, { model_choice: { model: picks[at].id, endpoint_id: picks[at].endpoint_id } }, { step: STEP }, { done: true }];
+    const frames = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+    await page.streamReply({ turn: { stopped: false, setReplyId() {} }, model: { id: 'auto' }, aiIdx: 1, giveBack() {}, open: async () => new Response(frames) });
+    assert.deepEqual(said, [false, expected]);
+  }
 });
 
 const MOST_CODE_STEPS = 1000;

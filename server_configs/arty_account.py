@@ -36,6 +36,11 @@ def is_arty_address(base_url: str) -> bool:
     return port == arty_port and remote_rules.same_server(host, arty_host)
 
 
+def is_artys_own_address(base_url: str) -> bool:
+    host, arty_host = host_and_port(base_url)[0], host_and_port(config.arty_base_url)[0]
+    return (host == arty_host or remote_rules.is_home_host(host)) and is_arty_address(base_url)
+
+
 def listed_on(base_url: str) -> list[str]:
     endpoint = arty_devices.endpoints.find_by_url(base_url)
     return connection_health.remembered_model_ids(config.data_dir, endpoint.id) if endpoint else []

@@ -212,6 +212,7 @@ for (const [label, choice, cleared] of [['Delete, keep chats', 'keep', 0], ['Del
 test('every way a chat reaches the server says which project it is in', () => {
   const send = source('chatSend.js');
   assert.equal(send.match(/project_id: currentProjectId\(\)/g).length, 4);
+  assert.match(send, /project_id: chat\.project_id/);
   assert.match(source('chatControls.js'), /noteChatProject\(session\.project_id\)/);
   assert.match(send, /noteChatProject\(''\)/);
   assert.match(source('attachments.js'), /documentsUrl\(projectId\)/);

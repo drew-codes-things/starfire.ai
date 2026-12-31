@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import unicodedata
 import uuid
 from collections.abc import Iterator
@@ -28,7 +27,6 @@ import thread_routes
 import user_data
 from attachments import AttachmentError, safe_name
 from auto_model import AUTO
-from builtin_tools import BLANK_LOOKING_LETTERS, HIDDEN_CHARACTER_CATEGORIES
 from channel_marks import Mark
 from channel_store import (DONE, FAILED, FROM_MEMBER, FROM_MODEL, HELD_BACK, LEFT, MODERATOR, OWNER,
                            REMOVED, WHOLE_CHANNEL, WRITING, Channel, ChannelStore, Message, NoSuchChannel, OpenChannel,
@@ -37,7 +35,7 @@ from chat_stream import _sse_line, fixed_context_for
 from config import config
 from generation_quota import MinuteLimit
 from reply_runs import ChatIsBusy, ReplyRun, TooManyReplies
-from writable_text import WritableBody, refuse_unwritable
+from writable_text import WritableBody, holds_unseen, refuse_unwritable
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +55,6 @@ MESSAGES_SEARCHED = 20_000
 EXPORT_PIECE_CHARS = 64_000
 MESSAGES_TOLD = 200
 MAX_CANDIDATES = 50
-UNSEEN_MARK = re.compile("[\u034f\u17b4\u17b5\u180b-\u180d\u180f\ufe00-\ufe0e\U000e0100-\U000e01ef]|(?<=[^\\W\\d])\ufe0f")
 VISIBLE_CATEGORIES = frozenset("LNPS")
 ANSWER_NEEDS = frozenset({permissions.CHAT, permissions.USE_CHANNELS})
 UNKNOWN_CHANNEL = "there is no such channel"
@@ -215,19 +212,13 @@ def _take_change() -> None:
                                  f"minute to channels; try again in {wait} seconds", headers={"Retry-After": str(wait)})
 
 
-def _holds_unseen(name: str) -> bool:
-    return bool(UNSEEN_MARK.search(name)) or any(
-        unicodedata.category(character) in HIDDEN_CHARACTER_CATEGORIES or character in BLANK_LOOKING_LETTERS
-        for character in name)
-
-
 def _holds_visible(name: str) -> bool:
     return any(unicodedata.category(character)[0] in VISIBLE_CATEGORIES for character in name)
 
 
 def _one_line_name(name: str) -> str:
     kept = name.strip()
-    if not _holds_visible(kept) or len(kept) > MAX_NAME_CHARS or _holds_unseen(kept):
+    if not _holds_visible(kept) or len(kept) > MAX_NAME_CHARS or holds_unseen(kept):
         raise HTTPException(400, f"give the channel a name of 1 to {MAX_NAME_CHARS} characters on one line, without "
                                  "invisible ones")
     return kept
@@ -484,7 +475,7 @@ def read_channel(channel_id: str):
 
 
 def _usable_model_name(name: str) -> str:
-    if not channel_talk.MODEL_NAME.fullmatch(name) or _holds_unseen(name):
+    if not channel_talk.MODEL_NAME.fullmatch(name) or holds_unseen(name):
         raise HTTPException(400, "the model's name in the channel is 1 to 40 letters, digits, dots, - or _, and starts "
                                  "and ends with a letter or digit")
     return name

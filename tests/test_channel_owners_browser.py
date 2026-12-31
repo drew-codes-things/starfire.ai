@@ -4,9 +4,11 @@ import pytest
 
 import auth_routes
 import test_channels_browser as pages
+from config import config
+from role_store import RoleStore
 from test_channel_owners import disabled
 from test_channels import ANA, BEN, CAM, DEE, account, client_for, made, said, stored
-from test_channels_browser import ENTER, HOSTILE
+from test_channels_browser import ENTER, ESCAPE, HOSTILE
 from test_preview_browser import wait_for
 
 pytestmark = pages.pytestmark
@@ -119,3 +121,64 @@ def test_the_choices_fit_the_screen(clients, admin, width):
     boxes = "#accountList, .channel-settling, #ownerlessChannels, #accountList li, #ownerlessChannels li"
     assert admin.run("document.querySelectorAll('#ownerlessChannels li').length") == 1
     assert admin.run(f"[...document.querySelectorAll('{boxes}')].filter(box => box.scrollWidth > box.clientWidth + 1).length") == 0
+
+
+def test_an_admin_who_renames_themself_sees_the_new_name_at_once(clients, admin):
+    opened_accounts(admin)
+    admin.run(f"{button('#accountList > li:nth-child(1)', 'rename')}.click()")
+    wait_for(lambda: admin.run("document.activeElement.id") == "dialogInput", "the question")
+    admin.run("$('dialogInput').value = 'Anabel'; $('dialogOkBtn').click()")
+    wait_for(lambda: admin.run("$('accountName').textContent") == "Anabel", "the new name in the sidebar")
+    assert admin.run("$('accountAvatar').textContent") == "A" and admin.run("currentUser.name") == "Anabel"
+
+
+def test_a_cancelled_rename_sends_nothing(clients, admin):
+    opened_accounts(admin)
+    admin.run("""(passOn => { window.sent = [];
+      window.fetch = (address, init = {}) => { window.sent.push(init.method || 'GET'); return passOn(address, init); };
+    })(window.fetch); 0""")
+    admin.run(f"{button('#accountList > li:nth-child(2)', 'rename')}.click()")
+    wait_for(lambda: admin.run("document.activeElement.id") == "dialogInput", "the question")
+    admin.press(*ESCAPE)
+    wait_for(lambda: not admin.run("$('dialogInput').offsetParent"), "the question to close")
+    assert "PATCH" not in admin.run("window.sent") and admin.run("$('accountFormResult').textContent") == ""
+
+
+def test_who_may_not_change_an_account_cannot_rename_it(clients, site, browser):
+    helper = RoleStore(config.data_dir).add("Helper", ["accounts.manage", "channels.use"])
+    auth_routes.users.update(account(BEN), role=helper.id)
+    page = pages.signed_in(browser, site, BEN)
+    opened_accounts(page)
+    disabled_buttons = "[...document.querySelectorAll('#accountList .account-rename')].map(held => held.disabled)"
+    assert page.run(disabled_buttons) == [True, False, True, True]
+    browser.call("Page.navigate", url="about:blank")
+
+
+def test_an_admin_sees_sign_in_names_where_members_are_chosen(clients, admin):
+    ana = clients[0]
+    channel = made(ana, "Plans", members=[BEN])
+    auth_routes.users.update(account(CAM), name="Ben")
+    pages.opened(admin, channel)
+    wait_for(lambda: admin.run("!$('channelDetailsBtn').hidden"), "the channel to open")
+    admin.run("$('channelDetailsBtn').click()")
+    people = "[...document.querySelectorAll('#{} .channel-person')].map(name => name.textContent)"
+    wait_for(lambda: f"Ben ({BEN})" in admin.run(people.format("channelPeople")), "the members")
+    wait_for(lambda: f"Ben ({CAM})" in admin.run(people.format("channelCandidates")), "the candidates")
+
+
+def test_others_see_no_sign_in_names_where_members_are_chosen(clients, site, browser):
+    ana = clients[0]
+    channel = made(ana, "Plans", members=[BEN])
+    assert ana.put(f"{channel}/moderators/{account(BEN)}").status_code == 200
+    page = pages.signed_in(browser, site, BEN)
+    pages.opened(page, channel)
+    wait_for(lambda: page.run("!$('channelDetailsBtn').hidden"), "the channel to open")
+    page.run("""(passOn => { window.asked = [];
+      window.fetch = (address, init) => { window.asked.push(String(address)); return passOn(address, init); };
+    })(window.fetch); 0""")
+    page.run("$('channelDetailsBtn').click()")
+    wait_for(lambda: page.run("document.querySelectorAll('#channelCandidates .channel-person').length") > 0, "the candidates")
+    assert "@example.com" not in page.run("$('channelPeople').textContent + $('channelCandidates').textContent")
+    assert not [address for address in page.run("window.asked") if address.startswith("/api/auth/users")]
+    assert page.run("$('channelProblem').textContent") == ""
+    browser.call("Page.navigate", url="about:blank")

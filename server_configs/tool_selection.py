@@ -119,6 +119,7 @@ GROUPS = (
            r"\bsite\b"),
     _group("control", "open apps, click and type on the user's PC", ("control_my_pc",),
            r"\b(click|scroll|press|launch|mouse|keyboard|desktop|taskbar)\w*", OPEN_A_THING, r"\bclose\b",
+           r"\bdrag(s|ged|ging)?\b",
            r"\btype\b", r"\bswitch to\b", r"\bon my (pc|computer|machine|laptop)\b", r"\bcontrol\b",
            r"\b(discord|spotify|steam|notepad|explorer|slack|obs|calculator|vs ?code|blender|unity)\b",
            r"\b(play|pause|skip|mute|volume)\b", r"\bapps?\b", r"\bstart (up )?(the |my )?\w+$",

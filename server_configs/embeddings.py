@@ -5,6 +5,7 @@ import math
 
 import httpx
 
+from capped_replies import asked_with_a_cap
 from logging_setup import logged_address, with_logged_addresses
 
 logger = logging.getLogger(__name__)
@@ -18,7 +19,7 @@ async def embed(text: str, ollama_base_url: str, model: str = DEFAULT_EMBED_MODE
     url = ollama_base_url.rstrip("/") + "/api/embeddings"
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            r = await client.post(url, json={"model": model, "prompt": text})
+            r = await asked_with_a_cap(client, "POST", url, json={"model": model, "prompt": text})
         if r.status_code != 200:
             return None
         vector = r.json().get("embedding")

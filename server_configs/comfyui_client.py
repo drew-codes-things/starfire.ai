@@ -10,6 +10,8 @@ import uuid
 import httpx
 
 from atomic_io import discard_temp_file
+from capped_replies import (IDENTITY_ENCODING, MAX_JSON_REPLY_BYTES, ReplyTooLarge, asked_with_a_cap,
+                            drop_the_body_of_a_redirect, pieces_to_save)
 from logging_setup import logged_address, with_logged_addresses
 from remote_text import with_ordinary_encoding
 
@@ -19,6 +21,8 @@ PROBE_TIMEOUT = 5.0
 GENERATE_TIMEOUT = 300.0
 POLL_INTERVAL = 1.0
 DOWNLOAD_TIMEOUT = httpx.Timeout(30.0, read=None)
+MAX_CHECKPOINT_BYTES = 128 * 1024 ** 3
+MAX_OUTPUT_BYTES = 256 * 1024 * 1024
 
 QUALITY_PRESETS = {
     "low": {"steps": 10, "width": 512, "height": 512},
@@ -32,14 +36,15 @@ async def pull_checkpoint(url: str, checkpoints_dir: str, filename: str):
     dest_path = os.path.join(checkpoints_dir, filename)
     tmp_path = dest_path + ".part"
 
-    async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
-        async with client.stream("GET", url) as r:
+    async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True,
+                                 event_hooks={"response": [drop_the_body_of_a_redirect]}) as client:
+        async with client.stream("GET", url, headers={"Accept-Encoding": IDENTITY_ENCODING}) as r:
             r.raise_for_status()
             total = int(r.headers["content-length"]) if "content-length" in r.headers else None
             downloaded = 0
             try:
                 with open(tmp_path, "wb") as f:
-                    async for chunk in r.aiter_bytes(chunk_size=1024 * 1024):
+                    async for chunk in pieces_to_save(r, MAX_CHECKPOINT_BYTES):
                         f.write(chunk)
                         downloaded += len(chunk)
                         yield downloaded, total
@@ -51,7 +56,7 @@ async def pull_checkpoint(url: str, checkpoints_dir: str, filename: str):
 async def detect(base_url: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as client:
-            r = await client.get(base_url.rstrip("/") + "/system_stats")
+            r = await asked_with_a_cap(client, "GET", base_url.rstrip("/") + "/system_stats")
         return r.status_code == 200
     except httpx.HTTPError as error:
         logger.debug("no ComfyUI answered at %s: %s", logged_address(base_url), with_logged_addresses(error))
@@ -60,7 +65,7 @@ async def detect(base_url: str) -> bool:
 async def list_checkpoints(base_url: str) -> list[str]:
     try:
         async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as client:
-            r = await client.get(base_url.rstrip("/") + "/object_info/CheckpointLoaderSimple")
+            r = await asked_with_a_cap(client, "GET", base_url.rstrip("/") + "/object_info/CheckpointLoaderSimple")
         r.raise_for_status()
         data = r.json()
         return data["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
@@ -90,7 +95,8 @@ async def _queue_and_wait(base_url: str, workflow: dict) -> dict:
 
     try:
         async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as client:
-            r = await client.post(base_url + "/prompt", json={"prompt": workflow, "client_id": client_id})
+            r = await asked_with_a_cap(client, "POST", base_url + "/prompt",
+                                       json={"prompt": workflow, "client_id": client_id})
             r.raise_for_status()
             prompt_id = r.json()["prompt_id"]
     except httpx.HTTPStatusError as e:
@@ -105,9 +111,11 @@ async def _queue_and_wait(base_url: str, workflow: dict) -> dict:
     async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as client:
         while time.monotonic() < deadline:
             try:
-                r = await client.get(f"{base_url}/history/{prompt_id}")
+                r = await asked_with_a_cap(client, "GET", f"{base_url}/history/{prompt_id}", max_bytes=MAX_JSON_REPLY_BYTES)
                 r.raise_for_status()
                 history = r.json()
+            except ReplyTooLarge as error:
+                raise RuntimeError(f"ComfyUI's history of this run is too large to read: {error}") from error
             except httpx.HTTPError as error:
                 logger.debug("could not read ComfyUI history for %s, trying again: %s", prompt_id,
                              with_logged_addresses(error))
@@ -133,10 +141,13 @@ def _extract_file_refs(outputs: dict) -> list[dict]:
                     refs.append(item)
     return refs
 
-async def _fetch_view(client: httpx.AsyncClient, base_url: str, ref: dict) -> bytes:
-    r = await client.get(f"{base_url.rstrip('/')}/view", params={
-        "filename": ref["filename"], "subfolder": ref.get("subfolder", ""), "type": ref.get("type", "output"),
-    })
+async def _fetch_view(client: httpx.AsyncClient, base_url: str, ref: dict, max_bytes: int) -> bytes:
+    try:
+        r = await asked_with_a_cap(client, "GET", f"{base_url.rstrip('/')}/view", max_bytes=max_bytes, max_seconds=None, params={
+            "filename": ref["filename"], "subfolder": ref.get("subfolder", ""), "type": ref.get("type", "output"),
+        })
+    except ReplyTooLarge as e:
+        raise RuntimeError(f"ComfyUI sent more than {MAX_OUTPUT_BYTES // 1024 ** 2} MB of files") from e
     r.raise_for_status()
     return r.content
 
@@ -149,7 +160,7 @@ async def generate(prompt: str, base_url: str, checkpoint: str, negative_prompt:
     if not refs:
         raise RuntimeError("ComfyUI finished the workflow but produced no image output")
     async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as client:
-        return await _fetch_view(client, base_url, refs[0])
+        return await _fetch_view(client, base_url, refs[0], MAX_OUTPUT_BYTES)
 
 async def run_custom_workflow(base_url: str, workflow: dict, prompt_node_id: str,
                                 prompt_input_key: str, prompt: str) -> list[tuple[str, bytes]]:
@@ -164,9 +175,10 @@ async def run_custom_workflow(base_url: str, workflow: dict, prompt_node_id: str
     if not refs:
         raise RuntimeError("ComfyUI finished the workflow but produced no file output")
 
-    results = []
+    results, bytes_left = [], MAX_OUTPUT_BYTES
     async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as client:
         for ref in refs:
-            data = await _fetch_view(client, base_url, ref)
+            data = await _fetch_view(client, base_url, ref, bytes_left)
+            bytes_left -= len(data)
             results.append((ref["filename"], data))
     return results

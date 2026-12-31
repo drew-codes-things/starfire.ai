@@ -370,7 +370,7 @@ def test_every_model_and_patterns_do_not_grant_the_picture_model(app, monkeypatc
     assert "images.test" not in network.hosts()
 
 
-def test_an_admin_has_the_picture_model_by_default(app, monkeypatch, network):
+def test_an_admin_has_the_picture_model_by_default(app, monkeypatch, network, every_model_passed_the_check):
     status, offered, results = chat_asking_for_a_picture(app, monkeypatch, "admin@example.com")
     assert status == 200
     assert "generate_image" in offered[0] and "generate_video" in offered[0]
@@ -378,7 +378,7 @@ def test_an_admin_has_the_picture_model_by_default(app, monkeypatch, network):
     assert network.hosts().count("images.test") == 1
 
 
-def test_an_account_given_the_picture_model_gets_the_picture(app, monkeypatch, network):
+def test_an_account_given_the_picture_model_gets_the_picture(app, monkeypatch, network, every_model_passed_the_check):
     grant("pat@example.com", ["gpt-4o", PICTURE_MODEL])
     status, offered, results = chat_asking_for_a_picture(app, monkeypatch, "pat@example.com")
     assert status == 200

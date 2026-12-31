@@ -2154,6 +2154,56 @@ body:not(.is-admin) .admin-only { display: none !important; }
   .model-menu ul { max-height: none; }
   .composer-popup { left: var(--s-2); right: var(--s-2); }
 }
+@media (max-width: 600px) {
+  .suggestions {
+    display: flex;
+    margin: 0 0 var(--s-2);
+    scroll-padding-inline: var(--s-6);
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+    touch-action: pan-x pinch-zoom;
+    scrollbar-width: none;
+    mask-image: linear-gradient(to right, transparent, black var(--fade-left, 0px), black calc(100% - var(--fade-right, 0px)), transparent);
+  }
+  .suggestions.hides-left { --fade-left: var(--s-6); }
+  .suggestions.hides-right { --fade-right: var(--s-6); }
+  .suggestions::-webkit-scrollbar { display: none; }
+  .suggestion {
+    position: relative;
+    flex: 0 0 auto;
+    justify-content: center;
+    min-height: var(--touch);
+    padding: var(--s-2) var(--s-4);
+    border-color: var(--line-strong);
+    border-radius: var(--r-pill);
+    touch-action: pan-x pinch-zoom;
+    white-space: nowrap;
+  }
+  .suggestion:focus-visible { outline-offset: -2px; }
+  .suggestion-sub {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  html.low-above-keyboard .suggestions,
+  html.keyboard-open .main:has(> :is(.temp-banner, .capability-warning, .offline-banner):not([hidden]), .chip, #msgInput:not(:placeholder-shown)) .suggestions,
+  .main:has(> :is(.temp-banner, .capability-warning, .offline-banner):not([hidden])):has(.chip, #msgInput:not(:placeholder-shown)) .suggestions,
+  .main:has(> :is(.temp-banner, .capability-warning, .offline-banner):not([hidden]) ~ :is(.temp-banner, .capability-warning, .offline-banner):not([hidden])) .suggestions,
+  .composer-wrap:has(.attach-chips .chip):has(.active-tools .chip) .suggestions,
+  .composer-wrap:has(.chip:nth-child(6)) .suggestions { display: none; }
+}
+@media (max-width: 600px) and (max-height: 839px) {
+  .main:has(> :is(.capability-warning, .arty-held-bar):not([hidden]), .chip, #msgInput:not(:placeholder-shown)) .suggestions { display: none; }
+}
+@media (max-width: 600px) and (max-height: 799px) {
+  .main:has(> :is(.temp-banner, .offline-banner):not([hidden])) .suggestions { display: none; }
+}
+@media (max-width: 600px) and (max-height: 499px), (pointer: coarse) and (max-height: 480px) {
+  .suggestions { display: none; }
+}
 @keyframes sheet-in { from { opacity: 0; transform: translateY(24px); } }
 
 @media (max-width: 380px), (max-height: 480px) and (orientation: landscape) {

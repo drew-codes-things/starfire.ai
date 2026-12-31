@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextvars
 import os
 import re
 import shutil
@@ -28,6 +27,7 @@ from thread_store import ThreadStore
 from tool_selection import ToolSelectionStore
 from usage_store import UsageStore
 from withheld_store import WithheldStore
+from work_scope import current_user_id
 
 USERS_SUBDIR = "users"
 PER_USER_FILES = (
@@ -37,8 +37,6 @@ PER_USER_FILES = (
 )
 PER_USER_DIRS = ("generated", "attachments", "document_files")
 USER_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-
-current_user_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("starfire_user_id", default=None)
 
 
 class NoUserContext(RuntimeError):
@@ -197,3 +195,17 @@ def run_as(user_id: str | None):
         yield
     finally:
         current_user_id.reset(token)
+
+
+async def pieces_as(user_id: str | None, pieces):
+    try:
+        while True:
+            with run_as(user_id):
+                try:
+                    piece = await anext(pieces)
+                except StopAsyncIteration:
+                    return
+            yield piece
+    finally:
+        with run_as(user_id):
+            await pieces.aclose()

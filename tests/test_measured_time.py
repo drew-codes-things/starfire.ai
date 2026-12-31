@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import measured_time
 from measured_time import GROWTH, answers_within, assert_costs_less, assert_grows_with_its_length, growth_of, slowness
+from time_limit import processor_time_of_at_most
 
 
 @pytest.fixture
@@ -115,3 +117,14 @@ def test_a_machine_that_becomes_slow_during_the_wait_counts_as_slow(clock, machi
 @pytest.mark.parametrize("work", measured_time.USUAL_SECONDS)
 def test_the_fixed_work_runs_on_this_machine(work):
     assert slowness(work) >= 1
+
+
+def test_work_that_never_ends_is_stopped_after_its_processor_time():
+    with pytest.raises(TimeoutError), processor_time_of_at_most(0.2):
+        while True:
+            pass
+
+
+def test_waiting_costs_no_processor_time():
+    with processor_time_of_at_most(0.2):
+        time.sleep(0.5)

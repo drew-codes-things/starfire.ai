@@ -144,7 +144,7 @@ def app(tmp_path, monkeypatch, unreadable_model_lists):
 
 
 @pytest.fixture
-def endpoint(app):
+def endpoint(app, every_model_passed_the_check):
     return routes.endpoints.add("https://models.example.com/v1", kind="api-key")
 
 

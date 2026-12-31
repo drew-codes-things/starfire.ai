@@ -118,3 +118,44 @@ test('a dropped connection to a reply that another server process still writes i
   assert.strictEqual(saves, 0);
   assert.strictEqual(waiting.length, 1);
 });
+
+test('a connection that drops for a chat that was left says nothing in the new chat', async () => {
+  const page = pageWith({}, { fetch: async () => { page.currentSessionId = null; throw new Error('offline'); } });
+  await page.recoverBrokenReply(1, 'half');
+  assert.deepStrictEqual(page.output.childNodes.length, 0);
+});
+
+test('a stopped reply without a session id never lands in the chat begun after it', async () => {
+  for (const leaves of [true, false]) {
+    let fail;
+    const turn = { signal: { aborted: true } };
+    const page = pageWith({}, { currentSessionId: null, currentTurn: turn, fetch: () => new Promise((_, no) => { fail = no; }) });
+    let kept = 0;
+    const recovering = page.recoverBrokenReply(1, 'half', () => { kept += 1; });
+    if (leaves) page.messages = [];
+    fail(new Error('gone'));
+    await recovering;
+    assert.strictEqual(kept, leaves ? 0 : 1);
+  }
+});
+
+test('a reloaded chat without a session id never takes the place of the chat begun after it', async () => {
+  let answer;
+  const page = pageWith({}, { currentSessionId: null, fetch: () => new Promise(done => { answer = done; }) });
+  page.persistSession = async () => {};
+  const recovering = page.recoverBrokenReply(1, 'half');
+  page.messages = [];
+  answer({ ok: true, json: async () => ({ messages: [asked, reply] }) });
+  await recovering;
+  assert.deepStrictEqual([...page.messages], []);
+});
+
+test('a reloaded chat that cannot be saved is still the chat that is shown, and is looked at again later', async () => {
+  const page = pageWith({ messages: [asked, reply] });
+  const waiting = [];
+  page.setTimeout = callback => waiting.push(callback);
+  page.persistSession = async () => { throw new Error('offline'); };
+  await page.recoverBrokenReply(1, 'half');
+  assert.strictEqual(page.output.childNodes.length, 1);
+  assert.strictEqual(waiting.length, 1);
+});

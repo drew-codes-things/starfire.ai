@@ -232,3 +232,18 @@ def test_import_account_never_changes_an_existing_account(tmp_path):
     assert account_creation.import_account(store, str(tmp_path), "ADMIN@example.com", "Someone", "user",
                                            fast_hash("another password")) is None
     assert store.find_by_email("admin@example.com") == admin
+
+
+def test_imported_names_lose_what_nobody_sees_and_a_bad_address_does_not_stop_the_import(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    admin_dir(data_dir)
+    database = openwebui_database(tmp_path / "webui.db", [
+        ("Odd", "o\u200bdd@example.com", "user"), ("Sa\u202em\tLee\x00", "sam@example.com", "user"),
+        ("a\ufe0f\ufe0f", "marks@example.com", "user"), ("\u200b\u202e", "blank@example.com", "user")])
+    result = run_script("import_openwebui_users.py", database, data_dir, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "refused 1 account(s): 'o\\u200bdd@example.com'" in result.stdout and "nobody sees" in result.stdout
+    names = {user.email: user.name for user in UserStore(str(data_dir)).list()}
+    assert names == {"admin@example.com": "Admin", "sam@example.com": "Sam Lee", "marks@example.com": "a",
+                     "blank@example.com": "blank@example.com"}

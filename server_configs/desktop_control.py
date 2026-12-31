@@ -54,6 +54,7 @@ REMOTE_MODEL = "remote_model"
 CLOUD_NAME_ENDING = "-cloud"
 CLOUD_NAME_TAG = ":cloud"
 MODEL_TOO_SMALL = "model_too_small"
+MODEL_NOT_PASSED = "model_not_passed"
 UNOFFERED_REASONS = {
     "not_linked": ("starfire Desktop is not linked to Arty Desktop",
                    "turn on the Arty Desktop link in starfire Desktop's settings and pair it"),
@@ -64,8 +65,10 @@ UNOFFERED_REASONS = {
     REMOTE_MODEL: ("the chosen model runs in the cloud or on a remote connection",
                    "pick a model that runs on this home network"),
     MODEL_TOO_SMALL: ("the chosen model is too small to control the PC", "pick a larger local model"),
+    MODEL_NOT_PASSED: ("the chosen model has not passed starfire's check",
+                       "pick another local model, or ask an admin to run the check in Settings, Connections"),
 }
-PAGE_UNOFFERED_REASONS = frozenset(UNOFFERED_REASONS) - {REMOTE_MODEL, MODEL_TOO_SMALL}
+PAGE_UNOFFERED_REASONS = frozenset(UNOFFERED_REASONS) - {REMOTE_MODEL, MODEL_TOO_SMALL, MODEL_NOT_PASSED}
 UNOFFERED_NOTE_START = "You cannot control the user's PC in this chat right now"
 
 
@@ -92,6 +95,11 @@ STEPS = {
         "target": Field(TEXT, MAX_TARGET_CHARS), "x": Field(NUMBER, MAX_SCREEN_PIXEL),
         "y": Field(NUMBER, MAX_SCREEN_PIXEL), "button": Field(TEXT, choices=CLICK_BUTTONS),
         "double": Field(YES_OR_NO)}),
+    "drag": Step("computer_drag", "drag with the mouse", {
+        "from_target": Field(TEXT, MAX_TARGET_CHARS), "from_x": Field(NUMBER, MAX_SCREEN_PIXEL),
+        "from_y": Field(NUMBER, MAX_SCREEN_PIXEL), "to_target": Field(TEXT, MAX_TARGET_CHARS),
+        "to_x": Field(NUMBER, MAX_SCREEN_PIXEL), "to_y": Field(NUMBER, MAX_SCREEN_PIXEL),
+        "to_app": Field(TEXT, MAX_APP_CHARS), "moves_window": Field(YES_OR_NO)}),
     "type": Step("computer_type", "type text", {"text": Field(TEXT, MAX_TYPED_CHARS, rule=TYPED_TEXT), "app": Field(TEXT, MAX_APP_CHARS, rule=APP_NAME)},
                  ("text",)),
     "key": Step("computer_key", "press keys", {"keys": Field(TEXT, MAX_KEYS_CHARS)}, ("keys",)),
@@ -166,13 +174,27 @@ def as_arty_types_it(text: str) -> str:
     return typed.replace("\r\n", "\n")
 
 
-def _click_problem(arguments: dict) -> str | None:
-    has_spot = "x" in arguments and "y" in arguments
-    if "target" in arguments and ("x" in arguments or "y" in arguments):
-        return "give either target or both x and y, not both"
-    if "target" not in arguments and not has_spot:
-        return "say what to click in target, or give both x and y"
+def _place_problem(arguments: dict, wanted: str, target: str, x: str, y: str) -> str | None:
+    has_spot = x in arguments and y in arguments
+    if target in arguments and (x in arguments or y in arguments):
+        return f"give either {target} or both {x} and {y}, not both"
+    if target not in arguments and not has_spot:
+        return f"say {wanted} in {target}, or give both {x} and {y}"
     return None
+
+
+def _click_problem(arguments: dict) -> str | None:
+    return _place_problem(arguments, "what to click", "target", "x", "y")
+
+
+def _drag_problem(arguments: dict) -> str | None:
+    if arguments.get("moves_window") and "to_app" in arguments:
+        return "a drag that moves the window itself cannot end in another app: leave out to_app or moves_window"
+    return (_place_problem(arguments, "where the drag begins", "from_target", "from_x", "from_y")
+            or _place_problem(arguments, "where the drag ends", "to_target", "to_x", "to_y"))
+
+
+PLACE_PROBLEMS = {"click": _click_problem, "drag": _drag_problem}
 
 
 def checked_step(action, arguments, is_hidden) -> dict:
@@ -189,7 +211,7 @@ def checked_step(action, arguments, is_hidden) -> dict:
         problem = _field_problem(name, step.fields[name], value, is_hidden)
         if problem:
             raise BadStep(problem)
-    problem = _click_problem(arguments) if action == "click" else None
+    problem = PLACE_PROBLEMS[action](arguments) if action in PLACE_PROBLEMS else None
     if problem:
         raise BadStep(problem)
     return {"action": action, "arguments": dict(arguments)}

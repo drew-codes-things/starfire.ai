@@ -141,6 +141,7 @@ class StepLog:
         self._done_label = ""
         self._notes: dict[str, dict] = {}
         self._arty: dict[int, dict] = {}
+        self._told_by_arty = False
         self._round_started = 0
         self._tools_ran = False
 
@@ -242,6 +243,7 @@ class StepLog:
         taken = [step for step in map(self._take_arty_step, listed) if step]
         if not taken:
             return
+        self._told_by_arty = True
         self._drop(self._own_this_round)
         self._own, self._own_this_round = None, []
         if whole:
@@ -263,9 +265,11 @@ class StepLog:
 
     def _limited(self) -> list[dict]:
         shown, rest = self._steps[:MAX_STEPS], self._steps[MAX_STEPS:]
-        running = reply_steps.newest_open(rest)
+        named_step = reply_steps.newest_going_on if self._told_by_arty else reply_steps.newest_open
+        running = named_step(rest)
         return reply_steps.limited([*map(self._cleaned, shown),
-                                    *(self._cleaned(step) if step is running else reply_steps.without_words(step) for step in rest)])
+                                    *(self._cleaned(step) if step is running else reply_steps.without_words(step) for step in rest)],
+                                   named_step, sum(map(reply_steps.is_emptied, self._steps[MAX_STEPS - 1:])) if self._told_by_arty else 0)
 
     def whole(self) -> dict:
         self._shown = self._limited()

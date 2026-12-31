@@ -537,7 +537,11 @@ async function refreshAccounts() {
       rename.onclick = async () => {
         const name = await showDialog({ title: `new name for ${user.email}`, input: user.name, okLabel: 'rename' });
         if (!name) return;
-        try { await accountRequest('PATCH', `/api/auth/users/${user.id}`, { name }); setAccountResult(`${user.email} is now called ${name}`, 'ok'); }
+        try {
+          const renamed = await accountRequest('PATCH', `/api/auth/users/${user.id}`, { name });
+          if (isSelf) showAccount(Object.assign(currentUser, { name: renamed.name }));
+          setAccountResult(`${user.email} is now called ${name}`, 'ok');
+        }
         catch (e) { setAccountResult(e.message, 'error'); }
         refreshAccounts();
       };

@@ -103,12 +103,31 @@ def upstream_bodies(servers):
 
 @pytest.mark.parametrize("shape", DECLINED_SHAPES)
 @pytest.mark.parametrize("stream", [False, True])
-def test_every_text_the_caller_wrote_reaches_arty_s_check(app, admin, remote_a, servers, declining_brain, shape, stream):
+def test_every_text_the_caller_wrote_reaches_arty_s_check(
+        app, admin, remote_a, servers, declining_brain, every_model_passed_the_check, shape, stream):
     extra = dict(DECLINED_SHAPES[shape])
     answered = ruled_ask(app, make_key(admin)["key"], stream=stream, messages=extra.pop("messages"), **extra)
     assert answered.status_code == 200, answered.text
     assert ARTY_DECLINE in answered.text
     assert upstream_bodies(servers) == []
+
+
+@pytest.mark.parametrize("shape", [shape for shape in DECLINED_SHAPES if "remote tool" not in shape])
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_model_without_a_check_has_every_text_checked_too(app, admin, remote_a, servers, declining_brain, shape, stream):
+    extra = dict(DECLINED_SHAPES[shape])
+    answered = ruled_ask(app, make_key(admin)["key"], stream=stream, messages=extra.pop("messages"), **extra)
+    assert ARTY_DECLINE in answered.text and upstream_bodies(servers) == []
+
+
+def test_a_model_without_a_check_has_the_text_of_the_tool_it_keeps_checked(app, admin, remote_a, servers, declining_brain):
+    hello = [{"role": "user", "content": "hi"}]
+    key = make_key(admin)["key"]
+    answered = ruled_ask(app, key, messages=hello, tools=[tool("search_web", REQUEST)])
+    assert ARTY_DECLINE in answered.text and upstream_bodies(servers) == []
+    ruled_ask(app, key, messages=hello, tools=[tool(SEARCH, REQUEST)])
+    [body] = upstream_bodies(servers)
+    assert "tools" not in body and REQUEST not in json.dumps(body)
 
 
 @pytest.mark.parametrize("shape", DROPPED_SHAPES)
@@ -121,7 +140,8 @@ def test_fields_arty_does_not_read_are_never_sent_upstream(app, admin, remote_a,
     assert set(body) <= {"model", "messages", "stream", "stream_options", "tools"}
 
 
-def test_upstream_messages_keep_only_the_allowed_fields(app, admin, remote_a, servers, declining_brain):
+def test_upstream_messages_keep_only_the_allowed_fields(
+        app, admin, remote_a, servers, declining_brain, every_model_passed_the_check):
     ruled_ask(app, make_key(admin)["key"], messages=[
         {"role": "user", "content": "hi", "name": "sam"}, call_with(json.dumps({"q": "otters"})),
         {"role": "tool", "content": "found", "tool_call_id": "1", "name": "search_web"}, {"role": "user", "content": "thanks"}],

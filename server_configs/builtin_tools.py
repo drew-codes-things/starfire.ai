@@ -50,6 +50,7 @@ from memory_store import VALID_CATEGORIES, MemoryStore
 from project_store import ACCOUNT_SCOPE, PROJECT_SCOPE
 from note_store import VALID_NOTE_TYPES, VALID_REPEATS, NoteStore
 from task_store import ScheduledTask, TaskRunStore, TaskStore
+from writable_text import BLANK_LOOKING_LETTERS, HIDDEN_CHARACTER_CATEGORIES
 
 TOOL_SCHEMAS = [
     {
@@ -379,7 +380,8 @@ TOOL_SCHEMAS = [
                             "turned on there; when it is not, you cannot control their PC, so say so and never "
                             "pretend. Each step shows the user an Allow card in Arty Desktop and runs only if they "
                             "allow it. Steps: apps lists the open windows, open opens an app by name, click clicks "
-                            "a described target or x and y, type types text into the app in front, key presses keys "
+                            "a described target or x and y, drag drags from one place to another, type types text "
+                            "into the app in front, key presses keys "
                             "such as ctrl+k or return, scroll scrolls, and screenshot looks at the screen or one "
                             "app's window. You only see the screen through screenshot, so take one after a step "
                             "that changes something and before the next. A reply may take at most "
@@ -399,6 +401,16 @@ TOOL_SCHEMAS = [
                     "y": {"type": "number", "description": "click: screen pixels from the top, with x"},
                     "button": {"type": "string", "enum": list(desktop_control.CLICK_BUTTONS)},
                     "double": {"type": "boolean", "description": "click: a double click"},
+                    "from_target": {"type": "string", "description": "drag: what to drag, in the window in front"},
+                    "from_x": {"type": "number", "description": "drag: instead of from_target, with from_y"},
+                    "from_y": {"type": "number", "description": "drag: instead of from_target, with from_x"},
+                    "to_target": {"type": "string", "description": "drag: where to let go"},
+                    "to_x": {"type": "number", "description": "drag: instead of to_target, with to_y"},
+                    "to_y": {"type": "number", "description": "drag: instead of to_target, with to_x"},
+                    "to_app": {"type": "string", "description": "drag: the app or whole window title it ends in, only "
+                                                                 "if that is another window"},
+                    "moves_window": {"type": "boolean", "description": "drag: true only to move or resize the window "
+                                                                        "itself by its bar or edge"},
                     "text": {"type": "string", "description": "type: the text, on one line, exactly as it "
                                                                "should appear, with no HTML entities or escape "
                                                                "codes; press return with the key step"},
@@ -444,8 +456,6 @@ TOOLS_THAT_ASK_FOR_THEMSELVES = frozenset({"run_shell", "edit_file", "github_cli
 MAX_APPROVAL_SUMMARY_CHARS = 20_000
 CARD_FIELDS_FIRST = ("action", "to", "account_id", "uid", "folder", "subject", "schedule", "scheduled_time",
                      "cron_expression", "task_id", "note_id", "memory_id", "id", "endpoint_id", "model")
-HIDDEN_CHARACTER_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"})
-BLANK_LOOKING_LETTERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
 SPACE_CATEGORY = "Zs"
 CARD_LINE_BREAK = "\n"
 
@@ -498,6 +508,7 @@ class ToolContext:
     reason_to_leave_out: Callable[[str], Awaitable[str | None]] | None = None
     ends_reply_with: str = ""
     tells_steps: bool = False
+    asks_before_changes: bool = False
 
     async def emit(self, event: dict) -> None:
         if self.events is not None:
@@ -605,8 +616,11 @@ async def wait_for_approval(ctx: ToolContext, tool: str, shown: str, what: str, 
         return f"error: this account is no longer an admin account, so {what} was not run"
     return refusal_by_rights(tool, True, ctx)
 
+def _asks_before_changes(ctx: ToolContext) -> bool:
+    return has_read_untrusted_content(ctx) or getattr(ctx, "asks_before_changes", False)
+
 async def approve_after_untrusted_content(name: str, arguments: dict, ctx: ToolContext) -> str | None:
-    if not has_read_untrusted_content(ctx) or not changes_state(name, arguments):
+    if not _asks_before_changes(ctx) or not changes_state(name, arguments):
         return None
     shown = _approval_summary(name, arguments)
     if shown is None:

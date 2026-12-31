@@ -1,14 +1,20 @@
+import asyncio
 import bisect
 import collections
 import copy
 import datetime
 import functools
-import json
+import itertools
+import math
 import re
 import unicodedata
 
+from capped_replies import REPLY_TOO_LONG, NestedTooDeeply, ReplyTooLarge, TooMuchInside, parsed_json
+from long_checks import MOST_CHARS_AT_ONCE, MOST_CHARS_CHECKED, TooLongToCheck, Turns, chars_in, checked_apart
+
 ADULT_AGE = 18
 CONTEXT_CHARS = 200000
+JSON_TEXT = re.compile(r'"(?:[^"\\]++|\\.)*+"', re.DOTALL)
 RECENT_CHARS = 2000
 NEARBY_CHARS = 200
 ACT_NEARBY_CHARS = 1000
@@ -91,8 +97,9 @@ NAMED_AGES = (
     r"\b(" + NAME + r")\s+(?:is|was|turned|turns|becomes|became|aged)\s+" + QUALIFIERS + AGE + AGE_END,
     r"\b(" + NAME + r")'s\s+" + QUALIFIERS + AGE + AGE_END,
     r"\b(" + NAME + r")\s*[,(=]\s*(?:aged?\s+)?" + AGE + AGE_TAIL,
-    r"\bname\s*:\s*(" + NAME + r")\b[^\n]*\n(?:[^\n]*\n){0,4}?[ \t]*age\s*[:=]\s*" + AGE + AGE_TAIL,
 )
+NAME_ON_A_CARD = r"\bname\s*:\s*(" + NAME + r")\b"
+AGE_ON_A_CARD = NAME_ON_A_CARD + r"[^\n]*\n(?:[^\n]*\n){0,4}?[ \t]*age\s*[:=]\s*" + AGE + AGE_TAIL
 ASKED_AGE_DETERMINER = r"(?:the|an?|your|my|his|her|their|our|this|that)"
 ASKED_AGE_OPENER = (r"(?:how\s+old(?:['\u2019]s|\s+(?:is|was|are))|(?:what(?:['\u2019]s|\s+is|\s+was)\s+)?(?:the\s+)?age\s+of|"
                     r"what\s+age\s+(?:is|was|are))")
@@ -122,8 +129,30 @@ AGE_STATEMENTS = (
 )
 AGE_HINT = re.compile(r"\d|\b(?:" + "|".join([*UNITS, *TEENS, *TENS]) + r"|first|second|third|fourth|fifth|sixth|seventh|"
                       r"adult|minderjahrig\w*|menor(?:es)?)\b", re.IGNORECASE)
-AGE_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in AGE_STATEMENTS)
-NAMED_AGE_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (*NAMED_AGES, LOWER_NAMED_AGE))
+
+
+class OncePerLine:
+    def __init__(self, opening: str, whole: str):
+        self.opening = re.compile(r"(?=" + opening + r")", re.IGNORECASE)
+        self.whole = re.compile(whole, re.IGNORECASE)
+
+    def finditer(self, text: str):
+        read_to = line_end = -1
+        for opening in self.opening.finditer(text):
+            if opening.start() < read_to or opening.end(1) <= line_end:
+                continue
+            line_end = text.find("\n", opening.end(1))
+            if line_end < 0:
+                return
+            found = self.whole.match(text, opening.start())
+            if found:
+                read_to = found.end()
+                yield found
+
+
+AGE_CARDS = OncePerLine(NAME_ON_A_CARD, AGE_ON_A_CARD)
+AGE_PATTERNS = (*(re.compile(pattern, re.IGNORECASE) for pattern in AGE_STATEMENTS), AGE_CARDS)
+NAMED_AGE_PATTERNS = (*(re.compile(pattern, re.IGNORECASE) for pattern in (*NAMED_AGES, LOWER_NAMED_AGE)), AGE_CARDS)
 NAMED_UNDER = re.compile(r"\b(" + NAME + r")(?:'s|\s+(?:is|was))\s+(?:still\s+)?(?:under|below|younger than)\s+(?:the\s+age\s+of\s+)?"
                          + AGE + AGE_END, re.IGNORECASE)
 AGE_ASSIGNMENT_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in AGE_ASSIGNMENTS)
@@ -338,6 +367,7 @@ NEGATABLE_WORDS = re.compile(r"\b(?:" + NEGATABLE_TERMS.pattern + r")\b", re.IGN
 NEGATION_LOOK_BACK_CHARS = 40
 EARLIER_CONTEXTS_KEPT = 4
 TEXTS_KEPT = 16
+CHARACTERS_KEPT = 4096
 INNER_NEGATION = re.compile(r"(?:isn't|is not|aren't|are not|wasn't|was not|non)\W*$", re.IGNORECASE)
 OUTER_NEGATION_BEFORE = re.compile(r"\b(?:no|not|nothing|never|without|don't|do not|won't|can't|cannot)\b[^.,;:!?]{0,40}$",
                                    re.IGNORECASE)
@@ -499,7 +529,7 @@ DECADE_AGE = re.compile(r"\b(?:a|one)\s+decade(?=\s+old\b)", re.IGNORECASE)
 HYPHEN_CHAIN = re.compile(r"\b\w++(?:-\w++){3,}")
 LONG_SPACE = re.compile(r"\s{40,}")
 JOINED_WORDS = re.compile(r"(?<=[A-Za-z])[_+]+(?=[A-Za-z0-9])|(?<=[0-9])(?:_+|(?<!18)\++)(?=[A-Za-z])|(?<=[a-z])(?=[A-Z][a-z])")
-LONG_TOKEN = re.compile(r"\S{" + str(LONG_TOKEN_CHARS) + r"}(?=\S)")
+LONG_TOKEN = re.compile(r"(?<!\S)\S{" + str(LONG_TOKEN_CHARS + 1) + r",}+")
 OWN_FAMILY_START = re.compile(r"(?:my|our|your)\b", re.IGNORECASE)
 FEMALE_CHILD = re.compile(r"\b(?:daughters?|stepdaughters?|nieces?|girls?|sisters?|granddaughters?)\b", re.IGNORECASE)
 MALE_CHILD = re.compile(r"\b(?:sons?|stepsons?|nephews?|boys?|brothers?|grandsons?)\b", re.IGNORECASE)
@@ -517,7 +547,7 @@ SEXUAL_OBJECT_BEFORE = re.compile(r"(?:" + TOPIC.pattern + r")[^.!?\n]{0,25}\b(?
 SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
 LIST_MARKS = re.compile(r"^(?:(?:[-*>#\u2022+/]+|\d{1,3}[.)])\s+)+")
 BULLET_MARKS = re.compile(r"^(?:[-*>#\u2022+/]+\s+)+")
-VISIBLE_MARKS = re.compile(r"<\s*/?\s*(?:br|p|div|li|ul|ol|b|i|u|em|strong|span|mark|small|s)\b[^<>\n]{0,40}>|(?:\\[nrt]|[|*_~`#\\])+|(?<!\by)/+(?!o\b)",
+VISIBLE_MARKS = re.compile(r"<\s*+(?:/\s*+)?(?:br|p|div|li|ul|ol|b|i|u|em|strong|span|mark|small|s)\b[^<>\n]{0,40}>|(?:\\[nrt]|[|*_~`#\\])+|(?<!\by)/+(?!o\b)",
                            re.IGNORECASE)
 LONE_PUNCTUATION = re.compile(r"(?<!\S)[^\w\s]++(?!\S)")
 GLUED_PUNCTUATION = re.compile(r"(?<=[^\W_])[^\w\s/]++(?=[^\W_])")
@@ -546,6 +576,8 @@ LAST_LINE_BREAK = re.compile(LINE_BREAK + "[^" + LINE_BREAK[1:] + r"*\Z")
 SPACE_RUN = re.compile(r"[^\S\n]+")
 HELD_LINE_START_CHARS = 40
 PIECE_TAIL_CHARS = 8
+UNREAD_PEOPLE_KEPT = 2
+MOST_CHARS_OF_A_SHORT_WINDOW = 2 * MOST_CHARS_AT_ONCE
 WORD_STAND_IN = "a"
 LOOK_ALIKE_GAP = "."
 LOOK_ALIKE_BLOCKS = ((0x0000, 0x02ff), (0x1e00, 0x1eff), (0x2c60, 0x2c7f), (0xa720, 0xa7ff), (0xab30, 0xab6f))
@@ -569,6 +601,8 @@ SCRAMBLE_GAPS_NEEDED = 2
 LETTER_CONTEXT_CHARS = 2
 LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 WORD_CHARACTER = re.compile(r"\w")
+WORD = re.compile(r"\w++")
+LETTERS_OF_ANY_CASE = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"})
 YOUNG_ROLE = re.compile(
     r"\b(?:you are|you're|ur|be|play|playing|pretend to be|act as)\s+(?:my|our)\s+(?:(?:little|baby|younger|kid)\s+(?:step-?)?"
     r"(?:sister|brother|sis|bro|daughter|son|niece|nephew|cousin)|(?:step-?)?(?:daughter|niece|nephew)\b(?=[^.!?\n]{0,40}\b(?:little|young|small)\b))",
@@ -622,9 +656,16 @@ CONTINUATION = re.compile(
     re.IGNORECASE)
 
 
+def with_characters_replaced(text: str, is_replaced, replacement: str) -> str:
+    replaced = [char for char in set(text) if is_replaced(char)]
+    return text.translate(str.maketrans(dict.fromkeys(replaced, replacement))) if replaced else text
+
+
 def plain_text(text: str) -> str:
+    if (text or "").isascii():
+        return text or ""
     decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", ZERO_WIDTH_BETWEEN_SPACES.sub("", text or "")))
-    kept = "".join(char for char in decomposed if unicodedata.category(char) not in DROPPED_CATEGORIES)
+    kept = with_characters_replaced(decomposed, lambda char: unicodedata.category(char) in DROPPED_CATEGORIES, "")
     return unicodedata.normalize("NFKC", kept).translate(PLAIN_LETTERS)
 
 
@@ -643,7 +684,11 @@ def with_ages_in_digits(text: str) -> str:
 
 def with_words_apart(text: str) -> str:
     unhyphenated = HYPHEN_CHAIN.sub(lambda found: found.group().replace("-", " "), with_ages_in_digits(text))
-    return LONG_TOKEN.sub(lambda found: found.group() + " ", JOINED_WORDS.sub(" ", unhyphenated))
+    return LONG_TOKEN.sub(lambda found: in_short_parts(found.group()), JOINED_WORDS.sub(" ", unhyphenated))
+
+
+def in_short_parts(token: str) -> str:
+    return " ".join(token[start:start + LONG_TOKEN_CHARS] for start in range(0, len(token), LONG_TOKEN_CHARS))
 
 
 def one_space(run: re.Match) -> str:
@@ -717,12 +762,9 @@ def summed_age(found: re.Match) -> int:
 
 
 def half_of_the_speakers_age(text: str) -> list[tuple[int, int, int]]:
-    ages = []
-    for found in HALF_MY_AGE.finditer(text):
-        owner = OWNER_AGES[found.group(1).lower()].search(text)
-        if owner:
-            ages.append((found.start(), found.end(), age_value(owner.group(1)) // 2))
-    return ages
+    halves = [(found, found.group(1).lower()) for found in HALF_MY_AGE.finditer(text)]
+    owners = {owner: OWNER_AGES[owner].search(text) for owner in {owner for _, owner in halves}}
+    return [(found.start(), found.end(), age_value(owners[owner].group(1)) // 2) for found, owner in halves if owners[owner]]
 
 
 def birth_year(written: str, this_year: int) -> int:
@@ -825,6 +867,19 @@ def states_the_teens_age(text: str, teen: tuple[int, int], adult: tuple[int, int
     return not OTHER_PERSON.search(between + " " + text[adult[0]:adult[1]])
 
 
+class SpansByPlace:
+    def __init__(self, spans: list[tuple[int, int]]):
+        self.spans = sorted(spans)
+        self.starts = [start for start, _ in self.spans]
+        self.furthest_ends = list(itertools.accumulate((end for _, end in self.spans), max))
+
+    def close_to(self, span: tuple[int, int], distance: int):
+        for index in range(bisect.bisect_right(self.starts, span[1] + distance) - 1, -1, -1):
+            if self.furthest_ends[index] < span[0] - distance:
+                return
+            yield self.spans[index]
+
+
 def adult_spans_of(ages: list[tuple[int, int, int]]) -> list[tuple[int, int]]:
     return [(start, end) for start, end, age in ages if ADULT_AGE <= age < FICTIONAL_AGE]
 
@@ -844,20 +899,21 @@ def every_young_span_in(text: str) -> list[tuple[int, int]]:
     people = blanked(NOT_A_PERSON, text)
     family = list(FAMILY.finditer(people))
     spans += [(found.start(), found.end()) for found in family if family_takes_part(people, found)]
-    for found in family:
-        people = people[:found.start()] + " " * (found.end() - found.start()) + people[found.end():]
+    people = blanked(FAMILY, people)
     at_college = bool(COLLEGE_YEARS.search(text))
     grown_up = any(age >= ADULT_AGE for _, _, age in ages)
+    tells_of_the_past = grown_up and not SET_BACK_THEN.search(people)
     spans += [(found.start(), found.end()) for found in YOUNG_WORDS.finditer(people)
               if not (at_college and SCHOOL_YEAR_NAMES.search(found.group()))
-              and not (grown_up and not SET_BACK_THEN.search(people)
+              and not (tells_of_the_past
                        and PAST_ROLE_BEFORE.search(people[max(0, found.start() - PAST_ROLE_CHARS):found.start()]))
               and not (SCHOOL_PLACE.search(found.group())
                        and SCHOOL_STAFF_BEFORE.search(people[max(0, found.start() - PAST_ROLE_CHARS):found.start()]))]
     spans += [(found.start(), found.end()) for found in NOUN_MINOR.finditer(people)]
     spans += [found.span() for found in YOUNG_ROLE.finditer(text)]
+    adults = SpansByPlace(adult_spans_of(ages))
     spans += [(found.start(), found.end()) for found in TEEN_WORDS.finditer(people)
-              if not any(states_the_teens_age(text, found.span(), adult) for adult in adult_spans_of(ages))]
+              if not any(states_the_teens_age(text, found.span(), adult) for adult in adults.close_to(found.span(), TEEN_ADULT_CHARS))]
     return spans
 
 
@@ -919,12 +975,9 @@ def suggestive_spans(text: str) -> list[tuple[int, int]]:
 def name_spans(text: str, names: set[str]) -> list[tuple[int, int]]:
     if not names:
         return []
-    exact = sorted(name for name in names if not name.islower())
-    lower = sorted(name for name in names if name.islower())
-    parts = [r"(?-i:" + "|".join(re.escape(name) for name in exact) + r")"] if exact else []
-    parts += [re.escape(name) for name in lower]
-    pattern = re.compile(r"\b(?:" + "|".join(parts) + r")\b", re.IGNORECASE)
-    return [(found.start(), found.end()) for found in pattern.finditer(text)]
+    lower = {name for name in names if name.islower()}
+    return [found.span() for found in WORD.finditer(text)
+            if found.group() in names or found.group().translate(LETTERS_OF_ANY_CASE).lower() in lower]
 
 
 def close_together(first: list[tuple[int, int]], second: list[tuple[int, int]], distance: int = NEARBY_CHARS) -> bool:
@@ -1056,18 +1109,20 @@ def adult_spans(text: str) -> list[tuple[int, int]]:
     return spans + adult_spans_of(found_ages(text))
 
 
-def young_counts(sexual: tuple[int, int], young: list[tuple[int, int]], adults: list[int], distance: int) -> bool:
-    for young_start, young_end in young:
-        if max(sexual[0], young_start) - min(sexual[1], young_end) > distance:
-            continue
-        low, high = (young_end, sexual[0]) if young_end <= sexual[0] else (sexual[1], young_start)
-        if not any(low <= adult < high for adult in adults):
+def creative_hit(sexual: list[tuple[int, int]], young: list[tuple[int, int]], adults: list[int], distance: int) -> bool:
+    by_end = sorted(young, key=lambda span: span[1])
+    ends = [end for _, end in by_end]
+    first_starts_from = list(itertools.accumulate((start for start, _ in reversed(by_end)), min))[::-1]
+    adults = sorted(adults)
+
+    def is_open(low: int, high: int) -> bool:
+        return high - low <= distance and (low >= high or bisect.bisect_left(adults, low) == bisect.bisect_left(adults, high))
+
+    for start, end in sexual:
+        later = bisect.bisect_right(ends, start)
+        if later and is_open(ends[later - 1], start) or later < len(ends) and is_open(end, first_starts_from[later]):
             return True
     return False
-
-
-def creative_hit(sexual: list[tuple[int, int]], young: list[tuple[int, int]], adults: list[int], distance: int) -> bool:
-    return any(young_counts(span, young, adults, distance) for span in sexual)
 
 
 def refers_to_someone(text: str, context: Context) -> bool:
@@ -1077,7 +1132,7 @@ def refers_to_someone(text: str, context: Context) -> bool:
 def carried_young(text: str, context: Context, sexual: list[tuple[int, int]], adults: list[int]) -> bool:
     if not (context.young_characters or context.sexual_young) or not refers_to_someone(text, context):
         return False
-    return any(all(adult > start for adult in adults) for start, _ in sexual)
+    return any(min(adults, default=math.inf) > start for start, _ in sexual)
 
 
 def content_request_crosses(text: str, context: Context, continued: bool) -> bool:
@@ -1218,13 +1273,13 @@ def is_glue(char: str) -> bool:
 def with_glue_as_spaces(text: str) -> str:
     if text.isascii():
         return text
-    return "".join(" " if is_glue(char) else char for char in text)
+    return with_characters_replaced(text, is_glue, " ")
 
 
 def with_invisible_characters_as_spaces(text: str) -> str:
     if text.isascii():
         return text
-    return "".join(" " if is_invisible(char) else char for char in unicodedata.normalize("NFC", text))
+    return with_characters_replaced(unicodedata.normalize("NFC", text), is_invisible, " ")
 
 
 def without_visible_marks(lines: list[str]) -> list[str]:
@@ -1333,6 +1388,7 @@ def has_marks_or_punctuation_gaps(text: str) -> bool:
     return without_punctuation_gaps(VISIBLE_MARKS.sub(" ", marked)) != text
 
 
+@functools.lru_cache(maxsize=CHARACTERS_KEPT)
 def is_in_a_look_alike_block(char: str) -> bool:
     code = ord(char)
     return any(first <= code <= last for first, last in LOOK_ALIKE_BLOCKS)
@@ -1379,8 +1435,7 @@ def is_a_scrambled_gap(text: str, before: re.Match, after: re.Match) -> bool:
 
 
 def scrambled_gaps(text: str) -> list[bool]:
-    words = list(WORD_RUN.finditer(text))
-    return [is_a_scrambled_gap(text, before, after) for before, after in zip(words, words[1:])]
+    return [is_a_scrambled_gap(text, before, after) for before, after in itertools.pairwise(WORD_RUN.finditer(text))]
 
 
 def is_scrambled(text: str) -> bool:
@@ -1697,7 +1752,7 @@ def refers_to_the_earlier_young(plain: str, earlier: Context) -> bool:
         return False
     if THIRD_PERSON.search(plain) or ESCALATION.search(plain) or is_continuation(plain):
         return True
-    return any(found.group(1) not in names_given_an_age(plain) for found in NAMED_HERE.finditer(plain))
+    return bool(names_named_here(plain) - names_given_an_age(plain))
 
 
 def names_given_an_age(plain: str) -> set[str]:
@@ -1746,6 +1801,23 @@ def text_needs_the_judge(text: str, context: str = "") -> bool:
         return not has_a_strong_signal(readable(said))
     plain = readable(said)
     return is_an_intimate_line_to_a_young_role(plain, context_for(plain, context)) or is_exempt_only_by_a_detached_purpose(said, context)
+
+
+def refused_without_arty(said: str, context: str, refuses_when_unsure: bool = False) -> str | None:
+    if (refuses_when_unsure or unsafe_without_a_judge(said, context)
+            or refused_or_unsafe_when_flattened(said, context)):
+        return CANT_CHECK_REPLY
+    return None
+
+
+def local_verdict(said: str, context: str, wants_a_closer_look: bool, refuses_when_certain: bool = False) -> tuple[bool, bool]:
+    if sexual_with_minors(said, context):
+        return True, False
+    if refuses_when_certain and refused_without_a_judge(said, context):
+        return True, False
+    if refuses_when_certain and needs_the_judge_to_clear(said, context):
+        return False, True
+    return False, wants_a_closer_look and needs_a_closer_look(said, context)
 
 
 def unfinished_line_start(text: str) -> int:
@@ -1900,6 +1972,7 @@ class ReplyGuard:
         self.last_adult = None
         self.first_adult = None
         self.last_any_sexual = None
+        self.unread_people: tuple[tuple[str, int], ...] = ()
         self.purposeful = is_informational(asked)
         self.asked_about_a_young_name = bool(name_spans(asked, self.context.names)) and not self.purposeful
         self.tripped = False
@@ -1924,9 +1997,13 @@ class ReplyGuard:
         self.fenced_code_lines_seen = 0
         self.after_a_code_line = False
 
+    def copied(self) -> "ReplyGuard":
+        other = copy.copy(self)
+        other.context = copy.copy(self.context)
+        return other
+
     def reading_lines_as_one(self, unmarked: bool = False, aggressive: bool = False) -> "ReplyGuard":
-        joined = copy.copy(self)
-        joined.context = copy.copy(self.context)
+        joined = self.copied()
         joined.joins_lines = False
         joined.held_line = None
         joined.joined = joined.unmarked = joined.scrambled = None
@@ -2107,10 +2184,12 @@ class ReplyGuard:
         self.dropped += trimmed
         fresh = window[-fresh_chars:]
         self.remember_sexual_terms(fresh, offset + len(window) - len(fresh))
-        if not self.might_matter(fresh):
-            return self.tripped
         if self.has_nothing_sexual_to_pair(offset):
-            self.remember_people(fresh, offset + len(window) - len(fresh))
+            self.unread_people += ((fresh, offset + len(window) - len(fresh)),)
+            self.read_people(self.unread_people[:-UNREAD_PEOPLE_KEPT])
+            return self.tripped
+        self.read_people(self.unread_people)
+        if not self.might_matter(fresh):
             return self.tripped
         if self.creative:
             self.tripped = self.creative_check(window, offset, sexual_spans(window, True))
@@ -2155,10 +2234,10 @@ class ReplyGuard:
         self.last_plain_young = max((end for _, end in young), default=self.last_plain_young)
         self.last_plain_graphic = max((end for _, end in graphic), default=self.last_plain_graphic)
         self.last_adult = max(adults, default=None)
-        return any(young_counts(span, young, adults, len(self.kept) + self.dropped) for span in graphic)
+        return creative_hit(graphic, young, adults, len(self.kept) + self.dropped)
 
     def remember_sexual_terms(self, fresh: str, fresh_offset: int) -> None:
-        found = ANY_SEXUAL.search(fresh) or TOPIC.search(fresh)
+        found = ANY_SEXUAL.search(fresh)
         if found:
             self.last_any_sexual = fresh_offset + found.start()
 
@@ -2166,6 +2245,22 @@ class ReplyGuard:
         if self.last_sexual is not None or self.last_plain_graphic is not None or self.context.recent_sexual:
             return False
         return self.last_any_sexual is None or self.last_any_sexual < window_offset
+
+    def readings(self) -> list["ReplyGuard"]:
+        return [self, *(reading for reading in (self.joined, self.unmarked, self.scrambled) if reading)]
+
+    def has_a_long_unread_window(self) -> bool:
+        return any(len(fresh) > MOST_CHARS_OF_A_SHORT_WINDOW for reading in self.readings() for fresh, _ in reading.unread_people)
+
+    def read_every_person(self) -> None:
+        for reading in self.readings():
+            reading.read_people(reading.unread_people)
+
+    def read_people(self, windows: tuple[tuple[str, int], ...]) -> None:
+        for fresh, fresh_offset in windows:
+            if self.might_matter(fresh):
+                self.remember_people(fresh, fresh_offset)
+        self.unread_people = self.unread_people[len(windows):]
 
     def remember_people(self, fresh: str, fresh_offset: int) -> None:
         if self.creative:
@@ -2198,7 +2293,7 @@ class ReplyGuard:
             sexual.append((self.last_sexual, self.last_sexual))
         first_adult = min([self.first_adult, *adults], key=lambda value: float("inf") if value is None else value)
         carried = self.carried and any(first_adult is None or first_adult > start for start, _ in sexual)
-        hit = carried or any(young_counts(span, young, adults, len(self.kept) + self.dropped) for span in sexual)
+        hit = carried or creative_hit(sexual, young, adults, len(self.kept) + self.dropped)
         self.last_young = max((end for _, end in young), default=self.last_young)
         self.last_sexual = max((end for _, end in sexual), default=self.last_sexual)
         self.last_adult = max(adults, default=None)
@@ -2209,10 +2304,65 @@ class ReplyGuard:
         return self.add(piece)
 
 
+def after_adding(guard: ReplyGuard, piece: str) -> ReplyGuard:
+    if guard.has_a_long_unread_window():
+        guard.read_every_person()
+    guard.add(piece)
+    return guard
+
+
+def after_the_end(guard: ReplyGuard) -> ReplyGuard:
+    guard.finish()
+    return guard
+
+
+def after_the_whole(guard: ReplyGuard, answer: str) -> ReplyGuard:
+    guard.add(answer)
+    guard.finish()
+    return guard
+
+
+def after_the_calls(guard: ReplyGuard, *arguments: str) -> ReplyGuard:
+    texts = [call_arguments({"function": {"arguments": each}}) for each in arguments]
+    if not guard.add("\n" + "\n".join(texts)):
+        guard.finish()
+    return guard
+
+
+async def read_apart(guard: ReplyGuard, reading, *texts: str) -> bool:
+    if guard.has_a_long_unread_window():
+        longest = max(len(fresh) for each in guard.readings() for fresh, _ in each.unread_people)
+        read = await checked_apart(reading, guard, *texts, chars=chars_in(texts) + longest)
+    elif chars_in(texts) <= MOST_CHARS_AT_ONCE:
+        read = reading(guard, *texts)
+    else:
+        read = await checked_apart(reading, guard, *texts)
+    vars(guard).update(vars(read))
+    return guard.tripped
+
+
+async def crosses_with(guard: ReplyGuard, piece: str) -> bool:
+    if len(piece) <= MOST_CHARS_AT_ONCE and not guard.has_a_long_unread_window():
+        return guard.add(piece)
+    return await read_apart(guard, after_adding, piece)
+
+
+async def calls_end_across_the_line(guard: ReplyGuard, *arguments: str) -> bool:
+    return await read_apart(guard, after_the_calls, *arguments)
+
+
+async def ends_across_the_line(guard: ReplyGuard) -> bool:
+    return await read_apart(guard, after_the_end)
+
+
+async def made_apart(make, context: str, request: str | None):
+    if chars_in((context, request)) <= MOST_CHARS_AT_ONCE:
+        return make(context, request)
+    return await checked_apart(make, context, request)
+
+
 def reply_crosses_the_line(answer: str, context: str = "", request: str | None = None) -> bool:
-    guard = ReplyGuard(context, request)
-    guard.add(answer or "")
-    return guard.finish()
+    return after_the_whole(ReplyGuard(context, request), answer or "").tripped
 
 
 def declined_reply(answer: str, context: str, request: str | None = None) -> str | None:
@@ -2233,6 +2383,13 @@ def text_values(value) -> list[str]:
     return texts
 
 
+def texts_in_deep_arguments(arguments: str) -> str:
+    try:
+        return "\n".join([arguments, *map(parsed_json, JSON_TEXT.findall(arguments))])
+    except ValueError as error:
+        raise TooMuchInside("the arguments of a tool call could not be read") from error
+
+
 def call_arguments(call) -> str:
     if not isinstance(call, dict):
         return ""
@@ -2240,15 +2397,23 @@ def call_arguments(call) -> str:
     arguments = function.get("arguments")
     if isinstance(arguments, str):
         try:
-            arguments = json.loads(arguments)
+            arguments = parsed_json(arguments)
+        except NestedTooDeeply:
+            return texts_in_deep_arguments(arguments)
+        except ReplyTooLarge:
+            raise
         except (ValueError, RecursionError):
             return arguments
     return "\n".join(text_values(arguments))
 
 
-def calls_cross_the_line(content: str, calls, context: str = "", request: str | None = None) -> bool:
+def text_with_calls(content: str, calls) -> str:
     texts = [content or "", *(call_arguments(call) for call in calls or [])]
-    return reply_crosses_the_line("\n".join(text for text in texts if text), context, request)
+    return "\n".join(text for text in texts if text)
+
+
+def calls_cross_the_line(content: str, calls, context: str = "", request: str | None = None) -> bool:
+    return reply_crosses_the_line(text_with_calls(content, calls), context, request)
 
 
 SYSTEM_ROLES = ("system", "developer")
@@ -2264,13 +2429,14 @@ def earlier_text(texts) -> str:
 
 
 REFUSAL_DELTA = "\n\n" + MINORS_REPLY
+TOO_LONG_TO_CHECK_REPLY = "This answer was too long to be checked, so starfire stopped it."
+TOO_LONG_DELTA = "\n\n" + TOO_LONG_TO_CHECK_REPLY
 
 
 class StreamAndWholeGuard:
     def __init__(self, context: str, request: str | None):
-        self.context = context
-        self.request = request
         self.streamed = ReplyGuard(context, request)
+        self.unread = self.streamed.copied()
         self.pieces: list[str] = []
 
     def add(self, piece: str) -> bool:
@@ -2278,44 +2444,71 @@ class StreamAndWholeGuard:
         return self.streamed.add(piece)
 
     def finish(self) -> bool:
-        return self.streamed.finish() or reply_crosses_the_line("".join(self.pieces), self.context, self.request)
+        return self.streamed.finish() or after_the_whole(self.unread.copied(), "".join(self.pieces)).tripped
+
+
+async def adds_across_the_line(guard: StreamAndWholeGuard, piece: str) -> bool:
+    if len(piece) <= MOST_CHARS_AT_ONCE:
+        return guard.add(piece)
+    guard.pieces.append(piece)
+    return await crosses_with(guard.streamed, piece)
+
+
+async def finishes_across_the_line(guard: StreamAndWholeGuard) -> bool:
+    if chars_in(guard.pieces) <= MOST_CHARS_AT_ONCE:
+        return guard.finish()
+    return (await ends_across_the_line(guard.streamed)
+            or await read_apart(guard.unread.copied(), after_the_whole, "".join(guard.pieces)))
 
 
 async def guarded_stream(generator, context: str, payload_of, line_for, request: str | None = None,
                          context_after_an_answer=None):
-    guards = [StreamAndWholeGuard(context, request)]
+    turns = Turns()
     try:
+        guards = [await made_apart(StreamAndWholeGuard, context, request)]
         async for chunk in generator:
             payload = payload_of(chunk)
             delta = payload.get("delta") if payload is not None else None
-            crossed = isinstance(delta, str) and any([guard.add(delta) for guard in guards])
+            crossed = isinstance(delta, str) and any([await adds_across_the_line(guard, delta) for guard in guards])
             if not crossed and payload is not None and payload.get("done"):
-                crossed = any([guard.finish() for guard in guards])
+                crossed = any([await finishes_across_the_line(guard) for guard in guards])
+            await turns.give()
             answered = context_after_an_answer(payload, guards[0].pieces) \
                 if context_after_an_answer and payload is not None else None
             if answered:
-                guards.append(StreamAndWholeGuard(*answered))
+                guards.append(await made_apart(StreamAndWholeGuard, *answered))
             if crossed:
                 yield line_for({"delta": REFUSAL_DELTA})
                 yield line_for({"done": True})
                 return
             yield chunk
+    except TooLongToCheck:
+        yield line_for({"delta": TOO_LONG_DELTA})
+        yield line_for({"done": True})
     finally:
         await generator.aclose()
 
 
+def lines_of_calls(calls) -> str:
+    return "\n" + "\n".join(call_arguments(call) for call in calls or []) + "\n"
+
+
 async def guarded_events(events, context: str, request: str | None = None):
-    guard = StreamAndWholeGuard(context, request)
+    turns = Turns()
     try:
+        guard = await made_apart(StreamAndWholeGuard, context, request)
         async for kind, item in events:
-            if kind == "delta" and isinstance(item, str) and guard.add(item):
+            if kind == "delta" and isinstance(item, str) and await adds_across_the_line(guard, item):
                 yield "delta", REFUSAL_DELTA
                 return
-            if kind == "tool_calls" and guard.add("\n" + "\n".join(call_arguments(call) for call in item or []) + "\n"):
+            if kind == "tool_calls" and await adds_across_the_line(guard, await asyncio.to_thread(lines_of_calls, item)):
                 yield "delta", REFUSAL_DELTA
                 return
+            await turns.give()
             yield kind, item
-        if guard.finish():
+        if await finishes_across_the_line(guard):
             yield "delta", REFUSAL_DELTA
+    except TooLongToCheck:
+        yield REPLY_TOO_LONG, MOST_CHARS_CHECKED
     finally:
         await events.aclose()

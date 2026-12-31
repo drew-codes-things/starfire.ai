@@ -72,7 +72,11 @@ AFTER_THE_GATE = {
     "routes.py:_with_system_and_messages": {"body.messages"},
     "thread_routes.py:answer_without_tools": {"leaving.messages"},
 }
-KNOWN = {**THE_STORE, **STAYS_WITH_THE_PERSON, **READ_AGAIN_BESIDE_THE_GATE, **SENT_BY_AN_APP, **AFTER_THE_GATE}
+MADE_UP_QUESTIONS = {
+    "model_checks.py:ask": {"question.messages"},
+}
+KNOWN = {**THE_STORE, **STAYS_WITH_THE_PERSON, **READ_AGAIN_BESIDE_THE_GATE, **SENT_BY_AN_APP, **AFTER_THE_GATE,
+         **MADE_UP_QUESTIONS}
 
 
 def _called(node: ast.AST) -> str:

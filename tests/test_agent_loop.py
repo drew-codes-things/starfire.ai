@@ -177,8 +177,10 @@ def test_a_reply_that_is_stopped_before_its_tool_runs_neither_runs_it_nor_asks_t
 
 def test_cancelling_a_reply_while_its_tool_runs_cancels_the_tool_and_asks_the_model_nothing_more(model, tools):
     tool_was_cancelled = []
+    tool_runs = asyncio.Event()
 
     async def slow(name, arguments, ctx):
+        tool_runs.set()
         try:
             await asyncio.sleep(30)
         except asyncio.CancelledError:
@@ -194,7 +196,7 @@ def test_cancelling_a_reply_while_its_tool_runs_cancels_the_tool_and_asks_the_mo
             return [chunk async for chunk in agent_loop.run_chat_with_tools(
                 "http://model", None, "m", USER_TURN, None, None, set(), {"deep_research"}, admin_context())]
         task = asyncio.ensure_future(consume())
-        await asyncio.sleep(0.05)
+        await tool_runs.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

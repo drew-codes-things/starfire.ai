@@ -30,7 +30,7 @@ EXTRA_BODY = {}
 
 
 @pytest.fixture
-def scripted_model(monkeypatch):
+def scripted_model(monkeypatch, every_model_passed_the_check):
     rounds, closing = [], []
     calls = [[{"id": "c1", "name": "ask_user", "arguments": {"question": QUESTION, "choices": ["red", "blue"]}}]]
 
@@ -522,6 +522,16 @@ def test_a_chat_that_cannot_hold_a_question_is_not_offered_the_tool(app, scripte
         saved = "" if not extra else session_id
         sam.post("/api/chat_stream", json=request_body(endpoint, saved, question, **extra))
     assert "ask_user" not in scripted_model.rounds[0]["tools"]
+
+
+def test_a_model_without_a_check_is_not_offered_the_question(app, scripted_model, no_model_was_checked):
+    endpoint = routes.endpoints.add("https://models.example.com/v1", kind="api-key")
+    with client_for(app) as sam:
+        signed_in(sam, "sam@example.com")
+        session_id, question = chat_with_question(sam)
+        sam.post("/api/chat_stream", json=request_body(endpoint, session_id, question))
+    offered = scripted_model.rounds[0]["tools"]
+    assert "manage_notes" in offered and "ask_user" not in offered
 
 
 def context(**values):

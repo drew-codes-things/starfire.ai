@@ -1,5 +1,5 @@
 const { normalizeAddress, checkStarfire } = require('./address');
-const { applySettingsPatch, saveSettings, withArtyToken } = require('./settings');
+const { applySettingsPatch, saveSettings, withArtyChoice, withArtyToken } = require('./settings');
 const { registerQuickAsk } = require('./shortcut');
 
 function refuse(error) {
@@ -73,18 +73,34 @@ function createSettingsController({ file, initial, globalShortcut, onQuickAsk, s
     return { ok: true, settings: get() };
   }
 
-  function setArtyToken(token, options) {
-    const result = withArtyToken(current, token, options);
-    if (!result.ok) return result;
+  function store(next) {
     try {
-      saveSettings(file, result.settings);
+      saveSettings(file, next);
     } catch (error) {
       return refuse(`Could not save the settings: ${error.message}`);
     }
     const previous = current;
-    current = result.settings;
+    current = next;
     onChange(get(), previous);
     return { ok: true };
+  }
+
+  function setArtyToken(token, options) {
+    const result = withArtyToken(current, token, options);
+    return result.ok ? store(result.settings) : result;
+  }
+
+  function setArtyParts(isOn) {
+    return store({ ...current, artyParts: isOn === true });
+  }
+
+  function setArtyChoice(choice) {
+    const result = withArtyChoice(current, choice);
+    return result.ok ? store(result.settings) : result;
+  }
+
+  function setArtyTold(isShown) {
+    return store({ ...current, artyTold: isShown === true });
   }
 
   async function connect({ address, allowInsecure }) {
@@ -98,7 +114,7 @@ function createSettingsController({ file, initial, globalShortcut, onQuickAsk, s
     return { ok: true, origin: normalized.origin, version: health.version };
   }
 
-  return { get, start, update, connect, setArtyToken, shortcutProblem: () => shortcutProblem };
+  return { get, start, update, connect, setArtyToken, setArtyParts, setArtyChoice, setArtyTold, shortcutProblem: () => shortcutProblem };
 }
 
 module.exports = { createSettingsController };

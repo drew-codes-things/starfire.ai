@@ -24,6 +24,10 @@ grows with the square of the length. Of tests with many texts, those named were 
 | an age in every sentence | growth | 6 s | growth | slow step per piece (spaces) |
 | long marked reply, long streamed reply | growth | 10 s | growth | slow step per piece (`a.`, spaces) |
 | long repeated wrapper request | growth | 2.5 s | growth | slow step |
+| `test_screen_speed.py`: tables, cards, names, families in a long answer | growth | new | growth, each kind | the code before: half an age, cards, teens, a tag without an end |
+| `test_long_checks.py`: other chats go on during a long check | promise | new | processor time between two turns of the server, 0.2 s | the check inside the server |
+| `test_long_check_queue.py`: who waits for whom | promise | new | order, no time | one shared queue; six more rules broken one by one |
+| `test_long_checks_of_app_keys.py`: a key does not wait for somebody else's | promise | new | order, no time | checks without a member |
 | `test_stream_holds.py`: many spaces, long ordinary reply | growth | 2 s | growth | slow step per piece |
 | long encoded-looking line | growth | 1 s | growth | slow step per piece |
 | spaced marks, space runs | growth | 0.05 and 0.1 s | growth, by number and by width | slow step in the search and in the reading |

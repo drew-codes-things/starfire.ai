@@ -1,7 +1,7 @@
 'use strict';
 
 const SETTINGS_TAB_LISTS = {
-  providers: ['endpointList'],
+  providers: ['endpointList', 'modelCheckList'],
   tools: ['mcpServerList'],
   memory: ['memoryList'],
   artymemory: ['artyMemoryList', 'artyRecentList'],
@@ -32,7 +32,7 @@ const SETTINGS_TAB_LOADERS = {
   notes: () => { refreshNoteList(); refreshNoteTemplateList(); },
   automations: () => { refreshTaskEndpointOptions(); refreshTaskList(); refreshTaskRunList(); },
   email: () => { refreshEmailAccountList(); refreshEmailRules(); },
-  providers: () => { refreshEndpointList(); if (currentUser.role === 'admin') refreshAutoModelSettings(); },
+  providers: () => { refreshEndpointList(); refreshModelChecks(); if (currentUser.role === 'admin') refreshAutoModelSettings(); },
   localgen: () => { refreshLocalGen(); },
   hardware: () => { refreshHardware(); refreshOllamaStatus(); },
   accounts: () => { refreshAccounts(); refreshAppKeys(); },

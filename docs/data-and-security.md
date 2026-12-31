@@ -33,6 +33,8 @@
   are encrypted with the same key as `api_keys.json`. It is left out of backups.
 - `data/webhook_deliveries.json` - the last 50 deliveries of each webhook: event, time, tries and result, never what was sent.
 - `data/model_errors.json` - how many calls to each model failed on each of the last 90 days, for Settings → Analytics.
+- `data/model_checks.json` - the result of each [model check](tools.md#the-check): level, time, build and right answers per area,
+  never what a model answered.
 - `data/plugins.json` - the installed [plugins](plugins.md), their order, their switches and the accounts they work for, and
   `data/plugin_problems.json` - the last error of each plugin and how often it failed, never the text of a chat.
 - `data/plugins.last-good.json` - the last good copy of that list, used when `plugins.json` cannot be read.
@@ -58,8 +60,10 @@ requests that need it fail until it is fixed. The answer, a task run's output, a
 and the email AI action all say only "a data file could not be opened; an admin has been told", with no
 file name or path.
 
-A name in `users.json` that holds half of a character (a lone surrogate) is shown with a replacement character until an
-admin renames the account. No account takes such a text any more, and a backup whose accounts hold one is not restored.
+A name in `users.json`, `app_keys.json` or `passkeys.json` that holds half of a character (a lone surrogate) is shown with a
+replacement character until it is renamed. No account takes such a text any more. A backup whose accounts hold one is
+restored and read the same way, unless two accounts, or one in the backup and one here, would then share an id or an
+email address. A passkey or app key damaged anywhere but in its name is not used.
 
 While any of this is the case (a moved-aside copy is still next to a store, a store or login file cannot be opened or read,
 `model_access.json` cannot be read, or files of a deleted channel could not be removed), admins see a warning banner at the top of the chat page naming each
@@ -77,3 +81,18 @@ only uvicorn's access lines are left as they are.
 Back up or delete the whole `data/` directory to reset the app (or use Settings → Data's
 one-click backup/restore, which leaves keys and passwords out); deleting `data/.key` makes any
 stored keys unrecoverable.
+
+## Long answers and the check
+
+Every request and answer is checked for sexual content that involves anyone under 18. Texts of up to 32,000 characters are
+checked in the server. A longer one is read whole by a separate process, so other chats go on. At most four of these run at a
+time: two for texts over 240,000 characters, one place is kept for texts up to 64,000. Short texts go first unless a long one has
+waited, and each member has one long check at a time; what an app sends with a key counts for the owner of the key. An unused
+process ends after a minute, the last one after ten. If they cannot start, the log and the window starfire was started in say so,
+with the reason.
+
+- The most that is checked is 16,777,216 characters, counted with the earlier conversation that the check reads (its last
+  200,000 characters). A check may use 600 seconds of processor time, and 20 minutes in all.
+- Beyond that the answer is refused and never let through unchecked: a chat says "This answer was too long to be checked, so
+  starfire stopped it.", an app gets the error for a reply that was too long.
+- A list of 30,000 files (9.9 MB) took 50 seconds of processor time and 267 MiB of memory on a laptop.

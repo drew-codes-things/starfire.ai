@@ -13,6 +13,7 @@ from urllib.parse import quote
 import httpx
 
 from atomic_io import atomic_write_json, make_folder, open_new_file
+from capped_replies import asked_with_a_cap
 from providers import _detect_provider, build_headers, build_models_url
 from remote_text import with_ordinary_encoding
 
@@ -23,6 +24,7 @@ MAX_BYTES = {"image": 20 * 1024 * 1024, "audio": 300 * 1024 * 1024, "video": 300
 KEEP_SECONDS = 30 * 24 * 3600
 REMOTE_ID_LIFETIME_SECONDS = 20 * 3600
 UPLOAD_TIMEOUT_SECONDS = 300
+UPLOAD_DEADLINE_SECONDS = 3600
 CHUNK_BYTES = 1024 * 1024
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -170,8 +172,9 @@ async def upload_to_endpoint(store: AttachmentStore, attachment: Attachment, bas
                "X-Filename": quote(attachment.name)}
     headers["Content-Length"] = str(attachment.size)
     async with httpx.AsyncClient(timeout=httpx.Timeout(UPLOAD_TIMEOUT_SECONDS, connect=10.0)) as client:
-        response = await client.post(files_url(base_url), headers=headers,
-                                     content=_file_chunks(store.data_path(attachment.id)))
+        response = await asked_with_a_cap(client, "POST", files_url(base_url), headers=headers,
+                                          max_seconds=UPLOAD_DEADLINE_SECONDS,
+                                          content=_file_chunks(store.data_path(attachment.id)))
     if response.status_code in (404, 405):
         raise AttachmentError(f"{label} can't take {attachment.kind} files - send them to Arty instead")
     if response.is_error:

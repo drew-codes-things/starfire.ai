@@ -70,7 +70,7 @@ another machine, set `OLLAMA_BASE_URL` in `.env` to its address and reach it thr
 proxy as ArtyEngine's README describes, since it listens on loopback by default. The **Start
 Ollama** button only appears when an Ollama binary is installed here; with ArtyEngine or a
 remote server, the Hardware tab says the backend runs on its own. ArtyEngine is a separate
-project under its own licence, PolyForm Strict 1.0.0, not starfire's Apache 2.0.
+project, under Apache 2.0 like starfire.
 
 ## Adding a hosted provider
 

@@ -1,7 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
-const { autostartEntry, autostartFilePath, applyAutostart, HIDDEN_FLAG } = require('../src/autostart');
+const { autostartEntry, autostartFilePath, applyAutostart, HIDDEN_FLAG, programPath } = require('../src/autostart');
+const { scratchFolder } = require('./fixtures/artyRig');
+const { startDesktop } = require('./fixtures/desktopRig');
 
 test('the entry starts the app hidden in the tray', () => {
   const entry = autostartEntry({ execPath: '/home/me/Applications/starfire.AppImage' });
@@ -63,4 +66,27 @@ test('on Windows and macOS the login item setting is used', () => {
   applyAutostart({ enabled: true, platform: 'win32', fsImpl, app });
   assert.deepEqual(calls, [{ openAtLogin: true, args: [HIDDEN_FLAG] }]);
   assert.equal(fsImpl.files.size, 0);
+});
+
+test('the program to start is the AppImage, else the launcher beside the real program, else the program itself', () => {
+  const REAL = '/opt/starfire/starfire.bin';
+  const isThere = (file) => file === '/opt/starfire/starfire';
+  assert.equal(programPath({ env: {}, execPath: REAL, isThere }), '/opt/starfire/starfire');
+  assert.equal(programPath({ env: {}, execPath: REAL, isThere: () => false }), REAL);
+  assert.equal(programPath({ env: {}, execPath: '/opt/starfire/starfire', isThere: () => true }), '/opt/starfire/starfire');
+  assert.equal(programPath({ env: { APPIMAGE: '/home/me/starfire.AppImage' }, execPath: REAL, isThere }), '/home/me/starfire.AppImage');
+});
+
+test('an entry of an older version that skips the launcher is repaired at the next start', { skip: process.platform !== 'linux' }, async (t) => {
+  const folder = scratchFolder(t);
+  const launcher = path.join(folder, 'starfire');
+  const entry = path.join(folder, 'autostart', 'starfire-desktop.desktop');
+  fs.mkdirSync(path.dirname(entry));
+  fs.writeFileSync(entry, autostartEntry({ execPath: `${launcher}.bin` }));
+  fs.writeFileSync(launcher, '');
+  const { APPIMAGE, ...env } = process.env;
+  t.mock.property(process, 'env', { ...env, XDG_CONFIG_HOME: folder });
+  t.mock.property(process, 'execPath', `${launcher}.bin`);
+  await startDesktop(t, { userData: folder, settings: { startWithSystem: true } });
+  assert.ok(fs.readFileSync(entry, 'utf8').split('\n').includes(`Exec="${launcher}" ${HIDDEN_FLAG}`));
 });

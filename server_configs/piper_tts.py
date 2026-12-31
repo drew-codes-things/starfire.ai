@@ -7,10 +7,12 @@ import tempfile
 import httpx
 
 from atomic_io import discard_temp_file
+from capped_replies import IDENTITY_ENCODING, asked_with_a_cap, drop_the_body_of_a_redirect, pieces_to_save
 
 VALID_QUALITIES = {"low", "medium", "high"}
 HF_VOICES_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 TIMEOUT = 60.0
+MAX_VOICE_BYTES = 1024 ** 3
 
 def is_installed() -> bool:
     import shutil
@@ -60,14 +62,15 @@ async def pull_voice(voice_name: str, quality: str, dest_dir: str):
     json_path = os.path.join(dest_dir, os.path.basename(json_url))
     tmp_path = onnx_path + ".part"
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None), follow_redirects=True) as client:
-        async with client.stream("GET", onnx_url) as r:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None), follow_redirects=True,
+                                 event_hooks={"response": [drop_the_body_of_a_redirect]}) as client:
+        async with client.stream("GET", onnx_url, headers={"Accept-Encoding": IDENTITY_ENCODING}) as r:
             r.raise_for_status()
             total = int(r.headers["content-length"]) if "content-length" in r.headers else None
             downloaded = 0
             try:
                 with open(tmp_path, "wb") as f:
-                    async for chunk in r.aiter_bytes(chunk_size=1024 * 1024):
+                    async for chunk in pieces_to_save(r, MAX_VOICE_BYTES):
                         f.write(chunk)
                         downloaded += len(chunk)
                         yield downloaded, total
@@ -76,7 +79,7 @@ async def pull_voice(voice_name: str, quality: str, dest_dir: str):
                 raise
         os.replace(tmp_path, onnx_path)
 
-        r = await client.get(json_url)
+        r = await asked_with_a_cap(client, "GET", json_url)
         r.raise_for_status()
         with open(json_path, "wb") as f:
             f.write(r.content)

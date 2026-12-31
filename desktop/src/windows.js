@@ -39,6 +39,11 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
     return tracker ? tracker.consume() : false;
   }
 
+  function consumeSettledGesture(contents) {
+    const tracker = gestures.get(contents);
+    return tracker ? tracker.consumeSettled() : false;
+  }
+
   function localWebPreferences() {
     return secureWebPreferences({ partition: LOCAL_PARTITION, preload: preloadPath });
   }
@@ -145,6 +150,7 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
 
   function showSettings() {
     if (settings) {
+      gestures.get(settings.webContents).cameToFront();
       settings.show();
       settings.focus();
       return;
@@ -160,7 +166,10 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
       webPreferences: localWebPreferences(),
     });
     lockLocalWindow(settings);
-    trackGestures(settings);
+    const tracker = trackGestures(settings);
+    tracker.cameToFront();
+    settings.on('show', tracker.cameToFront);
+    settings.on('focus', tracker.cameToFront);
     settings.removeMenu();
     settings.loadFile(pageUrlFile('settings.html'));
     settings.on('closed', () => { settings = null; });
@@ -264,6 +273,10 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
     return Boolean(main) && contents === main.webContents;
   }
 
+  function isSettingsContents(contents) {
+    return Boolean(settings) && contents === settings.webContents;
+  }
+
   function reloadMain() {
     if (main) main.webContents.reload();
   }
@@ -299,8 +312,10 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
     mainIsHidden,
     mainIsFocused,
     isMainContents,
+    isSettingsContents,
     mainWindow: () => main,
     consumeGesture,
+    consumeSettledGesture,
     reloadMain,
     allWindows,
     isMainVisible: () => !mainIsHidden(),

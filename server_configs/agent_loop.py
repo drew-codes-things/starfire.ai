@@ -15,8 +15,10 @@ import step_log
 import tool_selection
 import user_data
 import work_scope
+from capped_replies import ReplyTooLarge
 from chat_stream import (ARTY_STEPS_KIND, CUT_OFF_KIND, CUT_OFF_NOTE, THINKING_ONLY_NOTE, _sse_line, cut_off_events,
                          stream_chat_once)
+from long_checks import checked_apart
 from mcp_manager import mcp_manager
 from providers import _detect_provider
 
@@ -35,12 +37,20 @@ logger = logging.getLogger(__name__)
 COLLECTED_CUT_OFF_NOTE = "\n\n(This result was cut off at the length limit.)"
 LIVE_CUT_OFF_NOTES = (CUT_OFF_NOTE, THINKING_ONLY_NOTE)
 
-def _calls_cross_the_line(text: str, tool_calls: list[dict], messages: list[dict], written: list[str],
-                          exchanged: list[dict]) -> bool:
+async def _calls_cross_the_line(text: str, tool_calls: list[dict], messages: list[dict], written: list[str],
+                                exchanged: list[dict]) -> bool:
     before_the_answer = [{"role": "assistant", "content": "".join(written)}] if exchanged else []
     conversation = [*messages, *before_the_answer, *exchanged]
-    return content_screen.calls_cross_the_line(text, tool_calls, screen_checks.reply_context(conversation),
-                                               screen_checks.request_of(conversation))
+    said = await asyncio.to_thread(content_screen.text_with_calls, text, tool_calls)
+    return await checked_apart(content_screen.reply_crosses_the_line, said, screen_checks.reply_context(conversation),
+                               screen_checks.request_of(conversation))
+
+async def _refusal_of_the_calls(*judged) -> str | None:
+    try:
+        return content_screen.REFUSAL_DELTA if await _calls_cross_the_line(*judged) else None
+    except ReplyTooLarge as error:
+        logger.warning("tool calls were not run, they could not be checked: %s", error)
+        return content_screen.TOO_LONG_DELTA
 
 def _asked_if_allowed(*request, **settings):
     refusal = work_scope.refusal_to_go_on()
@@ -111,8 +121,9 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
             return
 
         judged_with = list(getattr(ctx, "exchanged", ()))
-        if _calls_cross_the_line(text, tool_calls, messages, written, judged_with):
-            yield _sse_line({"delta": content_screen.REFUSAL_DELTA})
+        refusal_of_the_calls = await _refusal_of_the_calls(text, tool_calls, messages, written, judged_with)
+        if refusal_of_the_calls:
+            yield _sse_line({"delta": refusal_of_the_calls})
             yield _sse_line({"done": True})
             return
 
@@ -138,8 +149,9 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
             exchanged = list(getattr(ctx, "exchanged", ()))
             if exchanged != judged_with:
                 judged_with = exchanged
-                if _calls_cross_the_line(text, tool_calls, messages, written, exchanged):
-                    yield _sse_line({"delta": content_screen.REFUSAL_DELTA})
+                refusal_of_the_calls = await _refusal_of_the_calls(text, tool_calls, messages, written, exchanged)
+                if refusal_of_the_calls:
+                    yield _sse_line({"delta": refusal_of_the_calls})
                     yield _sse_line({"done": True})
                     return
             if selection and call["name"] == tool_selection.LOADER_NAME:

@@ -49,3 +49,10 @@ if (ipcRenderer.sendSync('starfire-web:files') === true) {
     onEvent: (listener) => { ipcRenderer.on('starfire-web:files-event', (event, value) => listener(value)); },
   });
 }
+
+if (ipcRenderer.sendSync('starfire-web:arty') === true) {
+  contextBridge.exposeInMainWorld('starfireDesktopArty', {
+    state: () => ipcRenderer.invoke('starfire-web:arty-state', {}),
+    openSettings: () => ipcRenderer.invoke('starfire-web:arty-settings', {}),
+  });
+}

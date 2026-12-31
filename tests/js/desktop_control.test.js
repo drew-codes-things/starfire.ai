@@ -8,6 +8,7 @@ const path = require('node:path');
 const STATIC = path.join(__dirname, '..', '..', 'static');
 const { CONTROL_FAILURE_REASONS, controlStepText, controlFailureText, runControlStep, desktopControlState, createControlView } = require(path.join(STATIC, 'desktopControlLogic.js'));
 
+const STEP_TABLE = require(path.join(__dirname, '..', '..', 'desktop', 'tests', 'control-steps.json'));
 const SCREEN_CONTROL = { id: 'screen.control', version: 1, available: true };
 const STAGED = { action: 'type', arguments: { text: 'skype', app: 'Discord' } };
 
@@ -99,6 +100,14 @@ test('nothing runs without a good claim', async () => {
   }
 });
 
+test('every step the server and starfire Desktop know is passed on by the page', async () => {
+  for (const action of Object.keys(STEP_TABLE)) {
+    const link = linkFake();
+    await run({ link, api: apiFake({ claim: { action, arguments: {} } }) });
+    assert.deepEqual(link.calls, ['status', ['step', action, {}]], action);
+  }
+});
+
 test('each way a step does not happen gets a clear line and the server is told, so the model can say so', async () => {
   const cases = [
     ['declined', /You said no in Arty, so I did not press ctrl\+k/],
@@ -179,6 +188,9 @@ test('the lines name each step plainly and cut long text', () => {
   assert.equal(controlStepText('done', 'open', { app: 'Discord' }, "Couldn't open Discord: no app by that name."), "Arty answered (open Discord): Couldn't open Discord: no app by that name.");
   assert.equal(controlStepText('done', 'click', { target: 'the search box' }, 'Clicked.'), 'Arty answered (click the search box): Clicked.');
   assert.equal(controlStepText('done', 'click', { x: 10, y: 20 }, ''), 'Arty answered (click at 10, 20): nothing');
+  const intoMail = { from_target: 'report.pdf', to_target: 'the upload box', to_app: 'Mail' };
+  assert.equal(controlStepText('working', 'drag', intoMail), 'Asking Arty to drag from report.pdf to the upload box in Mail on your PC...');
+  assert.equal(controlFailureText('declined', 'drag', { from_x: 0, from_y: 20, to_x: 30, to_y: 40, moves_window: true }, ''), 'You said no in Arty, so I did not move a window by dragging from 0, 20 to 30, 40');
   assert.equal(controlStepText('done', 'scroll', {}, 'one\ntwo'), 'Arty answered (scroll down): one two');
   assert.equal(controlStepText('done', 'type', { text: 'y'.repeat(100) }, 'z'.repeat(200)), `Arty answered (type "${'y'.repeat(57)}..."): ${'z'.repeat(117)}...`);
   assert.ok(![['open', { app: 'Discord' }], ['apps', {}]].some(([action, args]) => controlStepText('done', action, args, 'x').includes('did it')));

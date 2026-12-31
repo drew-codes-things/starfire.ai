@@ -6,6 +6,7 @@ from html import unescape
 
 import httpx
 
+from capped_replies import MAX_SEARCH_PAGE_BYTES, asked_with_a_cap, drop_the_body_of_a_redirect
 from remote_text import with_ordinary_encoding
 
 logger = logging.getLogger(__name__)
@@ -25,9 +26,10 @@ async def search(query: str, max_results: int = 5) -> list[dict]:
     if not query:
         return []
     try:
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-            r = await client.post(
-                "https://html.duckduckgo.com/html/", data={"q": query},
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True,
+                                     event_hooks={"response": [drop_the_body_of_a_redirect]}) as client:
+            r = await asked_with_a_cap(
+                client, "POST", "https://html.duckduckgo.com/html/", max_bytes=MAX_SEARCH_PAGE_BYTES, data={"q": query},
                 headers={"User-Agent": "Mozilla/5.0 (compatible; starfire.ai)"},
             )
         r.raise_for_status()

@@ -14,6 +14,15 @@ const CHANNELS = {
   linkPair: 'starfire:link-pair',
   linkUnpair: 'starfire:link-unpair',
   linkTry: 'starfire:link-try',
+  artyView: 'starfire:arty-view',
+  artySwitch: 'starfire:arty-switch',
+  artyRemove: 'starfire:arty-remove',
+  artyAllow: 'starfire:arty-allow',
+  artyStop: 'starfire:arty-stop',
+  artySetup: 'starfire:arty-setup',
+  artyTest: 'starfire:arty-test',
+  artyRemoveKey: 'starfire:arty-remove-key',
+  artyTold: 'starfire:arty-told',
 };
 const SHOWN_EVENT = 'starfire:shown';
 const KEY_EVENT_FIELDS = ['code', 'ctrlKey', 'altKey', 'shiftKey', 'metaKey'];
@@ -38,7 +47,7 @@ function registerIpc({ ipcMain, controller, isLocalSender, isSettingsSender, act
   }
   function handleFromSettings(channel, handler) {
     ipcMain.handle(channel, async (event, ...args) => {
-      if (!isSettingsSender(event)) throw new Error(`Refused ${channel}: only the settings page uses the Arty Desktop link.`);
+      if (!isSettingsSender(event)) throw new Error(`Refused ${channel}: only the settings page may do that.`);
       return handler(event, ...args);
     });
   }
@@ -63,6 +72,18 @@ function registerIpc({ ipcMain, controller, isLocalSender, isSettingsSender, act
   handleFromSettings(CHANNELS.linkPair, (event, request) => actions.linkPair(asObject(request).code));
   handleFromSettings(CHANNELS.linkUnpair, () => actions.linkUnpair());
   handleFromSettings(CHANNELS.linkTry, (event) => actions.linkTry(event.sender));
+  handleFromSettings(CHANNELS.artyView, () => actions.artyView());
+  handleFromSettings(CHANNELS.artySwitch, (event, isOn) => actions.artySwitch(event.sender, isOn === true));
+  handleFromSettings(CHANNELS.artyRemove, (event) => actions.artyRemove(event.sender));
+  handleFromSettings(CHANNELS.artyAllow, (event, request) => actions.artyAllow(event.sender, asObject(request).use, asObject(request).mode));
+  handleFromSettings(CHANNELS.artyStop, (event, use) => actions.artyStop(use));
+  handleFromSettings(CHANNELS.artySetup, (event, request) => {
+    const { address, voice, key } = asObject(request);
+    return actions.artySetup(event.sender, { address, voice, key });
+  });
+  handleFromSettings(CHANNELS.artyTest, (event) => actions.artyTest(event.sender));
+  handleFromSettings(CHANNELS.artyRemoveKey, (event) => actions.artyRemoveKey(event.sender));
+  handleFromSettings(CHANNELS.artyTold, (event, isShown) => actions.artyTold(isShown === true));
 }
 
 module.exports = { registerIpc, CHANNELS, SHOWN_EVENT, pickKeyEvent };
