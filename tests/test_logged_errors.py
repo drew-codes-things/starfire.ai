@@ -151,7 +151,8 @@ def test_a_web_search_that_cannot_reach_the_search_site_is_logged(monkeypatch, c
     real_client = httpx.AsyncClient
     monkeypatch.setattr(web_search.httpx, "AsyncClient",
                         lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
-    assert asyncio.run(web_search.search("private question")) == []
+    with pytest.raises(web_search.SearchFailed, match=web_search.SITE_NOT_REACHED):
+        asyncio.run(web_search.search("private question"))
     [record] = error_records(caplog)
     assert "connection refused" in record.getMessage()
     assert "private question" not in record.getMessage()
@@ -162,7 +163,8 @@ def test_a_web_search_the_search_site_refuses_is_logged_without_the_query(monkey
     monkeypatch.setattr(web_search.httpx, "AsyncClient",
                         lambda **kwargs: real_client(transport=httpx.MockTransport(lambda request: httpx.Response(429)),
                                                      **kwargs))
-    assert asyncio.run(web_search.search("private question")) == []
+    with pytest.raises(web_search.SearchFailed, match="searching again now will not help"):
+        asyncio.run(web_search.search("private question"))
     [record] = error_records(caplog)
     assert "429" in record.getMessage()
     assert "private question" not in record.getMessage()

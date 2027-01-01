@@ -69,6 +69,7 @@ import project_routes
 import remote_rules
 import role_routes
 import routes
+import search_server_routes
 import security_headers
 import static_files
 import thread_routes
@@ -219,6 +220,7 @@ app.include_router(arty_live.router)
 app.include_router(arty_live.wait_router)
 app.include_router(desktop_updates.router)
 app.include_router(artybox_link.router)
+app.include_router(search_server_routes.router)
 app.include_router(desktop_files.router)
 app.include_router(preview_frame.router)
 addons.install(app)

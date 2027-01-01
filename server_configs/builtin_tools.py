@@ -1215,7 +1215,10 @@ async def _search_web(args: dict, ledger: citations.Ledger) -> str:
     query = args.get("query", "")
     if not query:
         return "error: query is required"
-    results = await web_search.search(query)
+    try:
+        results = await web_search.search(query)
+    except web_search.SearchFailed as failure:
+        return f"error: {failure}"
     if not results:
         return "no results found"
     return json.dumps([

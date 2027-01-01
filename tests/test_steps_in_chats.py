@@ -101,6 +101,19 @@ def test_a_search_for_words_of_the_system_prompt_or_for_the_key_does_not_show_th
     assert "midnight" not in shown_words(told) and "plainwordskey" not in shown_words(told)
 
 
+def test_a_refused_search_is_a_failed_step_and_not_an_empty_one(app, endpoint, model_answers, monkeypatch):
+    async def refused(query, max_results):
+        raise web_search.SearchFailed(web_search.SITE_REFUSES)
+
+    monkeypatch.setattr(web_search, "ask_the_search_site", refused)
+    model_answers["answers"] = [sse(calls("search_web", {"query": "lighthouse"})), sse(says("I could not search."))]
+    client = login(app, "admin@example.com")
+    session_id, told = ask(client, endpoint, enabled_builtin_tools=["search_web"])
+    [searched] = [step for step in saved_reply(client, session_id)["stepList"]["steps"] if step["kind"] == "search"]
+    assert (searched["state"], searched["label"], "results" in searched) == ("failed", "Searching the web", False)
+    assert {"tool_result": {"name": "search_web", "result": f"error: {web_search.SITE_REFUSES}"}} in told
+
+
 def test_a_tool_name_the_model_made_up_is_not_in_the_steps(app, endpoint, model_answers):
     model_answers["answers"] = [sse(calls("mcp__ghost__made_up_words", {})), sse(says("Done."))]
     client = login(app, "admin@example.com")

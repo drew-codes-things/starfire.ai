@@ -160,6 +160,53 @@ test('a step in a folder shows only that it was done or not, never the command',
   assert.doesNotMatch(JSON.stringify(list.steps()), /token|a\.txt/);
 });
 
+test('the finished line says how many steps did not work, also one that was refused', () => {
+  const ended = (...states) => logic.finishedLineText(states.map((state, id) => ({ ...STEP, id, state })), 14000);
+  assert.equal(ended('done', 'stopped'), 'Thought for 14s');
+  assert.equal(ended('done', 'failed'), "Thought for 14s \u00b7 1 step didn't work");
+  assert.equal(ended('refused', 'done', 'failed'), "Thought for 14s \u00b7 2 steps didn't work");
+});
+
+test('a step that stands for more or for no failures of its own is counted so', () => {
+  const { steps } = logic.usableSteps({ steps: [{ ...STEP, state: 'failed' }, { ...STEP, id: 2, state: 'failed', unworked: 0 }, { ...STEP, id: 3, unworked: 4 }] });
+  assert.equal(logic.finishedLineText(steps, 14000), "Thought for 14s \u00b7 5 steps didn't work");
+});
+
+test('what a tool or a folder said is shown with its own step and never kept', () => {
+  const list = listAt({ now: 0 });
+  list.take({ step: { ...STEP, id: 1 } });
+  list.startTool();
+  for (const step of [{ ...STEP, id: 2, state: 'failed' }, { ...STEP, id: 3, kind: 'read', state: 'failed' }]) list.take({ step });
+  list.endTool('no luck');
+  list.startTool();
+  list.take({ step: { ...STEP, id: 4 } });
+  list.endTool('');
+  assert.equal(list.takeFolderStep('Read a.txt (done)'), true);
+  assert.equal(list.takeFolderStep('Waiting for you'), false);
+  assert.deepEqual(list.withWhatWasSaid(list.steps()).map(step => step.said), [undefined, ['no luck'], undefined, undefined, ['Read a.txt']]);
+  assert.doesNotMatch(JSON.stringify(list.record()), /no luck|a\.txt/);
+});
+
+test('past sixty steps the reasons of the joined ones stand together', () => {
+  const list = listAt({ now: 0 });
+  for (let id = 1; id <= 59; id += 1) list.take({ step: { ...STEP, id } });
+  for (const reason of ['first', 'second']) {
+    list.startTool();
+    list.take({ step: { ...STEP, id: 60, label: 'more steps' } });
+    list.endTool(reason);
+  }
+  assert.deepEqual(list.withWhatWasSaid(list.steps()).at(-1).said, ['first', 'second']);
+});
+
+test('steps that said something else keep their own row, and the panel shows the words as text', () => {
+  const failed = said => ({ ...STEP, state: 'failed', said });
+  assert.equal(logic.stepRows([failed(['a']), failed(['b'])]).length, 2);
+  assert.equal(logic.stepRows([failed(['a']), failed(['a'])]).length, 1);
+  const page = newPage();
+  page.load('replyStepsLogic.js', 'replySteps.js');
+  assert.ok(page.stepNode(failed(['<b>no</b>'])).texts().includes('<b>no</b>'));
+});
+
 test('the page asks for the steps, and never sends saved steps back to a model', async () => {
   const page = newPage({ $: () => new PageElement() });
   page.load('chatSend.js');

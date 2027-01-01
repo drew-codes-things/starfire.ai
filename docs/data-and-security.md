@@ -42,6 +42,7 @@
   secret key of this installation (`data/.key`), so without that key no text can be guessed from it. Marks are removed with
   their chat, account or plugin. Restored on another installation, they match nothing.
 - `data/artybox.json` - the address for **Continue in ArtyBox**; non-secret, and every signed-in account that may chat can read it.
+- `data/search_server.json` - the address of your own [search server](tools.md#your-own-search-server); non-secret, only admins can read it.
 - `data/comfyui_config.json` / `data/piper_config.json` / `data/custom_workflows.json` - local
   image/audio/video generation config (see [local generation](media-generation.md)); non-secret, no API keys
   involved.

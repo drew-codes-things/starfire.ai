@@ -138,3 +138,36 @@ test('a failed send leaves another chat that opened meanwhile as it is', async (
   assert.deepEqual(plain(page.messages), other);
   assert.equal(page.puts.length, 1);
 });
+
+function pageWithSteps(steps) {
+  const page = chatPage([QUESTION]);
+  const told = [];
+  const nothing = () => {};
+  page.showLiveSteps = () => ({
+    take: nothing, moveInto: nothing, end: nothing, record: () => steps, startTool: () => told.push('start'), endTool: reason => told.push(reason),
+    takeFolderStep: text => text.endsWith('(done)'),
+  });
+  Object.assign(page, logic, { noteStep: nothing });
+  page.printLine = text => page.printed.push(text);
+  vm.runInContext(/^const EVENTS_FOR_A_SHOWN_CHAT = .*?;$/ms.exec(source)[0], page);
+  vm.runInContext(functionSource('showToolResult'), page);
+  return { page, told };
+}
+
+const TOOL_EVENTS = [
+  { tool_start: 'search_web' }, { tool_result: { name: 'search_web', result: '[]' } },
+  { tool_start: 'mcp__files__write' }, { tool_result: { name: 'mcp__files__write', result: 'error: disk full' } },
+  { folder_step: 'Read a.txt (done)' }, { folder_step: 'Waiting for you' }, { delta: 'x' }, { done: true }];
+
+test('with steps above the reply no line says that a tool was called or done, and the steps get the reason of a failure', async () => {
+  const { page, told } = pageWithSteps({ ms: 1, steps: [] });
+  await streamed(page, TOOL_EVENTS);
+  assert.deepEqual(page.printed, ['\u00bb Waiting for you']);
+  assert.deepEqual(told, ['start', '', 'start', 'disk full']);
+});
+
+test('a reply asked for by an older page tells no steps and keeps its lines', async () => {
+  const { page } = pageWithSteps(null);
+  await streamed(page, TOOL_EVENTS);
+  assert.deepEqual(page.printed, ['\u00bb calling search_web\u2026', '\u00bb search_web done', '\u00bb calling write\u2026', '\u00bb write failed: disk full', '\u00bb Waiting for you']);
+});

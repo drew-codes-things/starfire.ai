@@ -47,6 +47,7 @@ OLD_REFUSED_IN_THE_HANDLER = {
 }
 NEW_ROUTES = {"GET /api/roles", "POST /api/roles", "PATCH /api/roles/{role_id}", "DELETE /api/roles/{role_id}",
               "PATCH /api/app-keys/{key_id}", "POST /api/roles/repair", "PUT /api/artybox",
+              "GET /api/search-server", "PUT /api/search-server", "POST /api/search-server/test",
               "GET /api/webhooks", "POST /api/webhooks", "PATCH /api/webhooks/{webhook_id}",
               "DELETE /api/webhooks/{webhook_id}", "POST /api/webhooks/{webhook_id}/secret",
               "POST /api/webhooks/{webhook_id}/test", "GET /api/webhooks/{webhook_id}/deliveries",

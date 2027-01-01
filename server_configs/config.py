@@ -128,6 +128,7 @@ class AppConfig(BaseSettings):
     image_service_url: str = ""
     image_service_key_file: str = ""
     image_service_model: str = "image-service"
+    searxng_url: str = ""
 
     def own_tools_patterns(self) -> list[str]:
         return [p.strip() for p in self.own_tools_models.split(",") if p.strip()]

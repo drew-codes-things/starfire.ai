@@ -32,7 +32,7 @@ const SETTINGS_TAB_LOADERS = {
   notes: () => { refreshNoteList(); refreshNoteTemplateList(); },
   automations: () => { refreshTaskEndpointOptions(); refreshTaskList(); refreshTaskRunList(); },
   email: () => { refreshEmailAccountList(); refreshEmailRules(); },
-  providers: () => { refreshEndpointList(); refreshModelChecks(); if (currentUser.role === 'admin') refreshAutoModelSettings(); },
+  providers: () => { refreshEndpointList(); refreshModelChecks(); if (currentUser.role === 'admin') { refreshAutoModelSettings(); refreshSearchServer(); } },
   localgen: () => { refreshLocalGen(); },
   hardware: () => { refreshHardware(); refreshOllamaStatus(); },
   accounts: () => { refreshAccounts(); refreshAppKeys(); },

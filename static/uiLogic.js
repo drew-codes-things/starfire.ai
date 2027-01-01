@@ -515,12 +515,15 @@ function toolOutcome(result) {
   return { state: blocked ? 'blocked' : 'failed', reason };
 }
 
+function shortReason(reason) {
+  return reason.length > TOOL_REASON_CHARS ? reason.slice(0, TOOL_REASON_CHARS) + '…' : reason;
+}
+
 function toolOutcomeLine(name, result) {
   const { state, reason } = toolOutcome(result);
   const tool = shortToolName(name);
   if (state === 'done') return { text: `» ${tool} done`, cls: 'info' };
-  const shown = reason.length > TOOL_REASON_CHARS ? reason.slice(0, TOOL_REASON_CHARS) + '…' : reason;
-  return { text: `» ${tool} ${state}: ${shown}`, cls: 'err' };
+  return { text: `» ${tool} ${state}: ${shortReason(reason)}`, cls: 'err' };
 }
 
 function modelAccessSummary(models) {
@@ -1040,7 +1043,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     attachedFileBlock, dataProblemsText, existingMailRuleQuestion, confirmRuleForExistingMail,
     persistedChoice,
-    isLocalMediaUrl, isCodeLanguageClass, toolOutcome, toolOutcomeLine, CUT_OFF_NOTE, THINKING_ONLY_NOTE, withoutCutOffNote, isCutOffNote, sentSeconds,
+    isLocalMediaUrl, isCodeLanguageClass, toolOutcome, toolOutcomeLine, shortReason, CUT_OFF_NOTE, THINKING_ONLY_NOTE, withoutCutOffNote, isCutOffNote, sentSeconds,
     modelAccessSummary, OFFLINE_WORD, isOfflineModel, withoutOffline, offlineTooltip, offlineNotice, sameModelSet,
     groupModelsByConnection, REMOTE_SECTION, splitByRemote, accessSections, accessMatchesSearch, ticksFromAccess, modelListToSave, modelAccessCount,
     accessBoxState, accessModelTags, toggleModelTick, switchEverything, droppedRestrictedNote, keptControlsShown, selectShown,

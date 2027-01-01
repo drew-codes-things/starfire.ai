@@ -501,6 +501,17 @@
             </div>
 
             <div class="settings-card admin-only">
+              <h3>Web search</h3>
+              <p class="settings-hint">The address of your own SearXNG server, which is then asked first. Its settings.yml must list json under search.formats. Leave it empty to use the public search site, or the address in SEARXNG_URL if there is one. Test tries the address as typed, without saving it.</p>
+              <div class="settings-row">
+                <input id="searchServerAddress" type="url" aria-label="Search server address" placeholder="https://search.example" autocomplete="off" spellcheck="false" />
+                <button type="button" class="btn send" id="saveSearchServerBtn">Save</button>
+                <button type="button" class="btn ghost" id="testSearchServerBtn">Test</button>
+              </div>
+              <p class="settings-hint" id="searchServerResult" role="status"></p>
+            </div>
+
+            <div class="settings-card admin-only">
               <h3>Arty Auto</h3>
               <p class="settings-hint">The default model answers everyday messages and is the main model starfire keeps loaded; code goes to the coding model, pictures to the default model when it can see them (otherwise the vision model), and reminders, phone and home tasks to the agent. A role left on automatic only ever uses a model at home, never a remote connection; accounts only ever get models they are allowed to use.</p>
               <div id="autoModelRoles"></div>
@@ -1690,6 +1701,7 @@
   <script src="settingsNotes.js"></script>
   <script src="settingsModelAccess.js"></script>
   <script src="settingsSystem.js"></script>
+  <script src="settingsSearchServer.js"></script>
   <script src="settingsChannels.js"></script>
   <script src="compare.js"></script>
   <script src="palette.js"></script>

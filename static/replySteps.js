@@ -61,6 +61,7 @@ function stepNode(step, folded = new Set()) {
   item.append(head);
   if (step.now) item.append(stepsNode('div', 'step-detail', step.now.label));
   if (step.detail) item.append(stepsNode('div', 'step-detail', step.detail));
+  for (const words of step.said || []) item.append(stepsNode('div', 'step-detail', words));
   if (pages) item.append(pages);
   return item;
 }
@@ -230,13 +231,13 @@ function stepsButtonOf(index) {
 function showSavedSteps(row, content, raw) {
   const saved = usableSteps(raw);
   if (!saved.steps.length) return;
-  const line = stepsLineFor(() => saved.steps, thoughtForText(saved.ms), () => stepsButtonOf(content.dataset.msgIndex));
+  const line = stepsLineFor(() => saved.steps, finishedLineText(saved.steps, saved.ms), () => stepsButtonOf(content.dataset.msgIndex));
   row.insertBefore(line.button, content);
 }
 
 function showLiveSteps(output, index, earlierMs = 0, isArty = () => false, redrawn = () => stepsButtonOf(index)) {
   const list = createStepList({ now: () => performance.now(), earlierMs });
-  const line = stepsLineFor(list.steps, THINKING_TEXT, redrawn);
+  const line = stepsLineFor(() => list.withWhatWasSaid(list.steps()), THINKING_TEXT, redrawn);
   line.button.classList.add('running');
   const seconds = stepsNode('span', 'steps-seconds');
   seconds.setAttribute('aria-hidden', 'true');
@@ -273,7 +274,13 @@ function showLiveSteps(output, index, earlierMs = 0, isArty = () => false, redra
   };
   return {
     take(event) { list.take(event); nameRunningStep(); redraw(); },
-    takeFolderStep(text) { list.takeFolderStep(text); redraw(); },
+    takeFolderStep(text) {
+      const isTaken = list.takeFolderStep(text);
+      redraw();
+      return isTaken;
+    },
+    startTool: list.startTool,
+    endTool(reason) { list.endTool(reason); redraw(); },
     moveInto(row, content) {
       const hadFocus = document.activeElement === line.button;
       row.insertBefore(line.button, content);
@@ -286,14 +293,15 @@ function showLiveSteps(output, index, earlierMs = 0, isArty = () => false, redra
     end() {
       stopTimers();
       const kept = list.record();
-      if (!kept || !line.button.closest('.line-row, .compare-column')) {
+      const hasPlace = line.button.closest('.line-row, .compare-column') || (line.button.isConnected && list.ranTools());
+      if (!kept || !hasPlace) {
         line.button.remove();
         return;
       }
-      line.steps = () => kept.steps;
+      line.steps = () => list.withWhatWasSaid(kept.steps);
       line.button.classList.remove('running');
       seconds.remove();
-      line.words.textContent = thoughtForText(kept.ms);
+      line.words.textContent = finishedLineText(kept.steps, kept.ms);
       redraw();
     },
   };

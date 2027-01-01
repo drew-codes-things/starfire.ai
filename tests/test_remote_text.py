@@ -214,6 +214,7 @@ def test_a_wide_streamed_reply_is_read_however_it_is_cut_up(charset, mark, form,
 
 @pytest.mark.parametrize("body", [b"", b"\xff", b"a\0b"])
 @pytest.mark.parametrize("charset", ["utf-16", "utf-32"])
-def test_a_wide_page_that_breaks_off_does_not_raise(monkeypatch, body, charset):
+def test_a_wide_page_that_breaks_off_is_told_as_a_page_without_results(monkeypatch, body, charset):
     answering(monkeypatch, body, charset)
-    assert asyncio.run(web_search.search("x")) == []
+    with pytest.raises(web_search.SearchFailed):
+        asyncio.run(web_search.search("x"))

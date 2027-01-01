@@ -83,7 +83,11 @@ with the seconds the reply has taken so far. Select it to open
 **Summary**, a timeline with each step in order: what starfire is working on, a web search with the words searched and the
 pages found, a page that was read with its site, a file that was changed or made with its name, a connected tool with its
 name, a look in your notes, mail or memory. On the finished reply the line says
-**Thought for 14s**, and it is there again when you open the chat later.
+**Thought for 14s**, and it is there again when you open the chat later. When steps failed or were refused it says so, such as
+**Thought for 14s · 1 step didn't work**.
+
+There are no separate lines in the chat for a tool that is called or done. The Summary gives the reason why a tool failed for as long
+as the reply stays on the page; the reason is not saved.
 
 The pages of a search are cards that fold with the arrow beside the step. A step that failed is red, and the step that runs has a red
 dot. Steps in a row with the same words and nothing to open are one row that says how many times, with their seconds added up. On a phone the Summary
@@ -103,7 +107,8 @@ but words that Arty takes back leave at once. With no such step it says **Thinki
 - A reply keeps at most 60 steps and 12,000 characters of them; the last line then says how many more there were and how many did not
   work, and names the one that runs now. A saved chat keeps at most 2,000 steps, those of its newest replies first. They are saved with the reply, are in the JSON export, and go when
   the reply or the chat is deleted. An import leaves them out. Only the account that owns the chat can read them.
-- Work in a folder through starfire Desktop shows only whether each step was done. The names are in the lines of the chat.
+- Work in a folder through starfire Desktop saves only whether each step was done. The Summary shows the names until the chat is opened
+  again. A note from the app, such as one that it waits for your answer, is a line in the chat.
 - **New chat** during a reply frees the box to write in. The reply goes on and is saved in its own chat, where you can open it
   again; in a temporary chat or a side chat it ends. Work in a folder ends too, because leaving a saved chat closes its folder:
   what was written by then is kept in that chat, marked as stopped. While **Continue this reply** writes, the box stays busy

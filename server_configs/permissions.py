@@ -240,7 +240,7 @@ ROUTES_BY_NEED = {
         "GET /api/browse-dir", "POST /api/mcp/servers", "PATCH /api/mcp/servers/{server_id}",
         "DELETE /api/mcp/servers/{server_id}", "POST /api/mcp/servers/sign-in", "GET /api/admin/data-problems",
         "GET /api/auto-model", "PUT /api/auto-model", "PUT /api/approval-policy",
-        "PUT /api/artybox",
+        "PUT /api/artybox", "GET /api/search-server", "PUT /api/search-server", "POST /api/search-server/test",
         "POST /api/pending-edits/{edit_id}/approve", "POST /api/screen-looks/{request_id}/claim",
         "POST /api/screen-looks/{request_id}/result", "POST /api/control-steps/{request_id}/claim",
         "POST /api/control-steps/{request_id}/result", "POST /api/browser-opens/{request_id}/claim",

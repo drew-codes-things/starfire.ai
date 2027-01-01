@@ -69,8 +69,10 @@ plain URL.
 The same Tools tab also has several built-in (non-MCP) tools - see [Memory, knowledge and notes](memory-knowledge-notes.md),
 [Automations](automations.md) and [Email](email.md) for most of them, plus:
 
-- **Search the web** - a single no-API-key backend (DuckDuckGo's HTML results page); see
-  `server_configs/web_search.py`. Swapping in a proper provider later is a one-function change.
+- **Search the web** - your own SearXNG server when one is set, else DuckDuckGo's HTML results page, both without an API
+  key. The model is told which of three things happened: nothing was found, the site refuses or wants a check that a person is
+  there (searching again won't help), or it could not be reached. starfire never tries to get past such a check. See
+  [your own search server](#your-own-search-server).
 - **Find images on the web** - DuckDuckGo image search (no API key). The model asks for a
   picture of something, the top usable result is downloaded on the server (images only, 15 MB
   cap, no private addresses) and stored with the other generated files, then shown in the chat
@@ -90,6 +92,30 @@ The same Tools tab also has several built-in (non-MCP) tools - see [Memory, know
   in the same conversation - a tool the agent can call is reachable by prompt injection, and
   once a turn has read untrusted content, shell commands wait for an approval card even when approval is off. `ssh host 'command'` through this same tool
   covers SSH; there's no separate SSH-specific tool.
+
+## Your own search server
+
+Under **Settings > Connections > Web search** an admin enters the address of a [SearXNG](https://docs.searxng.org) server, such as
+`http://search.example:8888`; `SEARXNG_URL` does the same from the environment, and the setting wins. Private addresses are
+allowed. **Search the web** and **Deep research** then ask that server first. Finding images does not use it.
+
+On the computer that runs SearXNG, its `settings.yml` must allow JSON, which is off by default, or it answers 403:
+
+```yaml
+search:
+  formats:
+    - html
+    - json
+```
+
+Restart SearXNG afterwards. It must listen on an address starfire can reach, not only on its own `127.0.0.1`, and if its `limiter`
+is on, it must let starfire through.
+
+- **Test** searches for one fixed word with the address as typed and says how many results came back or what failed. With an empty
+  field it tries the address from `SEARXNG_URL`, or the public search site if there is none.
+- starfire asks `GET <address>/search?q=...&format=json`, waits at most 8 seconds, reads at most 2 MB and follows no redirect.
+- When the server fails, or finds nothing while search engines it asks did not answer, the public search site is asked instead and
+  the reason is in starfire's log. The search words then go to that site.
 
 ## Deep research and GitHub
 

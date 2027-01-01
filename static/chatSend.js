@@ -360,7 +360,7 @@ async function readReplyFrames(reader, onEvent) {
   }
 }
 
-function showToolResult(toolResult) {
+function showToolResult(toolResult, liveSteps) {
   const toolName = toolResult.name;
   if (toolName === 'ask_user') return;
   if (toolResult.failure) {
@@ -373,6 +373,8 @@ function showToolResult(toolResult) {
     renderGeneratedVideoCard(toolResult.result);
   } else if (toolName === 'run_shell') {
     renderShellResultCard(toolResult.result);
+  } else if (liveSteps.record()) {
+    liveSteps.endTool(shortReason(toolOutcome(toolResult.result).reason));
   } else {
     const outcome = toolOutcomeLine(toolName, toolResult.result);
     printLine(outcome.text, outcome.cls);
@@ -512,14 +514,14 @@ async function streamReply({ turn, chat = openChat(), model, aiIdx, startsNewCha
     } else if (obj.tool_start) {
       noteStep(replyMeter);
       followMeter();
-      printLine('» calling ' + obj.tool_start.replace(/^mcp__[^_]+__/, '') + '…', 'info');
+      if (liveSteps.record()) liveSteps.startTool();
+      else printLine('» calling ' + obj.tool_start.replace(/^mcp__[^_]+__/, '') + '…', 'info');
     } else if (obj.step || obj.steps) {
       liveSteps.take(obj);
     } else if (obj.folder_step) {
-      liveSteps.takeFolderStep(obj.folder_step);
-      if (isShown(chat)) printLine('» ' + obj.folder_step, 'info');
+      if (!liveSteps.takeFolderStep(obj.folder_step) && isShown(chat)) printLine('» ' + obj.folder_step, 'info');
     } else if (obj.tool_result) {
-      showToolResult(obj.tool_result);
+      showToolResult(obj.tool_result, liveSteps);
     } else if (obj.shell_pending) {
       renderShellApprovalCard(obj.shell_pending);
     } else if (obj.screen_request) {

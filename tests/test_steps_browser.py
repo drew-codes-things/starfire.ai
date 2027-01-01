@@ -114,7 +114,7 @@ def test_the_line_runs_opens_a_dialog_and_stays_on_the_finished_reply(running):
     assert expanded(page) == "false"
     assert page.run("document.activeElement.className").startswith("steps-line")
     page.run(f"tell({{ steps: {{ steps: {json.dumps([SEARCH, FAILED])}, ms: 14100 }} }}); tell({{ done: true }}); finishReply(); reply")
-    assert page.run("document.querySelector('.steps-line').textContent") == "Thought for 14s"
+    assert page.run("document.querySelector('.steps-line').textContent") == "Thought for 14s · 1 step didn't work"
     assert page.run("saved[1].stepList.steps.length") == 2
 
 
@@ -154,10 +154,48 @@ def test_the_number_of_tools_a_reply_used_is_still_saved_next_to_its_steps(runni
     assert page.run("[saved[1].steps, saved[1].stepList.steps.length]") == [1, 1]
 
 
+REASON = "the search site refuses searches from starfire"
+REFUSED_SEARCH = {"id": 2, "kind": "search", "label": "Searching the web", "state": "failed", "start_ms": 5, "ms": 1200, "detail": "tall lighthouse"}
+SHOWN_LINES = "[...document.querySelectorAll('#output > .line')].map(line => line.textContent)"
+
+
+def tell_a_refused_search(page, *more):
+    events = [{"steps": {"steps": [{**SEARCH, "id": 1, "kind": "thinking", "label": "Thinking", "pages": [], "detail": ""}], "ms": 1}},
+              {"tool_start": "search_web"}, {"step": {**REFUSED_SEARCH, "state": "running", "ms": None}}, {"step": REFUSED_SEARCH},
+              {"tool_result": {"name": "search_web", "result": "error: " + REASON}}, *more]
+    page.run("".join(f"tell({json.dumps(event)});" for event in events) + "finishReply(); reply")
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_failed_tool_is_told_in_the_line_and_its_reason_in_the_summary_and_in_no_other_line(running, width):
+    page = running
+    page.call("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=width < 800)
+    folder = {"folder_step": "Read a.txt (done)"}
+    tell_a_refused_search(page, folder, {"delta": "I could not search."}, {"done": True})
+    assert page.run(SHOWN_LINES) == []
+    assert "calling" not in page.run("els.output.textContent")
+    line = "document.querySelector('.line-row .steps-line')"
+    assert page.run(f"{line}.textContent") == "Thought for 1s · 1 step didn't work"
+    assert page.run(f"{line}.getBoundingClientRect().right <= innerWidth && document.documentElement.scrollWidth <= innerWidth")
+    page.run(f"{line}.click()")
+    shown = page.run("document.querySelector('.steps-list').textContent")
+    assert "Searching the web didn't work" in shown and REASON in shown and "Read a.txt" in shown
+    assert REASON not in page.run("JSON.stringify(saved)") and "a.txt" not in page.run("JSON.stringify(saved)")
+    page.run("closeSteps(); 0")
+
+
+def test_a_reply_that_ends_without_words_keeps_the_line_of_the_tools_it_ran(running):
+    page = running
+    tell_a_refused_search(page, {"error": "gone"})
+    assert page.run("document.querySelector('#output > .steps-line').textContent") == "Thought for 1s · 1 step didn't work"
+    assert page.run("document.querySelectorAll('.steps-line.running, .steps-seconds').length") == 0
+
+
 def test_the_steps_are_there_again_after_a_reload_and_outside_text_stays_text(page):
     saved = {"ms": 14000, "steps": [SEARCH, FAILED]}
     page.run(f"messages = [{{ role: 'assistant', content: 'old' }}, {{ role: 'assistant', content: 'a', stepList: {json.dumps(saved)} }}]; rerenderAll()")
     assert page.run("document.querySelectorAll('.steps-line').length") == 1
+    assert page.run("document.querySelector('.steps-line').textContent") == "Thought for 14s · 1 step didn't work"
     page.run("document.querySelector('.steps-line').click()")
     text = page.run("document.querySelector('.steps-list').textContent")
     assert "Searched <b>the</b> web" in text and "<img src=x" in text and "Reading a page didn't work" in text and "failed" not in text
@@ -463,7 +501,7 @@ def test_a_compared_reply_shows_its_steps_and_the_keyboard_stays_in_the_summary(
       runCompareColumn(document.querySelector('.compare-column'), 'hello');
       return 0;
     })()""" % json.dumps(frames))
-    wait_for(lambda: page.run("document.querySelector('.compare-column > .steps-line')?.textContent") == "Thought for 12s", "the line of the compared reply")
+    wait_for(lambda: page.run("document.querySelector('.compare-column > .steps-line')?.textContent") == "Thought for 12s · 1 step didn't work", "the line of the compared reply")
     assert page.run("asked.show_steps") is True
     page.run("document.querySelector('.compare-column > .steps-line').click(); 0")
     for _ in range(5):

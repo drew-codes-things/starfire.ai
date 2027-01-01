@@ -429,7 +429,28 @@ def test_a_chat_keeps_steps_only_up_to_a_total_size_and_one_too_large_does_not_t
 def test_the_joined_rest_says_how_many_steps_did_not_work_and_how_long_they_took_together():
     states = ["done"] * 61 + ["failed", "refused", "stopped", "done"]
     kept = reply_steps.limited([{**step(state=state, start_ms=number * 10, ms=7), "id": number} for number, state in enumerate(states)])
-    assert kept[-1] == {"id": 59, "kind": "other", "label": "6 more steps, 3 did not work", "state": "done", "start_ms": 590, "ms": 57}
+    assert kept[-1] == {"id": 59, "kind": "other", "label": "6 more steps, 3 did not work", "state": "done", "start_ms": 590, "ms": 57,
+                        "unworked": 2}
+
+
+def failed_research(rounds):
+    asked = step_log.tool_event("deep_research", {"query": "lighthouses"})
+    once = [{"step_round": 0}, {"tool_start": "deep_research"}, asked, step_notes.search_note("lighthouses"),
+            {"tool_result": {"name": "deep_research", "result": "error: refused"}}]
+    return last_steps([*once * rounds, {"done": True}])
+
+
+def test_a_search_inside_research_that_failed_is_not_counted_beside_it():
+    shown = [step for step in failed_research(1)["steps"] if step["state"] == "failed"]
+    assert [(step["label"], step.get("unworked")) for step in shown] == [("Researching on the web", None), ("Searching the web", 0)]
+    kept = reply_steps.saved_steps({"steps": shown, "ms": 1})["steps"]
+    assert [step.get("unworked") for step in kept] == [None, 0]
+
+
+def test_failures_past_the_limit_are_counted_once_also_after_saving():
+    steps = failed_research(40)["steps"]
+    for listed in (steps, reply_steps.saved_steps({"steps": steps, "ms": 1})["steps"]):
+        assert sum(step.get("unworked", step["state"] in ("failed", "refused")) for step in listed) == 40
 
 
 def test_the_joined_rest_runs_while_its_last_step_runs():

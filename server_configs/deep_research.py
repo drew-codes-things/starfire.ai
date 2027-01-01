@@ -183,7 +183,10 @@ async def _read_and_tell(client: httpx.AsyncClient, number: int, url: str, tell)
 async def research(query: str, chat_fn, ledger: citations.Ledger | None = None, tell=_say_nothing) -> str:
     ledger = ledger or citations.Ledger()
     await tell(step_notes.search_note(query))
-    results = await web_search.search(query, max_results=MAX_SOURCES)
+    try:
+        results = await web_search.search(query, max_results=MAX_SOURCES)
+    except web_search.SearchFailed as failure:
+        return f"error: {failure}"
     await tell(step_notes.search_note(query, results))
     if not results:
         return "No search results found for that query - can't do research without sources."

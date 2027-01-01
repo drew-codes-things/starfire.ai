@@ -16,6 +16,8 @@ const SEEN_CHAR = /[\p{L}\p{N}\p{P}\p{S}]/u;
 const MOST_STEPS_SHOWN = 60;
 const SAYS_IT_FAILED = /(?:did not work|didn['\u2019]t work|failed)$/i;
 const FOLDER_STEP_OUTCOME = /\((not done|done)\)$/;
+const UNWORKED_STEP_STATES = new Set(['failed', 'refused']);
+const OWN_STEP_KINDS = new Set(['thinking', 'writing']);
 
 function plainText(value) {
   return typeof value === 'string' ? value : '';
@@ -52,7 +54,7 @@ function plainWordFor(kind) {
 function usableStep(raw) {
   if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.id)) return null;
   const state = Object.hasOwn(STEP_STATE_WORDS, raw.state) ? raw.state : 'done';
-  const counts = Object.fromEntries(['count', 'results', 'emptied'].map(name => [name, wholeNumber(raw[name])]).filter(([, count]) => count !== null));
+  const counts = Object.fromEntries(['count', 'results', 'emptied', 'unworked'].map(name => [name, wholeNumber(raw[name])]).filter(([, count]) => count !== null));
   const pages = (Array.isArray(raw.pages) ? raw.pages : []).map(stepLink).filter(Boolean);
   return {
     id: raw.id, kind: plainText(raw.kind) || 'other', label: plainText(raw.label) || plainWordFor(raw.kind), state,
@@ -74,6 +76,16 @@ function durationText(ms) {
 
 function thoughtForText(ms) {
   return 'Thought for ' + durationText(Math.max(1000, Math.round(ms / 1000) * 1000));
+}
+
+function failuresIn(step) {
+  return step.unworked === undefined ? Number(UNWORKED_STEP_STATES.has(step.state)) : step.unworked;
+}
+
+function finishedLineText(steps, ms) {
+  const unworked = steps.reduce((sum, step) => sum + failuresIn(step), 0);
+  if (!unworked) return thoughtForText(ms);
+  return `${thoughtForText(ms)} · ${unworked === 1 ? '1 step' : `${unworked} steps`} didn't work`;
 }
 
 function runningStepText(steps) {
@@ -145,7 +157,7 @@ function isPlainRow(step) {
 }
 
 function isSameRow(above, step) {
-  return isPlainRow(above) && isPlainRow(step) && above.label === step.label && above.detail === step.detail
+  return isPlainRow(above) && isPlainRow(step) && above.label === step.label && above.detail === step.detail && String(above.said) === String(step.said)
     && (above.state === step.state || (above.state === 'done' && step.state === 'running'));
 }
 
@@ -176,6 +188,12 @@ function createStepList({ now, earlierMs = 0 }) {
   const elapsed = () => Math.max(0, Math.round(now() - startedAt));
   let steps = [];
   let toldMs = null;
+  let toolAt = 0;
+  const said = new Map();
+
+  function say(step, words) {
+    if (step && words) said.set(step.id, [...(said.get(step.id) || []), words]);
+  }
 
   function put(step) {
     const at = steps.findIndex(held => held.id === step.id);
@@ -186,6 +204,10 @@ function createStepList({ now, earlierMs = 0 }) {
   return {
     elapsed,
     steps: () => steps,
+    withWhatWasSaid: listed => listed.map(step => (said.has(step.id) ? { ...step, said: said.get(step.id) } : step)),
+    ranTools: () => steps.some(step => !OWN_STEP_KINDS.has(step.kind)),
+    startTool() { toolAt = steps.length; },
+    endTool(reason) { say(steps[Math.min(toolAt, steps.length - 1)], reason); },
     take(event) {
       if (event.steps) {
         const whole = usableSteps(event.steps);
@@ -199,7 +221,10 @@ function createStepList({ now, earlierMs = 0 }) {
     },
     takeFolderStep(text) {
       const step = steps.length < MOST_STEPS_SHOWN ? folderStep(text, steps.length + 1, elapsed()) : null;
-      if (step) put(step);
+      if (!step) return false;
+      put(step);
+      say(step, text.replace(FOLDER_STEP_OUTCOME, '').trim());
+      return true;
     },
     record() {
       if (!steps.length) return null;
@@ -212,7 +237,7 @@ function createStepList({ now, earlierMs = 0 }) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    STEP_STATE_WORDS, stepLink, usableStep, usableSteps, durationText, thoughtForText, runningStepText, stepTimeText, stepFactsText, stepLabelText,
+    STEP_STATE_WORDS, stepLink, usableStep, usableSteps, durationText, thoughtForText, finishedLineText, runningStepText, stepTimeText, stepFactsText, stepLabelText,
     stepRows, plainStepLine, nextStepLine, createStepList,
   };
 }

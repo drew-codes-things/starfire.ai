@@ -189,6 +189,8 @@ class StepLog:
         state = state or _state_of(name, result)
         for note in self._notes.values():
             self._close(note, FAILED if state != DONE else DONE)
+            if state != DONE:
+                note[reply_steps.UNWORKED_FIELD] = 0
         if state == DONE:
             self._tool["label"] = label or self._done_label
             if result in NOTHING_FOUND:

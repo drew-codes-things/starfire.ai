@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Changed
+- **No more "calling" and "done" lines** in chats: the line above the reply and its Summary say it. The line counts steps that
+  did not work, and the Summary gives the reason while the reply is on the page. See [the steps of a reply](docs/chat.md#the-steps-of-a-reply).
 - **The Summary of a reply** is a timeline: a mark for each step on a thin line, results and seconds beside its name, pages as cards that
   fold, and a failed step in red. Steps in a row with the same words are one row that says how many times. On a phone it slides up from the bottom and
   closes with a swipe, a tap beside it or Back. The finished line says **Thought for 12s**. Compare and **Threads** now have
@@ -14,6 +16,9 @@
   looks as before.
 
 ### Added
+- **Your own search server**: under **Settings > Connections > Web search**, or with `SEARXNG_URL`, an admin can enter the address of a
+  SearXNG server. Web search and deep research ask it first and use the public site when it fails. See
+  [your own search server](docs/tools.md#your-own-search-server).
 - **Tool levels for every model**: a local model, or one on an address added by hand, now only looks things up, and each change
   waits for approval, until it passed a short check of made-up questions. What such a server says about a model (name, size) can
   lower its level but never raise it. App keys, Desktop folders and scheduled tasks follow the same level. OpenAI, Anthropic and
@@ -130,6 +135,9 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **Web search** no longer says "no results found" when the search site refuses starfire, wants a check that a person is there or
+  can't be reached. The model is told which it was, and that searching again won't help after a refusal. The Summary shows
+  such a search as failed.
 - **A refused file**: everybody reads one sentence with the name of the file. Only an administrator can unfold what the model server said.
 - **Saved keys** are found in more places: in every error field of an answer to a program using the API, also when it is split over two
   lines, and in keys written for an address in small letters or with a plain slash.

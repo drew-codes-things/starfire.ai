@@ -36,6 +36,7 @@ RUNNING, WAITING = "running", "waiting"
 DONE, FAILED, REFUSED, STOPPED = "done", "failed", "refused", "stopped"
 OPEN_STATES = frozenset({RUNNING, WAITING})
 UNWORKED_STATES = frozenset({FAILED, REFUSED, STOPPED})
+UNWORKED_FIELD = "unworked"
 STATES = frozenset({RUNNING, WAITING, DONE, FAILED, REFUSED, STOPPED})
 OTHER = "other"
 PLAIN_LABELS = {
@@ -215,7 +216,7 @@ def clean_step(raw, private: PrivateText = NOTHING_PRIVATE) -> dict | None:
     label = "" if private.is_in(raw.get("label")) else shown_text(raw.get("label"), MAX_LABEL_CHARS)
     detail = "" if private.is_in(raw.get("detail")) else shown_text(raw.get("detail"), MAX_DETAIL_CHARS)
     pages = _clean_pages(raw.get("pages"), private)
-    counts = {name: _whole(raw.get(name), MAX_COUNT) for name in ("count", "results")}
+    counts = {name: _whole(raw.get(name), MAX_COUNT) for name in ("count", "results", UNWORKED_FIELD)}
     return {
         "kind": kind, "label": label or PLAIN_LABELS[kind], "state": state,
         "start_ms": _whole(raw.get("start_ms"), MAX_MILLISECONDS) or 0,
@@ -228,7 +229,11 @@ def clean_step(raw, private: PrivateText = NOTHING_PRIVATE) -> dict | None:
 
 def without_words(step: dict) -> dict:
     return {**{name: step[name] for name in ("kind", "state", "start_ms", "ms")}, "label": PLAIN_LABELS[step["kind"]],
-            **({"id": step["id"]} if "id" in step else {})}
+            **{name: step[name] for name in ("id", UNWORKED_FIELD) if name in step}}
+
+
+def _failures_in(step: dict) -> int:
+    return step.get(UNWORKED_FIELD, int(step["state"] in (FAILED, REFUSED)))
 
 
 def _bare(step: dict) -> dict:
@@ -257,11 +262,12 @@ def _joined_rest(rest: list[dict], named_step, emptied: int) -> dict:
     running = named_step(rest)
     ended = max(step["start_ms"] + (step["ms"] or 0) for step in rest)
     unworked = sum(step["state"] in UNWORKED_STATES for step in rest)
+    failures = sum(map(_failures_in, rest))
     label = f"{len(rest)} more steps" + (f", {unworked} did not work" if unworked else "")
     return {"id": rest[0]["id"], "kind": OTHER, "label": label, "state": running["state"] if running else DONE,
             "start_ms": rest[0]["start_ms"], "ms": None if running else max(0, ended - rest[0]["start_ms"]),
             **({"now": {"kind": running["kind"], "label": running["label"]}} if running else {}),
-            **({"emptied": emptied} if emptied else {})}
+            **({"emptied": emptied} if emptied else {}), **({UNWORKED_FIELD: failures} if failures else {})}
 
 
 def limited(steps: list[dict], named_step=newest_open, emptied: int = 0) -> list[dict]:
