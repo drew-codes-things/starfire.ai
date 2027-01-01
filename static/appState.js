@@ -4,6 +4,7 @@ const COPY_FEEDBACK_MS = 1200;
 const CONTROLS_SAVE_DEBOUNCE_MS = 600;
 const NEAR_BOTTOM_PX = 40;
 const SERVER_NOT_REACHED = 'starfire cannot be reached. Check your connection and try again.';
+const UNSAVED_CHAT_KEY = 'sf_unsaved_chat';
 const DATA_PROBLEMS_CHECK_MS = 5 * 60 * 1000;
 
 function icon(name, extraClass = '') {
@@ -47,7 +48,7 @@ function applyUserScope(user) {
   if (previous !== user.id) {
     try {
       localStorage.removeItem('sf_current_session');
-      localStorage.removeItem('sf_draft_messages');
+      localStorage.removeItem(UNSAVED_CHAT_KEY);
       localStorage.removeItem('sf_chat_project');
       localStorage.setItem('sf_user', user.id);
     } catch (_) {}

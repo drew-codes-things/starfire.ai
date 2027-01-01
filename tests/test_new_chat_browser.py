@@ -431,3 +431,24 @@ def test_a_chat_first_saved_during_a_continuation_is_not_made_a_second_time(page
     wait_for(lambda: page.run("saves.length === 2"), "the continuation to be saved")
     assert page.run("saves.map(save => save.url)") == [f"/api/chat/sessions/{NEW}"] * 2
     assert page.run("calls.filter(call => call.method === 'POST' && call.url === '/api/chat/sessions').length") == 1
+
+
+DRAFTS = "JSON.stringify({ ...localStorage }).includes('secret')"
+
+
+@pytest.mark.parametrize("is_temporary", [True, False])
+def test_a_reload_brings_back_only_a_chat_that_may_be_kept(page, site, is_temporary):
+    page.run(f"$('tempChatToggle').checked = {json.dumps(is_temporary)}; currentSessionId = null; messages = [];"
+             "holds['POST /api/chat/sessions'] = new Promise(() => {}); 0")
+    page.run("window.sending = send('secret question'); 0")
+    wait_for(lambda: page.run("messages.length > 0"), "the message to be sent")
+    assert page.run(DRAFTS) is not is_temporary
+    page.run("messages = []; currentSessionId = null; restoreSession()")
+    assert page.run("messages.map(message => message.content)") == ([] if is_temporary else ["secret question"])
+
+
+def test_a_draft_kept_by_an_older_version_does_not_come_back(page):
+    page.run("localStorage.setItem('sf_draft_messages', JSON.stringify([{ role: 'user', content: 'secret question' }]));"
+             "messages = []; currentSessionId = null; restoreSession()")
+    assert page.run("messages.length") == 0
+    assert page.run(DRAFTS) is False

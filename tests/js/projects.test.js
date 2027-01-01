@@ -244,7 +244,8 @@ test('signing in as someone else forgets which project the chat was in', () => {
   page.context.document.querySelectorAll = () => [];
   page.context.localStorage.removeItem = key => page.context.localStorage.setItem(key, null);
   const applyUserScope = source('appState.js').match(/^function applyUserScope[\s\S]*?^}/m)[0];
-  vm.runInContext(`let currentUser; let currentSessionId; ${applyUserScope}; applyUserScope({ id: 'someone-else' })`, page.context);
+  const unsavedChatKey = source('appState.js').match(/^const UNSAVED_CHAT_KEY = .*$/m)[0];
+  vm.runInContext(`${unsavedChatKey} let currentUser; let currentSessionId; ${applyUserScope}; applyUserScope({ id: 'someone-else' })`, page.context);
   assert.equal(page.context.currentProjectId(), '');
   assert.equal(page.context.localStorage.getItem('sf_chat_project'), null);
 });

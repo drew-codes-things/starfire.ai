@@ -1,8 +1,10 @@
 'use strict';
 
+const KEY_THAT_HELD_TEMPORARY_CHATS = 'sf_draft_messages';
+
 function saveDraft() {
-  if (isSideChatOpen()) return;
-  try { localStorage.setItem('sf_draft_messages', JSON.stringify(messages)); } catch (_) {}
+  if (isTemporaryChat()) return;
+  try { localStorage.setItem(UNSAVED_CHAT_KEY, JSON.stringify(messages)); } catch (_) {}
 }
 
 function openChat() {
@@ -54,7 +56,7 @@ async function persistSession(chat = openChat()) {
       return;
     }
     if (isShown(chat)) {
-      try { localStorage.removeItem('sf_draft_messages'); } catch (_) {}
+      try { localStorage.removeItem(UNSAVED_CHAT_KEY); } catch (_) {}
     }
     refreshSidebar();
     if (!r.ok) return;
@@ -65,6 +67,7 @@ async function persistSession(chat = openChat()) {
 }
 
 async function restoreSession() {
+  try { localStorage.removeItem(KEY_THAT_HELD_TEMPORARY_CHATS); } catch (_) {}
   if (currentSessionId) {
     try {
       const r = await fetch('/api/chat/sessions/' + currentSessionId);
@@ -81,7 +84,7 @@ async function restoreSession() {
     } catch (_) {}
   }
   try {
-    const draft = JSON.parse(localStorage.getItem('sf_draft_messages') || 'null');
+    const draft = JSON.parse(localStorage.getItem(UNSAVED_CHAT_KEY) || 'null');
     if (Array.isArray(draft) && draft.length) {
       messages = draft;
       rerenderAll();
@@ -791,7 +794,7 @@ function clearChat() {
   showModelChoice(null);
   try {
     localStorage.removeItem('sf_current_session');
-    localStorage.removeItem('sf_draft_messages');
+    localStorage.removeItem(UNSAVED_CHAT_KEY);
   } catch (_) {}
   rerenderAll();
   closePreview();

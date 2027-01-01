@@ -135,6 +135,8 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **Temporary chats are never kept in the browser**: after a reload such a chat came back as an ordinary one, and the next message saved
+  it to the history. A chat left behind by an older version is removed once.
 - **Web search** no longer says "no results found" when the search site refuses starfire, wants a check that a person is there or
   can't be reached. The model is told which it was, and that searching again won't help after a refusal. The Summary shows
   such a search as failed.
