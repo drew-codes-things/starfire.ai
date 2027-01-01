@@ -17,9 +17,10 @@ function el(tag, props = {}, ...children) {
 }
 
 class RequestFailed extends Error {
-  constructor(status, message) {
+  constructor(status, message, isQuiet = false) {
     super(message);
     this.status = status;
+    this.isQuiet = isQuiet;
   }
 }
 
@@ -43,9 +44,13 @@ async function callApi(api, method, path, body) {
   const answer = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = typeof answer.detail === 'string' ? answer.detail : `Request failed (${response.status}).`;
-    throw new RequestFailed(response.status, detail);
+    throw new RequestFailed(response.status, detail, response.headers.get('X-Arty') === 'not-connected');
   }
   return answer;
+}
+
+function failureHint(error) {
+  return hint(error.message, error.isQuiet ? '' : 'error');
 }
 
 function hint(text, tone) {

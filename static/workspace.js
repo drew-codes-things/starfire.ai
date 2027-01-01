@@ -57,6 +57,7 @@ $('accountMenuBtn').onclick = e => {
   const opening = $('accountMenu').hidden;
   closeAllMenus();
   $('accountMenu').hidden = !opening;
+  placeMenu($('accountMenu'));
   $('accountMenuBtn').setAttribute('aria-expanded', String(opening));
   if (opening) $('accountMenu').querySelector('button:not([hidden])').focus();
 };

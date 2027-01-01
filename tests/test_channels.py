@@ -30,6 +30,8 @@ from config import config
 from generation_quota import GenerationQuota, MinuteLimit
 from model_access import ModelAccessStore
 from model_endpoints import ModelEndpointStore
+from model_failures import ModelFailed
+from told_failures import answer_sentence
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 
@@ -735,6 +737,20 @@ def test_the_asking_person_can_stop_an_answer_and_other_members_cannot(clients, 
     assert cam.post(f"{channel}/messages/2/stop").status_code == 403
     assert ben.post(f"{channel}/messages/2/stop").json() == {"stopped": True}
     assert wait_for(lambda: answers(ana, channel))[0]["note"] == channel_routes.STOPPED
+
+
+def test_an_answer_the_model_could_not_give_tells_every_member_the_plain_sentence(clients, endpoint, monkeypatch):
+    async def fails(*_, **__):
+        raise ModelFailed(answer_sentence("too_many", MODEL), "429: https://inner.example.com refused key-123")
+
+    monkeypatch.setattr(thread_routes, "run_chat_collected", fails)
+    ana, ben, _, _ = clients
+    channel = made(ana, members=[BEN])
+    with_model(ana, channel, endpoint)
+    said(ana, channel, "@helper hi")
+    for reader in (ana, ben):
+        failed = wait_for(lambda: answers(reader, channel))[0]
+        assert failed["note"] == answer_sentence("too_many", MODEL).rstrip(".") and "inner" not in json.dumps(failed)
 
 
 def test_a_failed_answer_tells_members_no_details(clients, endpoint, monkeypatch):

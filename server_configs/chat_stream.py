@@ -11,14 +11,15 @@ import arty_account
 import server_events
 import user_data
 import work_scope
-from config import config
 from capped_replies import (IDENTITY_ENCODING, MAX_JSON_REPLY_BYTES, MAX_LONG_REPLY_BYTES, REPLY_TOO_LONG, ReplyTooLarge, TooMuchInside,
                             holds_too_many_values, memory_for_values, parsed_json, start_of_the_body, unpacked_text)
 from connection_health import MAX_MODEL_ID_CHARS
-from connection_words import CALL_ERRORS, UNBUILDABLE_REQUEST, connection_reason, plain_connection_reason
-from error_scrubbing import without_saved_credentials
+from connection_words import CALL_ERRORS, connection_reason, plain_connection_reason
+from error_scrubbing import original_to_show
 from main_model import main_model
 import model_activity
+from model_failures import (ANSWERED_STATUS, CONNECT_TIMEOUTS, NEVER_SENT_ERRORS, BrokenOffAfterSending, MainModelDown,
+                            NeverReachedInTime, NeverReachedServer, OwnSentence, SentNothing, TimedOut, answer_failed)
 from helper_tasks import thinks_by_default
 from ollama_runner import fixed_context, for_runner
 from pinned_addresses import client_for
@@ -31,27 +32,17 @@ NANOSECONDS_PER_SECOND = 1_000_000_000
 MILLISECONDS_PER_SECOND = 1000
 STREAM_OPTIONS_FIELD = "stream_options"
 USAGE_IN_STREAM = {"include_usage": True}
-CUT_CALL = "the model's tool call was cut off or could not be read, so starfire did not run it; try again"
-ENDLESS_REPLY = "the model server's reply was too long, so starfire stopped it"
+CUT_CALL = OwnSentence("the model's tool call was cut off or could not be read, so starfire did not run it; try again")
+NOTHING_SENT = SentNothing("the model server sent nothing back")
+ENDLESS_REPLY = OwnSentence("the model server's reply was too long, so starfire stopped it")
 ARTY_CHAT_ID_HEADER = "X-Arty-Chat-Id"
 ARTY_STEPS_HEADER = "X-Arty-Steps"
 ARTY_STEPS_KIND = "arty_steps"
-NEVER_SENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError,
-                     httpx.UnsupportedProtocol, httpx.LocalProtocolError, *UNBUILDABLE_REQUEST)
-
-class BrokenOffAfterSending(str):
-    pass
-
-class NeverReachedServer(str):
-    pass
-
-class TimedOut(BrokenOffAfterSending):
-    pass
-
-class NeverReachedInTime(NeverReachedServer):
-    pass
 
 class CutToolCall(Exception):
+    pass
+
+class NothingArrived(Exception):
     pass
 
 CUT_OFF_KIND = "cut_off"
@@ -70,11 +61,9 @@ BUSY_CARD = re.compile(r"no room on the GPU for .+: every loaded model is busy"
                        r"|is still answering another request with different settings")
 BUSY_CARD_WAIT_SECONDS = 5
 BUSY_CARD_RETRIES = 1
-CONNECT_TIMEOUTS = (httpx.ConnectTimeout, httpx.PoolTimeout)
 OUTPUT_KINDS = ("delta", "tool_calls")
 SERVER_FAULT_STATUS = 500
 REFUSED_STATUS = re.compile(r"^Ollama (\d{3}):")
-ANSWERED_STATUS = re.compile(r"^(?:Ollama |Anthropic )?(\d{3}): ")
 WINDOW_OVERFLOW = re.compile(r"context (size|length|window)|exceed_context_size|longer than the context", re.IGNORECASE)
 
 ROLE_FIELD = "role"
@@ -254,6 +243,8 @@ def _history_arguments(value) -> dict:
     return _finite_arguments(value) if isinstance(value, dict) else {}
 
 LINE_BREAK = "\n"
+STREAM_END = re.compile(r"\s*data:\s*\[DONE\]\s*")
+SAYS_NOTHING = re.compile(r"\s*(?:(?::|event:|id:|retry:).*|data:\s*+(?:\[DONE\]|\{\s*\"type\"\s*:\s*\"ping\"\s*\})?\s*)?")
 
 def _is_too_much(line: str) -> bool:
     return len(line) > MAX_LINE_CHARS or holds_too_many_values(line, MEMORY_FOR_A_LINE)
@@ -261,6 +252,7 @@ def _is_too_much(line: str) -> bool:
 async def _capped_lines(r: httpx.Response, max_bytes: int):
     unfinished: list[str] = []
     received = waiting = 0
+    heard_something = False
     async for text in unpacked_text(r):
         received += len(text)
         if received > max_bytes:
@@ -274,6 +266,9 @@ async def _capped_lines(r: httpx.Response, max_bytes: int):
             if _is_too_much(line):
                 yield None
                 return
+            heard_something = heard_something or not SAYS_NOTHING.fullmatch(line)
+            if not heard_something and STREAM_END.fullmatch(line):
+                raise NothingArrived
             yield line
         if rest:
             unfinished.append(rest)
@@ -283,7 +278,11 @@ async def _capped_lines(r: httpx.Response, max_bytes: int):
             return
     if unfinished:
         line = "".join(unfinished)
-        yield None if _is_too_much(line) else line
+        heard_something = heard_something or not SAYS_NOTHING.fullmatch(line)
+        if heard_something:
+            yield None if _is_too_much(line) else line
+    if not heard_something:
+        raise NothingArrived
 
 def _lines(r: httpx.Response, max_bytes: int | None):
     with_ordinary_encoding(r)
@@ -682,7 +681,7 @@ def plain_reason(failure) -> str:
     return text[:REASON_CHARS] or UNREACHABLE_REASON
 
 def main_down_text(failure) -> str:
-    return MAIN_DOWN.format(reason=plain_reason(failure))
+    return MainModelDown(MAIN_DOWN.format(reason=plain_reason(failure)), failure)
 
 def is_a_model_failure(failure) -> bool:
     if isinstance(failure, (TimedOut, NeverReachedInTime)) or is_a_busy_card(failure):
@@ -713,7 +712,7 @@ def reason_for_the_reader(error: Exception) -> str:
 def failed_connection(error: Exception) -> str:
     reason = reason_for_the_reader(error)
     logger.info("a model server failed: %s: %s", type(error).__name__,
-                without_saved_credentials(str(error), config.data_dir))
+                original_to_show(error))
     if isinstance(error, CONNECT_TIMEOUTS):
         return NeverReachedInTime(f"{NOT_REACHED}: {reason}")
     if isinstance(error, NEVER_SENT_ERRORS):
@@ -725,7 +724,7 @@ def announce_model_error(account_id: str | None, provider: str, model: str, fact
     server_events.publish(server_events.MODEL_ERROR,
                           {"account_id": account_id, "provider": provider, "model": model[:MAX_MODEL_ID_CHARS],
                            **facts},
-                          lambda: {"error": without_saved_credentials(detail, config.data_dir)})
+                          lambda: {"error": original_to_show(detail)})
 
 def _announce_failed_call(base_url: str, model: str, failure) -> None:
     if failure != arty_account.OWNER_ONLY and not work_scope.refusal_to_go_on():
@@ -757,7 +756,7 @@ async def _stream_waiting_out_a_busy_card(base_url: str, api_key: str | None, mo
         logger.info("%s: the card was busy (%s); asking again in %s seconds", model, busy, BUSY_CARD_WAIT_SECONDS)
         await wait_for_a_busy_card(BUSY_CARD_WAIT_SECONDS)
         if refusal := work_scope.refusal_to_go_on():
-            yield ("error", refusal)
+            yield ("error", OwnSentence(refusal))
             return
 
 @model_activity.noted
@@ -774,7 +773,7 @@ async def stream_chat_once(base_url: str, api_key: str | None, model: str, messa
             _announce_failed_call(base_url, model, payload)
         if kind == "error" and is_the_main and not heard_output and is_a_model_failure(payload):
             logger.warning("%s failed before writing anything (%s); no other model answers in its place", model,
-                           without_saved_credentials(str(payload), config.data_dir))
+                           original_to_show(payload))
             yield (kind, main_down_text(payload))
             return
         heard_output = heard_output or kind in OUTPUT_KINDS
@@ -834,6 +833,8 @@ async def _stream_from(base_url: str, api_key: str | None, model: str, messages:
             yield _too_long(max_bytes)
         except CutToolCall:
             yield ("error", CUT_CALL)
+        except NothingArrived:
+            yield ("error", NOTHING_SENT)
         except CALL_ERRORS as e:
             yield ("error", failed_connection(e))
 
@@ -854,7 +855,7 @@ async def stream_chat(base_url: str, api_key: str | None, model: str, messages: 
             for event in cut_off_events(payload, wrote_an_answer):
                 yield _sse_line(event)
         elif kind == "error":
-            yield _sse_line({"error": payload})
+            yield _sse_line(answer_failed(payload, model).event())
             return
     yield _sse_line({"done": True})
 

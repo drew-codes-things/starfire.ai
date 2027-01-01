@@ -26,11 +26,18 @@ REMOTE_ID_LIFETIME_SECONDS = 20 * 3600
 UPLOAD_TIMEOUT_SECONDS = 300
 UPLOAD_DEADLINE_SECONDS = 3600
 CHUNK_BYTES = 1024 * 1024
+FILE_REFUSED = "{label} did not accept {name}. Try another file or ask an administrator."
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 class AttachmentError(ValueError):
     pass
+
+
+class FileRefused(AttachmentError):
+    def __init__(self, label: str, name: str, original: str):
+        super().__init__(FILE_REFUSED.format(label=label, name=name))
+        self.original = original
 
 
 class AttachmentNoRoom(AttachmentError):
@@ -178,8 +185,7 @@ async def upload_to_endpoint(store: AttachmentStore, attachment: Attachment, bas
     if response.status_code in (404, 405):
         raise AttachmentError(f"{label} can't take {attachment.kind} files - send them to Arty instead")
     if response.is_error:
-        raise AttachmentError(f"{label} rejected {attachment.name}: {response.status_code} "
-                              f"{with_ordinary_encoding(response).text[:200]}")
+        raise FileRefused(label, attachment.name, f"{response.status_code}: {with_ordinary_encoding(response).text}")
     remote_id = response.json().get("id")
     if not remote_id:
         raise AttachmentError(f"{label} didn't return an id for {attachment.name}")

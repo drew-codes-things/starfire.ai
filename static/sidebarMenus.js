@@ -7,6 +7,15 @@ function closeContextMenu() {
   if (contextMenuAnchor && contextMenuAnchor.isConnected) contextMenuAnchor.focus();
 }
 
+function placeContextMenu() {
+  const menu = $('chatMenu');
+  const rect = contextMenuAnchor.getBoundingClientRect();
+  const top = Math.min(rect.bottom + 4, document.querySelector('.app').getBoundingClientRect().bottom - menu.offsetHeight - 8);
+  const left = Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8);
+  menu.style.top = Math.max(8, top) + 'px';
+  menu.style.left = Math.max(8, left) + 'px';
+}
+
 function showContextMenu(anchor, items) {
   const menu = $('chatMenu');
   menu.innerHTML = '';
@@ -35,11 +44,7 @@ function showContextMenu(anchor, items) {
   closeAllMenus(menu);
   menu.hidden = false;
   contextMenuAnchor = anchor;
-  const rect = anchor.getBoundingClientRect();
-  const top = Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8);
-  const left = Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8);
-  menu.style.top = Math.max(8, top) + 'px';
-  menu.style.left = Math.max(8, left) + 'px';
+  placeContextMenu();
   const first = menu.querySelector('button');
   if (first) first.focus();
 }

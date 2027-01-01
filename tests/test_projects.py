@@ -619,6 +619,20 @@ def paused_reply(live, monkeypatch):
         asking.join(WAIT_SECONDS)
 
 
+def told_when_the_chat_was_asked_for(monkeypatch):
+    asked_for = threading.Event()
+    hold_chat = routes.reply_runs.hold_chat
+
+    def hold_and_tell(*args, **kwargs):
+        try:
+            return hold_chat(*args, **kwargs)
+        finally:
+            asked_for.set()
+
+    monkeypatch.setattr(routes.reply_runs, "hold_chat", hold_and_tell)
+    return asked_for
+
+
 def move(client, session, project_id):
     return client.put(f"/api/chat/sessions/{session}/project", json={"project_id": project_id})
 
@@ -651,12 +665,13 @@ def test_a_chat_keeps_its_project_from_the_first_check_until_the_reply_ends(live
     assert attempt().status_code == 200
 
 
-def test_two_replies_cannot_both_pass_the_checks_in_one_chat(live, endpoint, model, paused_reply):
+def test_two_replies_cannot_both_pass_the_checks_in_one_chat(live, endpoint, model, paused_reply, monkeypatch):
     session = new_chat(live, new_project(live, "Alpha"))
     pause, asking, answer = paused_reply("content check", endpoint, "first", session)
     remembered = say(live, endpoint, "remember: tea", session)
+    asked_for = told_when_the_chat_was_asked_for(monkeypatch)
     asking_again, second = say_in_thread(live, endpoint, "second", session)
-    asking_again.join(POLL_SECONDS)
+    assert asked_for.wait(WAIT_SECONDS)
     pause.leave.set()
     for thread in (asking, asking_again):
         thread.join(WAIT_SECONDS)

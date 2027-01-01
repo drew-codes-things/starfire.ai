@@ -82,7 +82,7 @@ function writtenCalls(content) {
 }
 
 function changedText(name, args, before) {
-  if (name === 'write_file') return args.content;
+  if (name === 'write_file') return behaviour.keepsMark ? `\ufeff${args.content}` : args.content;
   return args.replace_all ? before.replaceAll(args.old_text, args.new_text) : before.replace(args.old_text, args.new_text);
 }
 
@@ -131,7 +131,7 @@ async function runPrompt(id, text) {
   note({ prompt: text });
   if (behaviour.hangs) return;
   if (behaviour.diesOnPrompt) {
-    process.stderr.write('made up trouble\n');
+    process.stderr.write(behaviour.diesOnPrompt === true ? 'made up trouble\n' : behaviour.diesOnPrompt);
     process.exit(7);
   }
   const messages = [...projectNotes(), { role: 'user', content: withMentionedFiles(text) }];
@@ -160,7 +160,7 @@ const answers = {
     note({ env: process.env, args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid });
     if (behaviour.startsChild) startLingeringChild();
     if (behaviour.diesAtStart) process.exit(3);
-    if (!behaviour.silentAtStart) send({ id, result: { protocolVersion: behaviour.protocolVersion || 1 } });
+    if (!behaviour.silentAtStart) send({ id, result: { protocolVersion: behaviour.protocolVersion || 1, agentCapabilities: behaviour.agentCapabilities } });
   },
   'session/new': (id, params) => {
     folder = params.cwd;

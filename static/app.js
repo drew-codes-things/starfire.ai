@@ -4,7 +4,7 @@ function closeTopmostLayer() {
   if (!paletteEls.overlay.hidden) { closePalette(); return true; }
   if (!$('dialogModal').hidden) return false;
   if (document.querySelector('.menu:not([hidden]), .model-menu:not([hidden]), .context-menu:not([hidden])')) {
-    closeAllMenus();
+    closeMenusAndReturnFocus();
     return true;
   }
   if (!$('shortcutsModal').hidden) { closeShortcuts(); return true; }
@@ -37,7 +37,7 @@ document.addEventListener('keydown', e => {
 
 const LAYER_SELECTOR = '.palette-overlay:not([hidden]), .modal-overlay:not([hidden])';
 const FOCUSABLE_SELECTOR = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
-const LAYER_ORDER = ['channelsModal', 'settingsModal', 'modelAccessModal', 'archivedModal', 'compareModal', 'shortcutsModal', 'dialogModal', 'paletteOverlay'];
+const LAYER_ORDER = ['channelsModal', 'settingsModal', 'modelAccessModal', 'archivedModal', 'compareModal', 'stepsModal', 'shortcutsModal', 'dialogModal', 'paletteOverlay'];
 let focusBeforeLayers = null;
 const focusInsideLayer = {};
 

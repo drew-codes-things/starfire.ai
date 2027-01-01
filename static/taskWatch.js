@@ -4,7 +4,7 @@ function taskWatchBody(schedule) {
   const kind = $('taskWatchKind').value;
   if (!kind) return { schedule };
   return {
-    schedule: kind === 'webhook' ? 'webhook' : schedule,
+    schedule: schedulingKind(schedule),
     watch: {
       kind,
       url: usesAddress(kind) ? $('taskWatchUrl').value.trim() : '',
@@ -12,6 +12,22 @@ function taskWatchBody(schedule) {
       web: $('taskWatchWeb').checked,
     },
   };
+}
+
+const WHEN_FIELDS = { taskTime: 'scheduled_time', taskDay: 'scheduled_day', taskCron: 'cron_expression' };
+const WHEN_FIELDS_OF = { once: ['taskTime'], daily: ['taskTime'], weekly: ['taskTime', 'taskDay'], cron: ['taskCron'], webhook: [] };
+
+function schedulingKind(schedule) {
+  return $('taskWatchKind').value === 'webhook' ? 'webhook' : schedule;
+}
+
+function taskWhenBody(schedule) {
+  return Object.fromEntries(WHEN_FIELDS_OF[schedulingKind(schedule)].map(id => [WHEN_FIELDS[id], $(id).value.trim()]));
+}
+
+function showTaskWhenFields() {
+  const used = WHEN_FIELDS_OF[schedulingKind($('taskSchedule').value)];
+  for (const id of Object.keys(WHEN_FIELDS)) $(id).hidden = !used.includes(id);
 }
 
 const usesAddress = kind => kind === 'page' || kind === 'json';
@@ -22,8 +38,10 @@ function showTaskWatchFields() {
   $('taskWatchUrl').hidden = !usesAddress(kind);
   $('taskWatchField').hidden = !usesField(kind);
   $('taskWatchChoices').hidden = !kind;
+  showTaskWhenFields();
 }
 $('taskWatchKind').onchange = showTaskWatchFields;
+$('taskSchedule').onchange = showTaskWhenFields;
 showTaskWatchFields();
 
 function taskCreatedMessage(made, done = 'created') {

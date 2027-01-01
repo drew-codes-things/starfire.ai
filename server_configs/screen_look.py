@@ -14,6 +14,7 @@ import httpx
 
 from capped_replies import MAX_JSON_REPLY_BYTES, asked_with_a_cap
 from chat_stream import stream_chat_once
+from error_scrubbing import original_to_show
 from providers import _detect_provider, _ollama_api_root, build_headers
 
 logger = logging.getLogger(__name__)
@@ -161,7 +162,8 @@ async def describe_picture(base_url: str, api_key: str | None, model: str, image
     async for kind, payload in stream_chat_once(base_url, api_key, model, [asked], None, DESCRIBE_OPTIONS,
                                                 think=DESCRIBE_THINKING):
         if kind == "error":
-            raise PictureNotDescribed(f"{model}: {str(payload)[:MAX_DESCRIBE_PROBLEM_CHARS]}")
+            problem = original_to_show(payload)
+            raise PictureNotDescribed(f"{model}: {problem[:MAX_DESCRIBE_PROBLEM_CHARS]}")
         if kind == "delta":
             said.append(payload)
     return "".join(said).strip()

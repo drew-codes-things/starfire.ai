@@ -43,12 +43,19 @@ class FakeElement {
     return children;
   }
   append(...children) { this.children.push(...this.adopt(children)); }
-  replaceChildren(...children) { this.children = this.adopt(children); }
+  replaceChildren(...children) { FakeElement.filled += 1; this.children = this.adopt(children); }
+  insertBefore(child, next) {
+    child.remove();
+    child.parent = this;
+    this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
+  }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); }
   closest() { return null; }
   get innerHTML() { throw new Error('event text must not go through innerHTML'); }
   set innerHTML(value) { throw new Error('event text must not go through innerHTML'); }
 }
+
+FakeElement.filled = 0;
 
 function allElements(element) {
   return element.children.filter((child) => child instanceof FakeElement).flatMap((child) => [child, ...allElements(child)]);
@@ -74,7 +81,7 @@ function reply(status, body) {
   return { status, ok: status < 400, json: async () => body };
 }
 
-function openPage(routes) {
+function openPage(routes, clock = () => Date.now()) {
   const root = new FakeElement('div');
   const card = new FakeElement('main');
   const calls = [];
@@ -100,7 +107,7 @@ function openPage(routes) {
     timers.add(timer);
     return timer;
   };
-  const context = vm.createContext({ document, window, fetch, Node: FakeElement, URL, URLSearchParams, Date, setTimeout: later, clearTimeout, console });
+  const context = vm.createContext({ document, window, fetch, Node: FakeElement, URL, URLSearchParams, Date: class extends Date { static now() { return clock(); } }, setTimeout: later, clearTimeout, console });
   for (const script of ['artyPage.js', 'answerGuard.js', 'artyCliLogic.js', 'artyCli.js']) {
     vm.runInContext(fs.readFileSync(path.join(STATIC, script), 'utf8'), context, { filename: script });
   }
@@ -254,4 +261,131 @@ test('the message box grows with its text up to a limit and shrinks back after s
   for (let round = 0; round < 5; round += 1) await settle();
   assert.equal(box.value, '');
   assert.equal(box.style.height, '');
+});
+
+test('the steps are one line with the running step, then a sum, and open to framed rows', async (t) => {
+  const command = Array.from({ length: 12 }, (_, line) => `echo ${line}`).join('\n');
+  const first = [{ seq: 1, type: 'tool_call', tool: 'todo_write', text: '{}' }, { seq: 2, type: 'tool_result', tool: 'todo_write', text: '' },
+    { seq: 3, type: 'tool_call', tool: 'run_command', text: JSON.stringify({ command }) }];
+  const second = [{ seq: 4, type: 'tool_result', tool: 'run_command', text: 'Error: <b>no</b>' }, { seq: 5, type: 'assistant', text: 'Hi' }];
+  let goOn;
+  const { root, close } = openPage([
+    ['/sessions/' + SESSION + '/events', 'GET', sequence(
+      () => reply(200, { events: first, next: 3, ended: false, missed: false, session: SESSION_INFO }),
+      () => new Promise((resolve) => { goOn = () => resolve(reply(200, { events: second, next: 5, ended: false, session: SESSION_INFO })); }))],
+    ['/api/arty-cli/sessions', 'GET', () => reply(200, { sessions: [SESSION_INFO] })],
+  ]);
+  t.after(close);
+  for (let round = 0; round < 5; round += 1) await settle();
+  const [block] = byClass(root, 'arty-cli-tools');
+  const line = () => allText(byClass(block, 'arty-cli-tools-words')[0]).trim();
+  const dots = () => byClass(block, 'typing-dots')[0].hidden;
+  assert.match(line(), /^Running echo 0/);
+  assert.equal(dots(), false);
+  assert.equal(block.attributes['aria-live'], 'off');
+  assert.deepEqual(byClass(block, 'arty-cli-step').map((row) => row.tag), ['div', 'details']);
+  const more = button(block, 'Show all 12 lines');
+  assert.doesNotMatch(allText(block), /echo {1,3}11/);
+  more.listeners.click();
+  assert.match(allText(block), /echo {1,3}11/);
+  assert.equal(more.attributes['aria-expanded'], 'true');
+  goOn();
+  for (let round = 0; round < 5; round += 1) await settle();
+  assert.match(line(), /^Updated the to-do list, running echo 0.* didn't work$/);
+  assert.equal(dots(), true);
+  assert.equal(byClass(block, 'failed').length, 1);
+  assert.equal(allElements(block).some((element) => element.tag === 'b'), false);
+  assert.equal(button(block, 'Show fewer lines'), more);
+});
+
+function followed(...batches) {
+  const waiting = [];
+  const now = { ms: 1_000_000 };
+  const answer = ({ events, ended = false }, next) => reply(200, { events, next, ended, missed: false, session: SESSION_INFO });
+  const [first, ...later] = batches;
+  const page = openPage([
+    ['/sessions/' + SESSION + '/events', 'GET', sequence(() => answer(first, 1),
+      ...later.map((batch, index) => () => new Promise((resolve) => { waiting.push(() => resolve(answer(batch, index + 2))); })))],
+    ['/api/arty-cli/sessions', 'GET', () => reply(200, { sessions: [SESSION_INFO] })],
+  ], () => now.ms);
+  const rest = async () => { for (let round = 0; round < 5; round += 1) await settle(); };
+  const block = () => byClass(page.root, 'arty-cli-tools')[0];
+  const lineTime = () => allText(block().children[0].children[2]).trim();
+  return { ...page, now, rest, block, lineTime, next: async () => { waiting.shift()(); await rest(); } };
+}
+
+const called = (tool, input = {}) => ({ type: 'tool_call', tool, text: JSON.stringify(input) });
+const gave = (tool, text = '') => ({ type: 'tool_result', tool, text });
+
+test('a row below joined rows stays the same element, and no surplus row is left', async (t) => {
+  const page = followed({ events: [called('todo_write'), gave('todo_write'), called('todo_write'), called('read_file', { path: 'a.txt' }), gave('read_file', 'text')] },
+    { events: [gave('todo_write')] });
+  t.after(page.close);
+  await page.rest();
+  const before = byClass(page.block(), 'arty-cli-step');
+  assert.deepEqual(before.map((row) => row.tag), ['div', 'div', 'details']);
+  await page.next();
+  const after = byClass(page.block(), 'arty-cli-step');
+  assert.deepEqual(after.map((row) => row.tag), ['div', 'details']);
+  assert.equal(after[1], before[2]);
+});
+
+test('the line counts the seconds of a step this page saw begin, not of one from before', async (t) => {
+  const page = followed({ events: [called('run_command', { command: 'old' })] }, { events: [gave('run_command', 'ok'), called('run_command', { command: 'new' })] });
+  t.after(page.close);
+  await page.rest();
+  page.now.ms += 5000;
+  await new Promise((resolve) => { setTimeout(resolve, 1100); });
+  assert.equal(page.lineTime(), '');
+  await page.next();
+  assert.equal(page.lineTime(), '');
+  page.now.ms += 7000;
+  await new Promise((resolve) => { setTimeout(resolve, 1100); });
+  assert.equal(page.lineTime(), '7s');
+});
+
+test('a session that ends leaves no step running', async (t) => {
+  const page = followed({ events: [called('run_command', { command: 'ls' })] }, { events: [], ended: true });
+  t.after(page.close);
+  await page.rest();
+  const dots = () => byClass(page.block(), 'typing-dots')[0].hidden;
+  assert.equal(dots(), false);
+  await page.next();
+  assert.equal(dots(), true);
+  assert.match(allText(page.block()), /No result came back/);
+});
+
+test('the work for many steps grows with their number and not with its square', async (t) => {
+  const many = Array.from({ length: 500 }, (_, index) => [called('run_command', { command: `echo ${index}` }), gave('run_command', 'ok')]).flat();
+  const page = followed({ events: many }, { events: [called('run_command', { command: 'last' })] });
+  t.after(page.close);
+  FakeElement.filled = 0;
+  await page.rest();
+  assert.equal(byClass(page.block(), 'arty-cli-step').length, 500);
+  assert.ok(FakeElement.filled < 500 * 10, `${FakeElement.filled} fills`);
+  FakeElement.filled = 0;
+  await page.next();
+  assert.ok(FakeElement.filled < 100, `${FakeElement.filled} fills for one more step`);
+});
+
+test('a row that gets something to open becomes one that opens, in its own place', async (t) => {
+  const page = followed({ events: [called('todo_write'), called('read_file', { path: 'a.txt' })] }, { events: [gave('todo_write', 'two left')] });
+  t.after(page.close);
+  await page.rest();
+  const rows = () => byClass(page.block(), 'arty-cli-step');
+  assert.deepEqual(rows().map((row) => row.tag), ['div', 'details']);
+  await page.next();
+  assert.deepEqual(rows().map((row) => row.tag), ['details', 'details']);
+  assert.match(allText(rows()[0]), /Updated the to-do list .*two left/);
+  assert.match(allText(rows()[1]), /Reading a\.txt/);
+});
+
+test('a row joined by another one says so at once', async (t) => {
+  const page = followed({ events: [called('todo_write'), gave('todo_write')] }, { events: [called('todo_write'), gave('todo_write')] });
+  t.after(page.close);
+  await page.rest();
+  const facts = () => byClass(byClass(page.block(), 'arty-cli-step')[0], 'arty-cli-step-time').map((time) => allText(time).trim());
+  assert.deepEqual(facts(), ['']);
+  await page.next();
+  assert.deepEqual(facts(), ['2 times']);
 });

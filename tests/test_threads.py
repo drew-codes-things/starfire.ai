@@ -34,6 +34,8 @@ from config import config
 from generation_quota import GenerationQuota
 from model_access import ModelAccessStore
 from model_endpoints import ModelEndpointStore
+from model_failures import ModelFailed
+from told_failures import answer_sentence
 from reply_runs import TooManyReplies
 from task_store import ScheduledTask, TaskRun
 
@@ -429,6 +431,17 @@ def test_an_answer_arrives_quoted_and_the_asked_chat_is_not_changed(clients, end
     with user_data.run_as(account(SAM)):
         assert routes.chat_sessions.get(here).untrusted_content is True
     assert saved(sam, there) == before
+
+
+def test_a_question_the_model_could_not_answer_ends_with_the_plain_sentence(clients, endpoint, monkeypatch):
+    async def fails(*_, **__):
+        raise ModelFailed(answer_sentence("too_slow", MODEL), "504: http://10.1.2.3 gave up")
+
+    monkeypatch.setattr(thread_routes, "run_chat_collected", fails)
+    sam, _ = clients
+    here, there = chat(sam, "planning", "hello"), chat(sam, "budget", "we have 40 pounds", "noted")
+    found = settled(sam, ask(sam, endpoint, here, there).json()["id"])
+    assert (found["status"], found["note"]) == ("failed", answer_sentence("too_slow", MODEL))
 
 
 def test_the_asked_chat_keeps_the_exchange_only_when_chosen(clients, endpoint, answers):
@@ -1278,3 +1291,16 @@ def test_thread_addresses_need_the_areas_they_show_or_change(clients):
             access.custom_roles().change(role_id, None, sorted(permissions.FOR_ROLES - {missing}))
             assert kim.request(method, path, json={}).status_code == 403, (path, missing)
         assert not permissions.allows(permissions.FOR_KEYS, method, path, signed_in=False)
+
+
+def test_a_thread_passes_the_original_of_a_failure_on(monkeypatch):
+    async def broken(*args):
+        raise ModelFailed("it failed", "500: no room")
+
+    monkeypatch.setattr(thread_routes, "_answer", broken)
+
+    async def collect():
+        return [chunk async for chunk in thread_routes._answer_stream(None, "m", None, None, [])]
+
+    [chunk] = asyncio.run(collect())
+    assert json.loads(chunk.removeprefix(b"data: ")) == {"error": "it failed", "error_detail": "500: no room"}

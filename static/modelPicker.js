@@ -219,6 +219,7 @@ function openModelMenu() {
   $('modelSearch').value = '';
   pickerTab = pickerMode(currentModel(), models);
   renderModelMenu();
+  placeMenu(menu);
   refreshModelHealth();
   $('modelSearch').focus();
 }

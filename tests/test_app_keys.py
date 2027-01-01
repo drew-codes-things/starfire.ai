@@ -26,6 +26,7 @@ import app_key_api
 import auth
 import auth_routes
 import auto_model
+import error_scrubbing
 import caller_watch
 import connection_health
 import remote_rules
@@ -2205,3 +2206,157 @@ def test_a_grant_that_names_the_old_id_still_covers_the_renamed_model(app, admin
         assert servers.chats[-1]["body"]["model"] == "new-model-a"
     refused = ask(app, secret, model=f"{remote_a['id']}/other-model")
     assert refused.status_code == 403
+
+
+ECHOED_KEY = {"error": {"message": f"the key {REMOTE_A_KEY} was refused", "type": "auth", "code": 401, "param": None}}
+ECHOED_IN_A_CHOICE = {"id": "c", "choices": [{"index": 0, "finish_reason": "error", "error": {"message": f"bad {REMOTE_A_KEY}"}}]}
+TOLD_AS_AN_OBJECT = {"object": "error", "message": f"bad {REMOTE_A_KEY}", "code": 401}
+TOLD_IN_A_MESSAGE = {"id": "c", "choices": [{"index": 0, "message": {"role": "assistant", "content": "", "error": {"message": REMOTE_A_KEY}}}]}
+TOLD_AS_A_DETAIL = {"error": "it failed", "error_detail": f"401: {REMOTE_A_KEY}", "errors": [REMOTE_A_KEY]}
+TOLD_BY_ITS_TYPE = {"type": "error", "choices": [], "message": f"bad {REMOTE_A_KEY}"}
+TOLD_IN_CAPITALS = {"choices": [], "lastERROR": f"bad {REMOTE_A_KEY}"}
+BARE_ERRORS = [{"message": REMOTE_A_KEY, "code": 401}, {"detail": REMOTE_A_KEY, "status": 401},
+               {"detail": [{"loc": ["key"], "msg": f"bad {REMOTE_A_KEY}"}]}]
+MANY_ERRORS = [ECHOED_KEY, ECHOED_IN_A_CHOICE, TOLD_AS_AN_OBJECT, TOLD_IN_A_MESSAGE, TOLD_AS_A_DETAIL, TOLD_BY_ITS_TYPE,
+               TOLD_IN_CAPITALS, *BARE_ERRORS]
+TEXT_ABOUT_ERRORS = {"id": "c", "choices": [{"index": 0, "finish_reason": None, "delta": {"content": 'an "error" is fine'}}]}
+
+
+def without_the_key(answer):
+    return json.loads(json.dumps(answer).replace(REMOTE_A_KEY, error_scrubbing.SECRET_REMOVED))
+
+
+@pytest.mark.parametrize("sent", [*MANY_ERRORS, [ECHOED_KEY], {"message": REMOTE_A_KEY}, {"detail": REMOTE_A_KEY}])
+def test_an_error_inside_a_good_whole_answer_keeps_its_shape_and_loses_the_saved_key(app, admin, remote_a, servers, sent):
+    secret = make_key(admin)["key"]
+    servers.remote_chat = httpx.Response(200, json=sent)
+    answered = ask(app, secret)
+    assert answered.status_code == 200 and answered.json() == without_the_key(sent)
+
+
+@pytest.mark.parametrize("sent", MANY_ERRORS)
+def test_an_error_inside_a_stream_keeps_its_shape_and_loses_the_saved_key(app, admin, remote_a, servers, sent):
+    secret = make_key(admin)["key"]
+    words = f"data: {json.dumps(TEXT_ABOUT_ERRORS)}\n\n"
+    servers.remote_chat = httpx.Response(200, text=f"{words}data: {json.dumps(sent)}\n\n", headers=EVENT_STREAM)
+    answered = ask(app, secret, stream=True)
+    assert answered.text == f"{words}data: {json.dumps(without_the_key(sent))}\n\n"
+
+
+def test_a_plain_error_answer_to_a_stream_loses_the_saved_key_too(app, admin, remote_a, servers):
+    secret = make_key(admin)["key"]
+    servers.remote_chat = httpx.Response(200, text=json.dumps(ECHOED_KEY, indent=2))
+    assert json.loads(ask(app, secret, stream=True).text) == without_the_key(ECHOED_KEY)
+
+
+def test_an_error_without_a_key_is_passed_on_byte_for_byte(app, admin, remote_a, servers):
+    secret = make_key(admin)["key"]
+    sent = b'{ "error":{"message":"the slot failed" } }'
+    servers.remote_chat = httpx.Response(200, content=sent)
+    assert ask(app, secret).content == sent
+
+
+@pytest.mark.parametrize("sent", MANY_ERRORS)
+def test_an_error_split_over_two_data_lines_loses_the_saved_key(app, admin, remote_a, servers, sent):
+    secret = make_key(admin)["key"]
+    words = f"data: {json.dumps(TEXT_ABOUT_ERRORS)}\n\n"
+    whole = json.dumps(sent)
+    half = whole.index(", ") + 1
+    servers.remote_chat = httpx.Response(200, text=f"{words}event: error\ndata: {whole[:half]}\ndata: {whole[half:]}\n\n{words}",
+                                         headers=EVENT_STREAM)
+    answered = ask(app, secret, stream=True)
+    assert answered.text == f"{words}event: error\ndata: {json.dumps(without_the_key(sent))}\n\n{words}"
+
+
+@pytest.mark.parametrize("message", [
+    {"role": "assistant", "content": f"an error names {REMOTE_A_KEY}"},
+    {"role": "assistant", "content": [{"type": "text", "text": REMOTE_A_KEY, "error": REMOTE_A_KEY}]},
+    {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function", "function": {
+        "name": "f", "arguments": {"error": REMOTE_A_KEY}}}]},
+])
+def test_the_words_of_an_answer_are_never_changed(app, admin, remote_a, servers, message):
+    secret = make_key(admin)["key"]
+    sent = {"id": "c", "choices": [{"index": 0, "finish_reason": "stop", "message": message}]}
+    servers.remote_chat = httpx.Response(200, json=sent)
+    assert ask(app, secret).json() == sent
+
+
+def test_the_choices_of_an_answer_that_calls_itself_an_error_keep_their_words(app, admin, remote_a, servers):
+    secret = make_key(admin)["key"]
+    choices = [{"index": 0, "message": {"role": "assistant", "content": f"the words {REMOTE_A_KEY}"}}]
+    servers.remote_chat = httpx.Response(200, json={"object": "error", "message": REMOTE_A_KEY, "choices": choices})
+    assert ask(app, secret).json() == {"object": "error", "message": error_scrubbing.SECRET_REMOVED, "choices": choices}
+
+
+PICTURE = "iVBORw0KGgo" * 3000
+NORMAL_ANSWERS = {
+    "chat": {"id": "c", "choices": [{"index": 0, "message": {"role": "assistant", "content": f"no error, {REMOTE_A_KEY}"}}]},
+    "ollama chat": {"model": "m", "message": {"role": "assistant", "content": f"no error, {REMOTE_A_KEY}"}, "done": True},
+    "models": {"object": "list", "data": [{"id": "sk-little-model", "object": "model", "owned_by": "http://10.0.0.5/?a=b"}]},
+    "embeddings": {"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.25, -1e-7]}], "model": "m"},
+    "pictures": {"created": 1, "data": [{"b64_json": PICTURE}, {"url": "https://pictures.example.com/a.png?sig=abc&token=def"}]},
+    "sound": {"text": "the password: swordfish", "segments": [{"id": 0, "text": "Bearer of good news"}]},
+    "usage": {"object": "chat.completion.chunk", "usage": {"prompt_tokens": 3, "total_tokens": 4}},
+    "nothing": {},
+}
+
+
+@pytest.mark.parametrize("sent", NORMAL_ANSWERS.values(), ids=NORMAL_ANSWERS)
+def test_a_normal_answer_of_any_kind_stays_the_same_to_the_letter(app, admin, remote_a, servers, sent):
+    secret = make_key(admin)["key"]
+    whole = json.dumps(sent, indent=1).encode()
+    servers.remote_chat = httpx.Response(200, content=whole)
+    assert ask(app, secret).content == whole
+    event = b"data:  " + json.dumps(sent, separators=(" ,", " :")).encode() + b"\n\ndata: [DONE]\n\n"
+    servers.remote_chat = httpx.Response(200, content=event, headers=EVENT_STREAM)
+    assert ask(app, secret, stream=True).content == event
+
+
+def test_the_bytes_of_a_sound_stay_the_same(app, admin, remote_a, servers):
+    secret = make_key(admin)["key"]
+    sound = bytes(range(256)) * 100
+    servers.remote_chat = httpx.Response(200, content=sound, headers={"content-type": "audio/mpeg"})
+    assert ask(app, secret).content == sound
+
+
+@pytest.mark.parametrize("told, passed_on", [
+    (f"event: error\ndata: no entry with {REMOTE_A_KEY}\n\n", "event: error\ndata: no entry with {removed}\n\n"),
+    (f"event:error\ndata: no entry\ndata: with {REMOTE_A_KEY}", "event:error\ndata: no entry\ndata: with {removed}"),
+    (f"data: with {REMOTE_A_KEY}\nevent: error\n\n", "data: with {removed}\nevent: error\n\n"),
+    (f'event: error\ndata: {{"code": 1}}\ndata: with {REMOTE_A_KEY}\n\n',
+     'event: error\ndata: {{"code": 1}}\ndata: with {removed}\n\n'),
+    (f'event: error\ndata: "{REMOTE_A_KEY}"\n\n', 'event: error\ndata: "{removed}"\n\n'),
+    (f'event: error\ndata: {{"message": "{REMOTE_A_KEY}"}}\n\n', 'event: error\ndata: {{"message": "{removed}"}}\n\n'),
+])
+def test_any_text_told_as_an_error_event_loses_the_saved_key(app, admin, remote_a, servers, told, passed_on):
+    secret = make_key(admin)["key"]
+    words = f"data: {json.dumps(TEXT_ABOUT_ERRORS)}\n\n"
+    servers.remote_chat = httpx.Response(200, text=f"{words}{told}", headers=EVENT_STREAM)
+    assert ask(app, secret, stream=True).text == words + passed_on.format(removed=error_scrubbing.SECRET_REMOVED)
+
+
+@pytest.mark.parametrize("failure", ["it failed", '{"code": 1}'])
+def test_plain_words_after_an_error_event_are_passed_on_as_they_came(app, admin, remote_a, servers, failure):
+    secret = make_key(admin)["key"]
+    sent = f"event: error\ndata: {failure}\n\ndata: later words {REMOTE_A_KEY}\n\n"
+    servers.remote_chat = httpx.Response(200, text=sent, headers=EVENT_STREAM)
+    assert ask(app, secret, stream=True).text == sent
+
+
+@pytest.mark.parametrize("depth", [300, 990, 3000])
+@pytest.mark.parametrize("name", ["error", "message"])
+def test_a_deeply_nested_error_loses_the_saved_key(app, admin, remote_a, servers, name, depth):
+    secret = make_key(admin)["key"]
+    servers.remote_chat = httpx.Response(200, text=f'{{"{name}": {"[" * depth}"{REMOTE_A_KEY}"{"]" * depth}}}')
+    answered = ask(app, secret)
+    assert answered.status_code == 200 and REMOTE_A_KEY not in answered.text
+    assert error_scrubbing.SECRET_REMOVED in answered.text
+
+
+def test_the_saved_keys_are_read_once_for_an_error_with_many_texts(app, admin, remote_a, servers, monkeypatch):
+    secret = make_key(admin)["key"]
+    reads, manager_of = [], error_scrubbing.APIKeyManager
+    monkeypatch.setattr(error_scrubbing, "APIKeyManager", lambda folder: reads.append(folder) or manager_of(folder))
+    servers.remote_chat = httpx.Response(200, json={"error": ["no entry"] * 500})
+    assert ask(app, secret).status_code == 200
+    assert len(reads) == 1

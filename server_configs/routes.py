@@ -15,7 +15,7 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 import access
@@ -66,7 +66,7 @@ import task_scheduler
 import thread_tracking
 from agent_loop import run_chat_with_tools
 from connection_words import connection_reason
-from attachments import Attachment, AttachmentError, AttachmentNoRoom, expand_attachments
+from attachments import Attachment, AttachmentError, AttachmentNoRoom, FileRefused, expand_attachments
 from api_key_manager import APIKeyManager
 from approval_policy import ApprovalPolicy
 from connection_health import BAD_ANSWER, FAILURE_WORDS, OLLAMA_PROVIDER, ConnectionHealth, models_or_failure
@@ -102,6 +102,7 @@ from mcp_servers_store import (MCP_SERVER_REPOSITORY, NEEDS_SIGN_IN, REFERENCE_S
 from model_endpoints import (LOCAL_SERVER_KINDS, OLLAMA_KIND, ModelEndpointStore, adopt_started_ollama, chosen_backend_url,
                              detect_ollama, discover_servers, filing_for_local_server, identify_backend,
                              lists_ollama_models, ollama_tags_url)
+from model_failures import ModelFailed, as_the_reader_may_see, told_and_logged
 from ollama_runner import for_runner
 from providers import _host_match, build_models_url
 from task_scheduler import TaskScheduler, compute_next_run
@@ -2573,7 +2574,7 @@ async def _while_signed_in(chunks, sign_in: reply_keeping.SignIn, run=None):
                     reason = run.closed_because if run else ""
                     yield _sse_line({"error": reason or reply_keeping.SIGNED_OUT_STOPPED_REPLY})
                     return
-            yield chunk
+            yield as_the_reader_may_see(chunk, sign_in.user_id)
     finally:
         await chunks.aclose()
 
@@ -2854,6 +2855,11 @@ def _let_it_finish(answering: asyncio.Future) -> None:
     _answering_without_a_listener.add(answering)
     answering.add_done_callback(_forget_answering)
 
+class ToldWithItsOriginal(HTTPException):
+    def __init__(self, status_code: int, failure: ModelFailed):
+        super().__init__(status_code, str(failure))
+        self.failure = failure
+
 async def _response_or_heartbeats(answering: asyncio.Future, keeps_going: bool) -> StreamingResponse:
     done, _ = await asyncio.wait({answering}, timeout=CHECKS_GRACE_SECONDS)
     if done:
@@ -2889,7 +2895,10 @@ def _sign_in_of(request: Request) -> reply_keeping.SignIn:
 @router.post("/chat_stream")
 async def chat_stream_endpoint(body: ChatBody, request: Request):
     model_activity.activity.somebody_writes()
-    return await _unless_the_account_ends(_answer_or_remember(body, _sign_in_of(request)))
+    try:
+        return await _unless_the_account_ends(_answer_or_remember(body, _sign_in_of(request)))
+    except ToldWithItsOriginal as error:
+        return _told_of_a_failed_model(error.failure, error.status_code)
 
 async def _unless_the_account_ends(answering):
     try:
@@ -3008,6 +3017,9 @@ async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_kee
     try:
         messages = await expand_attachments(messages, attachment_store, endpoint.base_url, api_key,
                                             _connection_label(endpoint))
+    except FileRefused as refused:
+        original = told_and_logged(_connection_label(endpoint), refused.original)
+        raise ToldWithItsOriginal(400, ModelFailed(str(refused), original)) from refused
     except AttachmentError as e:
         raise HTTPException(400, str(e))
 
@@ -3394,6 +3406,10 @@ async def chat_context_breakdown(session_id: str, body: ContextBody):
                                              _offered_tool_schemas(endpoint, model, body, project, session), window,
                                              source, chat_context.trim_window(fixed, options), len(session.compactions))}
 
+def _told_of_a_failed_model(failure: ModelFailed, status_code: int = 502) -> JSONResponse:
+    told = failure.event()
+    return JSONResponse({"detail": told.pop("error"), **told}, status_code=status_code)
+
 async def _summary_reply(endpoint, model: str, messages: list[dict]) -> str:
     from agent_loop import run_chat_collected
 
@@ -3434,6 +3450,9 @@ async def _compacted(session_id: str, body: CompactBody) -> dict:
     _take_generation()
     try:
         text = await _summary_reply(endpoint, model, [{"role": "user", "content": chat_context.summary_request_for(told)}])
+    except ModelFailed as failure:
+        _give_back_generation()
+        return _told_of_a_failed_model(failure)
     except RuntimeError as failure:
         _give_back_generation()
         raise HTTPException(502, f"the model could not summarise this chat: {failure}") from failure
@@ -3605,6 +3624,8 @@ async def _quickly_completed(body: QuickCompleteBody) -> dict:
         else:
             text = await screen_checks.checked_collected(model, messages, run_chat_collected(
                 endpoint.base_url, api_key, model, messages, options=options, think=think, notes_cut_off=False))
+    except ModelFailed as failure:
+        return _told_of_a_failed_model(failure)
     except (RuntimeError, ValueError) as e:
         raise HTTPException(502, str(e))
     text = helper_tasks.clean_reply(text)

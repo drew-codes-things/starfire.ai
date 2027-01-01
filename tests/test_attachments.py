@@ -162,3 +162,15 @@ def test_endpoints_without_a_files_api_get_a_clear_error(store, fake_brain):
 def test_missing_attachments_say_to_attach_again(store):
     with pytest.raises(AttachmentError, match="attach the file again"):
         expand([{"role": "user", "content": "x", "attachments": ["0" * 32]}], store, BRAIN)
+
+
+def test_a_refused_file_is_told_in_one_sentence_and_the_original_stays_apart(store, monkeypatch):
+    said = f"no room in /srv/files {'x' * 300} at http://10.0.0.5:8081/v1"
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(attachments.httpx, "AsyncClient", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(400, text=said)), **kwargs))
+    clip = save(store, "clip.mp4", "video/mp4", b"video")
+    with pytest.raises(attachments.FileRefused) as refused:
+        expand([{"role": "user", "content": "watch", "attachments": [clip.id]}], store, BRAIN)
+    assert str(refused.value) == "Arty did not accept clip.mp4. Try another file or ask an administrator."
+    assert refused.value.original == f"400: {said}"

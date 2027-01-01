@@ -351,7 +351,7 @@ function windowsWithFakes() {
     isFocused() { return true; }
     close() {}
   }
-  const electron = { BrowserWindow: FakeWindow, Notification: { isSupported: () => false }, screen: {}, shell: {}, app: { quit() {} } };
+  const electron = { BrowserWindow: FakeWindow, Notification: { isSupported: () => false }, screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }) }, shell: {}, app: { quit() {} } };
   const controller = { get: () => ({ ...DEFAULT_SETTINGS, address: ORIGIN }) };
   const manager = createWindowManager({ electron, controller, pagesDir: '/app/pages', preloadPath: '/app/preload.js', webPreloadPath: '/app/preload-web.js', iconPath: '/app/icon.png' });
   return { manager, created };

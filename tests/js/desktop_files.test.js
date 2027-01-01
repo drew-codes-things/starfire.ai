@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const STATIC = path.join(__dirname, '..', '..', 'static');
-const { canWorkOnFolder, createFolderChat, createFolderChip, FOLDER_NO_PICTURES, FOLDER_SAID_NOTHING, FOLDER_WAITING } = require(path.join(STATIC, 'desktopFilesLogic.js'));
+const { canWorkOnFolder, createFolderChat, createFolderChip, createOpeningChip, FOLDER_OPENING, FOLDER_NO_PICTURES, FOLDER_SAID_NOTHING, FOLDER_WAITING } = require(path.join(STATIC, 'desktopFilesLogic.js'));
 
 const MODEL = { endpoint_id: 'home', id: 'little-model' };
 
@@ -15,7 +15,7 @@ function rig({ opened = { ok: true, folder: 'project', isLocal: true, notes: [] 
   const notes = [];
   let tell = null;
   const bridge = {
-    open: async (...args) => { calls.push(['open', ...args]); return opened; },
+    open: async (...args) => { calls.push(['open', ...args]); return typeof opened === 'function' ? opened() : opened; },
     ask: async (...args) => { calls.push(['ask', ...args]); await during(tell); return typeof answer === 'function' ? answer() : answer; },
     stop: async () => { calls.push(['stop']); },
     close: async () => { calls.push(['close']); },
@@ -166,4 +166,48 @@ test('a folder closed by its button or by the desktop app keeps its own message 
     closeNow = () => closeIt(made);
     assert.deepEqual(await framesOf(ask(made.chat)), [{ error: 'No folder is open.' }]);
   }
+});
+
+test('the page shows that a folder is being opened until the app says it is over or has answered', async () => {
+  let answerNow = null;
+  const { chat, tell } = rig({ opened: new Promise((resolve) => { answerNow = resolve; }) });
+  const opening = chat.open(MODEL, '');
+  assert.equal(chat.isOpening(), false);
+  tell({ kind: 'opening', isOpening: true });
+  assert.equal(chat.isOpening(), true);
+  tell({ kind: 'opening', isOpening: false });
+  assert.equal(chat.isOpening(), false);
+  tell({ kind: 'opening', isOpening: true });
+  answerNow({ ok: false, reason: 'cancelled' });
+  await opening;
+  assert.equal(chat.isOpening(), false);
+});
+
+test('a folder that could not be opened at all leaves no sign of being opened', async () => {
+  const { chat, tell } = rig({ opened: new Promise((resolve, reject) => { setImmediate(() => reject(new Error('gone'))); }) });
+  const opening = chat.open(MODEL, '');
+  tell({ kind: 'opening', isOpening: true });
+  await assert.rejects(opening, /gone/);
+  assert.equal(chat.isOpening(), false);
+});
+
+test('the sign of a folder being opened is a line that screen readers say', () => {
+  const sign = createOpeningChip({ createElement: () => ({ setAttribute(name, value) { this[name] = value; } }) });
+  assert.deepEqual([sign.textContent, sign.role, sign.className], [FOLDER_OPENING, 'status', 'chip tool']);
+});
+
+test('asking again while a folder is being opened asks the app once and keeps the sign', async () => {
+  let answerNow = null;
+  const answers = [new Promise((resolve) => { answerNow = resolve; })];
+  const { chat, calls, notes, tell } = rig({ opened: () => answers.pop() || { ok: false, reason: 'busy' } });
+  const opening = chat.open(MODEL, '');
+  tell({ kind: 'opening', isOpening: true });
+  assert.equal(await chat.open(MODEL, ''), false);
+  assert.equal(chat.isOpening(), true);
+  assert.deepEqual([calls.length, notes], [1, []]);
+  answerNow({ ok: true, folder: 'project', isLocal: true, notes: [] });
+  assert.equal(await opening, true);
+  assert.deepEqual([chat.isOpening(), chat.isOpen()], [false, true]);
+  await chat.open(MODEL, '');
+  assert.equal(calls.length, 2);
 });

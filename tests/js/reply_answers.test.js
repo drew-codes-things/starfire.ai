@@ -173,7 +173,7 @@ test('the page says in plain words that an account change stopped the reply, and
   const page = sendingPage();
   const reason = 'the password of this account was changed, so the reply was stopped';
   await follow(page, streamed({ delta: 'half a reply' }, { error: reason }));
-  assert.ok(page.output.texts().includes('error: ' + reason));
+  assert.ok(page.output.texts().includes(reason));
   assert.strictEqual(page.messages[1].content, 'half a reply');
 });
 
@@ -181,8 +181,59 @@ test('a request refused because the account changed says so and gives the messag
   const page = sendingPage();
   const reason = 'this account was signed out everywhere, so the reply was stopped';
   await follow(page, async () => new Response(JSON.stringify({ detail: reason }), { status: 409 }));
-  assert.ok(page.output.texts().includes('error: ' + reason));
+  assert.ok(page.output.texts().includes(reason));
   assert.strictEqual(page.messages.length, 0);
+});
+
+const SENTENCE = 'Something went wrong while tiny was answering, so try again in a moment or pick another model.';
+const ORIGINAL = '500: the model failed to load';
+
+function shownFailures(page) {
+  const shown = [];
+  page.printFailure = (sentence, original) => shown.push([sentence, original]);
+  return shown;
+}
+
+test('a failed reply shows the sentence, hands over the original only when the server sent one, and keeps the text', async () => {
+  for (const original of [ORIGINAL, undefined]) {
+    const page = sendingPage();
+    const shown = shownFailures(page);
+    await follow(page, streamed({ delta: 'half a reply' }, { error: SENTENCE, ...(original ? { error_detail: original } : {}) }));
+    assert.deepStrictEqual(shown, [[SENTENCE, original]]);
+    assert.strictEqual(page.messages[1].content, 'half a reply');
+  }
+});
+
+test('a model that fails after its tools ran shows why below the reply', async () => {
+  const page = sendingPage();
+  const shown = shownFailures(page);
+  await follow(page, streamed({ delta: 'found two boats' }, { failed_after_tools: SENTENCE, error_detail: ORIGINAL }, { done: true }));
+  assert.deepStrictEqual(shown, [[SENTENCE, ORIGINAL]]);
+  assert.strictEqual(page.messages[1].content, 'found two boats');
+});
+
+test('a picture that was not made shows its sentence and not the name of a tool', async () => {
+  const page = sendingPage();
+  const shown = shownFailures(page);
+  const failure = "ComfyUI can't be reached, so no picture was made. Try again in a few minutes.";
+  await follow(page, streamed({ tool_result: { name: 'generate_image', result: 'error: ' + failure, failure } }, { delta: 'sorry' }, { done: true }));
+  assert.deepStrictEqual(shown, [[failure, undefined]]);
+});
+
+test('a request that failed for an unknown reason claims none, and a reason in plain words is kept', async () => {
+  const notReached = 'starfire cannot be reached. Check your connection and try again.';
+  const { STARFIRE_FAILED } = require('../../static/uiLogic.js');
+  const answers = [
+    [async () => { throw new Error(notReached); }, notReached],
+    [async () => { throw new TypeError('x is undefined'); }, STARFIRE_FAILED],
+    [async () => new Response('<html>Bad Gateway</html>', { status: 502 }), STARFIRE_FAILED],
+  ];
+  for (const [open, sentence] of answers) {
+    const page = sendingPage();
+    const shown = shownFailures(page);
+    await follow(page, open);
+    assert.deepStrictEqual(shown, [[sentence, undefined]]);
+  }
 });
 
 function replyHoldingCode(language, text) {

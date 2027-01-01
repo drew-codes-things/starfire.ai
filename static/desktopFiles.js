@@ -30,6 +30,7 @@ function closeFolderHere() {
 }
 
 function appendFolderChip(box) {
+  if (folderChat && folderChat.isOpening()) box.appendChild(createOpeningChip(document));
   const state = folderChat && folderChat.state();
   if (!state) return;
   box.appendChild(createFolderChip({ document, state, onLookOnly: () => folderChat.toggleLookOnly(), onClose: closeFolderHere }));

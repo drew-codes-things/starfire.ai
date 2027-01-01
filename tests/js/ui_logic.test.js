@@ -1017,3 +1017,13 @@ test('a tool switched on in this chat is named in the request until it is switch
   noteToolSwitch(switchedOn, 'manage_email', false);
   assert.deepEqual(switchedOnToolsField(switchedOn), {});
 });
+
+test('a menu keeps its usual side while it fits there and else takes the side with more room', () => {
+  const { menuPlace } = require('../../static/uiLogic.js');
+  assert.deepEqual(menuPlace({ above: 600, below: 50, height: 500, prefersUp: true }), { isUp: true, room: 600 });
+  assert.deepEqual(menuPlace({ above: 400, below: 300, height: 560, prefersUp: true }), { isUp: true, room: 400 });
+  assert.deepEqual(menuPlace({ above: 300, below: 400, height: 560, prefersUp: true }), { isUp: false, room: 400 });
+  assert.deepEqual(menuPlace({ above: 700, below: 400, height: 300, prefersUp: false }), { isUp: false, room: 400 });
+  assert.deepEqual(menuPlace({ above: 700, below: 100, height: 300, prefersUp: false }), { isUp: true, room: 700 });
+  assert.deepEqual(menuPlace({ above: -20, below: -30, height: 300, prefersUp: true }), { isUp: true, room: 0 });
+});

@@ -33,6 +33,7 @@ from memory_store import MemoryStore
 from model_endpoints import ModelEndpointStore
 from note_store import NoteStore
 from task_store import TaskRunStore, TaskStore
+from told_failures import assert_nothing_made
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 
@@ -214,26 +215,26 @@ def test_the_tool_loop_offers_and_runs_pictures_with_the_picture_model(monkeypat
     assert network.hosts() == ["images.test"]
 
 
-@pytest.mark.parametrize("reply, message", [
-    ("down", "error: the image service could not be reached, so no picture was made"),
-    ("slow", "error: the image service did not answer within 180 s, so no picture was made"),
+@pytest.mark.parametrize("reply, kind, original", [
+    ("down", "unreachable", "the image service could not be reached, so no picture was made"),
+    ("slow", "too_slow", "the image service did not answer within 180 s, so no picture was made"),
     ((503, {"error": {"message": "another picture is still being made"}}),
-     "error: the image service did not make the picture (503): another picture is still being made"),
+     "unknown", "the image service did not make the picture (503): another picture is still being made"),
     ((422, {"error": {"message": "pictures of real people are not made"}}),
-     "error: the image service did not make the picture (422): pictures of real people are not made"),
+     "unknown", "the image service did not make the picture (422): pictures of real people are not made"),
     ((401, {"error": {"message": "a valid API key is required"}}),
-     "error: the image service did not accept starfire's key, so no picture was made"),
+     "key_refused", "the image service did not accept starfire's key, so no picture was made"),
     ((302, httpx.Headers({"location": "https://api.openai.com/v1/images/generations"})),
-     "error: the image service did not make the picture (302): "),
+     "unknown", "the image service did not make the picture (302): "),
     ((200, {"data": [{"b64_json": base64.b64encode(b"GIF89a not a png").decode()}]}),
-     "error: the image service sent back something that is not a picture"),
-    ((200, {"data": []}), "error: the image service sent back something that is not a picture"),
-    ((200, b"<html>gateway</html>"), "error: the image service sent back something that is not a picture"),
+     "unknown", "the image service sent back something that is not a picture"),
+    ((200, {"data": []}), "unknown", "the image service sent back something that is not a picture"),
+    ((200, b"<html>gateway</html>"), "unknown", "the image service sent back something that is not a picture"),
 ])
-def test_a_failing_image_service_never_falls_through_to_another_picture_source(network, admin_ctx, reply, message):
+def test_a_failing_image_service_never_falls_through_to_another_picture_source(network, admin_ctx, caplog, reply, kind, original):
     network.service_reply = reply
     result = call("generate_image", PICTURE_REQUEST, with_every_other_picture_source(admin_ctx))
-    assert result == message
+    assert_nothing_made(result, caplog, kind, "the image service", "picture", original)
     assert network.hosts() == ["images.test"]
     assert admin_ctx.generated_files.list() == []
 
@@ -245,10 +246,11 @@ def test_a_working_image_service_is_the_only_place_asked_even_with_other_sources
 
 
 @pytest.mark.parametrize("mode", [0o644, 0o660, 0o604])
-def test_a_key_file_other_accounts_can_read_or_change_is_refused(network, admin_ctx, key_file, mode):
+def test_a_key_file_other_accounts_can_read_or_change_is_refused(network, admin_ctx, key_file, mode, caplog):
     key_file.chmod(mode)
     result = call("generate_image", PICTURE_REQUEST, admin_ctx)
-    assert result.startswith("error: the image service key file can be read or changed by other accounts")
+    assert_nothing_made(result, caplog, "unknown", "the image service", "picture",
+                        "the image service key file can be read or changed by other accounts")
     assert network.requests == []
 
 
@@ -257,27 +259,30 @@ def test_a_640_key_file_is_accepted(network, admin_ctx, key_file):
     assert json.loads(call("generate_image", PICTURE_REQUEST, admin_ctx))["kind"] == "image"
 
 
-@pytest.mark.parametrize("key_file_setting, message", [
-    ("", "error: IMAGE_SERVICE_KEY_FILE is not set, so starfire has no key for the image service"),
-    ("/nowhere/image-service.key", "error: the image service key file could not be read"),
+@pytest.mark.parametrize("key_file_setting, original", [
+    ("", "IMAGE_SERVICE_KEY_FILE is not set, so starfire has no key for the image service"),
+    ("/nowhere/image-service.key", "the image service key file could not be read"),
 ])
-def test_a_missing_key_is_reported_and_nothing_is_sent(network, tmp_path, key_file_setting, message):
+def test_a_missing_key_is_reported_and_nothing_is_sent(network, tmp_path, caplog, key_file_setting, original):
     ctx = tool_context(str(tmp_path / "data"), True, image_service.ImageService(SERVICE_URL, key_file_setting))
-    assert call("generate_image", PICTURE_REQUEST, with_every_other_picture_source(ctx)) == message
+    result = call("generate_image", PICTURE_REQUEST, with_every_other_picture_source(ctx))
+    assert_nothing_made(result, caplog, "unknown", "the image service", "picture", original)
     assert network.requests == []
 
 
-def test_an_empty_key_file_is_reported(network, admin_ctx, key_file):
+def test_an_empty_key_file_is_reported(network, admin_ctx, key_file, caplog):
     key_file.write_text("\n")
-    assert call("generate_image", PICTURE_REQUEST, admin_ctx) == "error: the image service key file is empty"
+    assert_nothing_made(call("generate_image", PICTURE_REQUEST, admin_ctx), caplog, "unknown", "the image service",
+                        "picture", "the image service key file is empty")
     assert network.requests == []
 
 
 @pytest.mark.parametrize("url", ["ftp://images.test", "images.test:8097", "http://user:pass@images.test",
                                  "http://images.test/?next=elsewhere"])
-def test_an_image_service_address_that_is_not_plain_http_is_refused(network, tmp_path, key_file, url):
+def test_an_image_service_address_that_is_not_plain_http_is_refused(network, tmp_path, key_file, url, caplog):
     ctx = tool_context(str(tmp_path / "data"), True, image_service.ImageService(url, str(key_file)))
-    assert call("generate_image", PICTURE_REQUEST, ctx).startswith("error: IMAGE_SERVICE_URL must be an http or https")
+    assert_nothing_made(call("generate_image", PICTURE_REQUEST, ctx), caplog, "unknown", "the image service", "picture",
+                        "IMAGE_SERVICE_URL must be an http or https")
     assert network.requests == []
 
 

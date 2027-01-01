@@ -35,6 +35,7 @@ function openPage({ answers = {}, scripts = [] } = {}) {
       remove() { this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; },
       focus() { focused = this; },
       appendChild(child) { this.append(child); },
+      scrollIntoView() {},
       addEventListener() {},
       querySelector() { return node('span'); },
     };
@@ -49,6 +50,7 @@ function openPage({ answers = {}, scripts = [] } = {}) {
     document: { createElement: node, body, querySelector: () => node('main') },
     $: fixed,
     els: { input: fixed('userInput'), form: fixed('chatForm') },
+    placeMenu() {},
     localStorage: { getItem: key => storage[key] ?? null, setItem: (key, value) => { storage[key] = value; } },
     sidebarState: { projects: [PROJECT], expandedFolders: new Set(), sessions: [], query: '' },
     apiJson: async (url, options = {}) => {

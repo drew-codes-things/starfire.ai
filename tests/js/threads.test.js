@@ -100,7 +100,10 @@ class Element {
     while (root.parent) root = root.parent;
     return { left: 0, top: everything(root).filter(element => element.className !== 'new-question').indexOf(this) };
   }
-  querySelectorAll() { return everything(this).filter(element => element.tag === 'button'); }
+  querySelectorAll(selector) {
+    return everything(this).filter(element => selector.startsWith('.') ? element.className.split(' ').includes(selector.slice(1)) : element.tag === 'button');
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   set innerHTML(value) { throw new Error('thread text must not go through innerHTML'); }
 }
 
@@ -130,9 +133,9 @@ function openThreadsPage(threads, refusal = () => '') {
     },
     busy: false, currentSessionId: 'c1', isTemporaryChat: () => false, currentModel: () => null,
     currentProjectId: () => 'p1',
-    openSession: async () => {}, setTimeout: later, clearTimeout,
+    openSession: async () => {}, setTimeout: later, clearTimeout, setInterval: () => 0, clearInterval() {},
   });
-  for (const script of ['uiLogic.js', 'answerGuard.js', 'threadsLogic.js', 'threads.js']) {
+  for (const script of ['uiLogic.js', 'answerGuard.js', 'replyStepsLogic.js', 'replySteps.js', 'threadsLogic.js', 'threads.js']) {
     vm.runInContext(fs.readFileSync(path.join(STATIC, script), 'utf8'), context, { filename: script });
   }
   return { context, $, posts, close: () => timers.forEach(clearTimeout) };
@@ -319,5 +322,17 @@ test('a request shows its warnings and where an edit goes', async () => {
     assert.match(notes[1], /without a sandbox/);
     const headers = everything(list).filter(element => element.className === 'diff-card-header');
     assert.deepEqual(headers.map(element => element.textContent), ['Run this command', 'Write this change to /work/a.txt']);
+  });
+});
+
+test('a thread has the line of a reply instead of a list, and its steps are plain words', async () => {
+  const started = '2026-01-01T10:00:00+00:00';
+  const steps = [{ tool: 'mcp__files__read_file', state: 'done' }, { tool: '<b>x</b>', state: 'failed' }];
+  const finished = thread({ status: 'finished', started, finished: '2026-01-01T10:00:12+00:00', steps });
+  assert.deepEqual(logic.threadSteps(finished).map(({ label, state }) => [label, state]), [['Read file', 'done'], ['<b>x</b>', 'failed']]);
+  const running = thread({ id: 't2', started: new Date(Date.now() - 65000).toISOString(), steps: [{ tool: 'run_shell', state: 'running' }] });
+  await withThreads([finished, running, thread({ id: 't3', status: 'lost', started, finished: '', steps })], async (page, list) => {
+    assert.deepEqual(list.querySelectorAll('.steps-words').map(words => words.textContent), ['Thought for 12s', 'Run shell', 'Steps']);
+    assert.deepEqual(list.querySelectorAll('.steps-seconds').map(seconds => seconds.textContent), ['1m 5s']);
   });
 });

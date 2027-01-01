@@ -703,3 +703,17 @@ def test_the_model_is_told_a_named_app_is_looked_at_through_its_window_only():
     description = schema["function"]["description"]
     assert "that app's window" in description
     assert "it takes a screenshot of their whole screen and" not in description
+
+
+def test_a_viewing_model_that_fails_is_told_without_the_saved_keys(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(config, "data_dir", str(tmp_path))
+    APIKeyManager(str(tmp_path)).save("viewer", "viewer-key-for-tests")
+
+    async def viewer(*args, **kwargs):
+        yield ("error", "401: viewer-key-for-tests is not known")
+
+    monkeypatch.setattr(screen_look, "stream_chat_once", viewer)
+    image = {"mime": "image/jpeg", "image": JPEG, "caption": "caption"}
+    asyncio.run(screen_look.described_message(
+        image, lambda picture: screen_look.describe_picture("http://engine:11434", None, "seeing-vl:7b", picture)))
+    assert "could not be described: seeing-vl:7b: 401: " in caplog.text and "viewer-key-for-tests" not in caplog.text

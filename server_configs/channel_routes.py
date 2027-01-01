@@ -34,6 +34,7 @@ from channel_store import (DONE, FAILED, FROM_MEMBER, FROM_MODEL, HELD_BACK, LEF
 from chat_stream import _sse_line, fixed_context_for
 from config import config
 from generation_quota import MinuteLimit
+from model_failures import ModelFailed
 from reply_runs import ChatIsBusy, ReplyRun, TooManyReplies
 from writable_text import WritableBody, holds_unseen, refuse_unwritable
 
@@ -72,6 +73,7 @@ STOPPED = "the answer was stopped"
 BROKE_OFF = "the answer broke off"
 COULD_NOT_ANSWER = "the model could not answer"
 HELD_BACK_EVENT = "held_back"
+MODEL_FAILED_EVENT = "model_failed"
 LEFT_OUT_OF_EXPORT = ("the data file of this channel is missing or damaged, so starfire cannot tell whether you are in it "
                       "and left it out; ask an admin")
 MESSAGES_LEFT_OUT = "some messages of this channel could not be read, so they are missing here; ask an admin"
@@ -832,6 +834,9 @@ async def _answer_stream(endpoint, model: str, system: str, messages: list[dict]
     try:
         text = await thread_routes.answer_without_tools(
             endpoint, model, system, messages, "", lambda: routes._account_holds(user_id, ANSWER_NEEDS))
+    except ModelFailed as failure:
+        yield _sse_line({"error": COULD_NOT_ANSWER, MODEL_FAILED_EVENT: str(failure)})
+        return
     except (RuntimeError, HTTPException) as failure:
         logger.warning("a model did not answer in a channel: %s", failure)
         yield _sse_line({"error": COULD_NOT_ANSWER})
@@ -894,15 +899,21 @@ def _events_of(run: ReplyRun) -> list[dict]:
     return [json.loads(chunk.decode().removeprefix("data:")) for chunk in run.chunks]
 
 
+def _told_in(run: ReplyRun, name: str) -> str:
+    return next((event[name] for event in _events_of(run) if name in event), "")
+
+
 def _why_held_back(run: ReplyRun) -> str:
-    return next((event[HELD_BACK_EVENT] for event in _events_of(run) if HELD_BACK_EVENT in event), "")
+    return _told_in(run, HELD_BACK_EVENT)
 
 
 def _text_and_note(run: ReplyRun, completed: bool) -> tuple[str, str]:
     text = _with_whole_characters("".join(event.get("delta", "") for event in _events_of(run)))
     if completed and text.strip():
         return text, ""
-    return "", STOPPED if run.stopped or run.closed_because else COULD_NOT_ANSWER
+    if run.stopped or run.closed_because:
+        return "", STOPPED
+    return "", _told_in(run, MODEL_FAILED_EVENT).rstrip(".") or COULD_NOT_ANSWER
 
 
 def _keep_answer(channel_id: str, run: ReplyRun, completed: bool) -> None:

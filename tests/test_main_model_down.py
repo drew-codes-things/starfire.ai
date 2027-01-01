@@ -18,6 +18,7 @@ from agent_loop import run_chat_collected
 from config import config
 import test_chat_routing
 from test_chat_routing import login
+from told_failures import answer_sentence, main_model_sentence
 
 app = test_chat_routing.app
 
@@ -65,29 +66,28 @@ def streamed(model=MAIN, base_url=ENGINE):
     return [json.loads(chunk.decode()[len("data: "):]) for chunk in asyncio.run(collect())]
 
 
-def main_down(reason):
-    return {"error": f"The main model couldn't answer just now ({reason}). Try again in a moment, "
-                     "or pick a different model in the model list."}
+def main_down(**for_an_administrator):
+    return {"error": main_model_sentence(), **for_an_administrator}
 
 
-def test_a_main_model_that_fails_to_load_says_so_and_no_other_model_answers(engine):
+def test_a_main_model_that_fails_to_load_says_so_and_no_other_model_answers(engine, caplog):
     asked, answers = engine
     answers[MAIN] = (500, LOAD_FAILED)
-    assert streamed() == [main_down("the engine answered 500: the model failed to load")]
+    assert streamed() == [main_down()] and "Ollama 500: the model failed to load" in caplog.text
     assert asked == [MAIN]
 
 
 def test_an_error_line_before_any_text_says_so_and_no_other_model_answers(engine):
     asked, answers = engine
     answers[MAIN] = (200, LOAD_FAILED + "\n")
-    assert streamed() == [main_down("the model failed to load")]
+    assert streamed() == [main_down()]
     assert asked == [MAIN]
 
 
 def test_an_engine_that_cannot_be_reached_says_so_and_no_other_model_answers(engine):
     asked, answers = engine
     answers[MAIN] = httpx.ConnectError("connection refused")
-    assert streamed() == [main_down("the AI engine could not be reached")]
+    assert streamed() == [{"error": answer_sentence("unreachable", MAIN)}]
     assert asked == [MAIN]
 
 
@@ -150,7 +150,7 @@ def test_the_chat_route_shows_the_plain_message_and_saves_no_reply(app, engine):
     response = admin.post("/api/chat_stream", json={"endpoint_id": endpoint.id, "model": MAIN, "messages": HELLO,
                                                     "session_id": session["id"], "reply_index": 1})
     events = [json.loads(line[len("data:"):]) for line in response.text.splitlines() if line.startswith("data:")]
-    assert main_down("the engine answered 500: the model failed to load") in events
+    assert main_down(error_detail="Ollama 500: the model failed to load") in events
     stored = admin.get(f"/api/chat/sessions/{session['id']}").json()["messages"]
     assert [message["role"] for message in stored] == ["user"] and asked == [MAIN]
 

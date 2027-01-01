@@ -4,6 +4,7 @@ const FOLDER_ASK_MODE = 'ask';
 const FOLDER_LOOK_MODE = 'look';
 const FOLDER_STEP_MARKS = { completed: 'done', failed: 'not done' };
 const FOLDER_WAITING = 'Waiting for you to answer in the starfire Desktop window';
+const FOLDER_OPENING = 'Opening the folder…';
 const FOLDER_OPEN_FAILED = 'The folder could not be opened.';
 const FOLDER_ASK_FAILED = 'The folder did not answer.';
 const FOLDER_NO_PICTURES = 'Pictures cannot be sent while a folder is open. Take them off, or close the folder first.';
@@ -28,6 +29,8 @@ function createFolderChat({ bridge, onChange, onNote }) {
   let isLookOnly = false;
   let listener = null;
   let closedByLeaving = 0;
+  let isOpening = false;
+  let isPicking = false;
 
   function forget() {
     folder = null;
@@ -36,7 +39,17 @@ function createFolderChat({ bridge, onChange, onNote }) {
     onChange();
   }
 
+  function showOpening(isShown) {
+    if (isOpening === isShown) return;
+    isOpening = isShown;
+    onChange();
+  }
+
   function takeEvent(event) {
+    if (event && event.kind === 'opening') {
+      showOpening(event.isOpening === true);
+      return;
+    }
     if (event && event.kind === 'closed') {
       const wasOpen = folder !== null;
       forget();
@@ -46,8 +59,19 @@ function createFolderChat({ bridge, onChange, onNote }) {
     if (listener && event) listener(event);
   }
 
+  async function pickedFolder(model) {
+    isPicking = true;
+    try {
+      return await bridge.open(model.endpoint_id, model.id);
+    } finally {
+      isPicking = false;
+      showOpening(false);
+    }
+  }
+
   async function open(model, currentChatId) {
-    const answer = await bridge.open(model.endpoint_id, model.id);
+    if (isPicking) return false;
+    const answer = await pickedFolder(model);
     if (!answer || !answer.ok) {
       const isQuiet = answer && ['cancelled', 'missing', 'viewer', 'busy'].includes(answer.reason);
       if (!isQuiet) onNote((answer && answer.error) || FOLDER_OPEN_FAILED);
@@ -131,12 +155,21 @@ function createFolderChat({ bridge, onChange, onNote }) {
   return {
     open, close, follow, ask,
     isOpen: () => folder !== null,
+    isOpening: () => isOpening,
     state: () => (folder === null ? null : { ...folder, isLookOnly }),
     toggleLookOnly() {
       isLookOnly = !isLookOnly;
       onChange();
     },
   };
+}
+
+function createOpeningChip(document) {
+  const chip = document.createElement('span');
+  chip.className = 'chip tool';
+  chip.setAttribute('role', 'status');
+  chip.textContent = FOLDER_OPENING;
+  return chip;
 }
 
 function createFolderChip({ document, state, onLookOnly, onClose }) {
@@ -161,5 +194,5 @@ function createFolderChip({ document, state, onLookOnly, onClose }) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { canWorkOnFolder, createFolderChat, createFolderChip, folderStepText, FOLDER_NO_PICTURES, FOLDER_SAID_NOTHING, FOLDER_WAITING };
+  module.exports = { canWorkOnFolder, createFolderChat, createFolderChip, createOpeningChip, folderStepText, FOLDER_NO_PICTURES, FOLDER_OPENING, FOLDER_SAID_NOTHING, FOLDER_WAITING };
 }

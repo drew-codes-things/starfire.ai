@@ -11,6 +11,7 @@ import content_screen
 import remote_rules
 from capped_replies import ReplyTooLarge
 from long_checks import MOST_CHARS_IN_A_THREAD, TooLongToCheck, Turns, checked_apart
+from model_failures import DETAIL, ERROR
 from openai_answers import (DATA_PREFIX, DONE_MARK, event_payload, guarded_openai_whole, message_texts,
                             read_part_of_an_event)
 
@@ -169,10 +170,13 @@ def is_ending(payload) -> bool:
         isinstance(choice, dict) and choice.get("finish_reason") for choice in payload.get("choices") or []))
 
 
+TOLD_OF_A_FAILURE = (ERROR, DETAIL)
+
+
 def upstream_error(payload) -> bytes | None:
     if not isinstance(payload, dict) or not payload.get("error"):
         return None
-    return DATA_PREFIX + b" " + json.dumps({"error": payload["error"]}).encode() + SSE_EVENT_END
+    return DATA_PREFIX + b" " + json.dumps({name: payload[name] for name in TOLD_OF_A_FAILURE if name in payload}).encode() + SSE_EVENT_END
 
 
 async def failure_told_by(chunk: bytes) -> bytes | None:

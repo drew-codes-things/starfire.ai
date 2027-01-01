@@ -243,7 +243,7 @@ async function refreshNoteList() {
           const itemLi = document.createElement('li');
           itemLi.className = 'note-item-row' + (item.done ? ' done' : '');
           const checked = item.done ? 'checked' : '';
-          itemLi.innerHTML = `<input type="checkbox" ${checked} /><span class="note-item-text">${escapeHtml(item.text)}</span>`;
+          itemLi.innerHTML = `<input type="checkbox" aria-label="${escapeHtml(item.text)}" ${checked} /><span class="note-item-text">${escapeHtml(item.text)}</span>`;
           itemLi.querySelector('input').onchange = async () => {
             await fetch(`/api/notes/${n.id}/items/${idx}/toggle`, { method: 'POST' });
             await refreshNoteList();

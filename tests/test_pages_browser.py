@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -390,3 +391,257 @@ def test_a_note_says_when_its_due_date_cannot_be_read(page, due, said, kind):
 def test_the_cross_that_turns_a_tool_off_is_as_clear_as_its_name(page):
     page.run("""$('activeTools').innerHTML = '<span class="chip tool"><span class="chip-label">Web search</span><button>×</button></span>'; 0""")
     assert page.run("getComputedStyle(document.querySelector('#activeTools .chip button')).opacity") == "1"
+
+
+WIDE_TABLE = """
+  models = [];
+  messages = [{ role: 'user', content: 'q' }, { role: 'assistant', content: `| Day | Morning | Afternoon | Evening | Cost per person | Notes |
+|---|---|---|:---:|---:|---|
+| Saturday | Ferry at nine | Lighthouse walk | Dinner at the pier | 42.50 | Book the table a day before |` }];
+  rerenderAll();
+  0
+"""
+BROKEN_WORDS = """(() => {
+  const broken = [];
+  for (const cell of document.querySelectorAll('.line.ai td')) {
+    const text = cell.firstChild;
+    for (const word of text.data.matchAll(/\\S+/g)) {
+      const range = document.createRange();
+      range.setStart(text, word.index);
+      range.setEnd(text, word.index + word[0].length);
+      if (range.getClientRects().length > 1) broken.push(word[0]);
+    }
+  }
+  return broken;
+})()"""
+
+
+def test_a_phone_keeps_the_words_of_a_wide_table_whole_and_scrolls_the_table(phone):
+    phone.run(WIDE_TABLE)
+    assert phone.run(BROKEN_WORDS) == []
+    assert phone.run("(table => table.scrollWidth > table.clientWidth)(document.querySelector('.line.ai table'))") is True
+    assert phone.run("document.documentElement.scrollWidth <= innerWidth") is True
+
+
+def test_a_table_keeps_the_alignment_of_its_columns(page):
+    page.run(WIDE_TABLE)
+    aligned = "[...document.querySelectorAll('.line.ai %s')].map(cell => getComputedStyle(cell).textAlign)"
+    assert page.run(aligned % "td") == page.run(aligned % "th") == ["left", "left", "left", "center", "right", "left"]
+
+
+def test_a_list_of_tasks_says_what_is_done(page):
+    page.run("models = []; messages = [{ role: 'assistant', content: '- [x] Ferry booked\\n- [ ] Table booked' }]; rerenderAll(); 0")
+    assert page.run("[...document.querySelectorAll('.line.ai li')].map(item => item.textContent.trim())") == [
+        "\u2611 Ferry booked", "\u2610 Table booked"]
+    assert page.run("document.querySelectorAll('.line.ai input').length") == 0
+
+
+SHOWN_LISTS = """(async () => {
+  const real = window.fetch;
+  const answers = {
+    '/api/memory': { memories: [{ id: 'm1', text: 'Likes "tea"', category: 'fact', pinned: false }] },
+    '/api/notes': { notes: [{ id: 'n1', title: 'Shopping', note_type: 'checklist', items: [{ text: 'Lentils', done: false }] }] },
+  };
+  window.fetch = async url => new Response(JSON.stringify(answers[String(url).split('?')[0]] || {}));
+  try {
+    await refreshMemoryList();
+    await refreshNoteList();
+  } finally {
+    window.fetch = real;
+  }
+  Object.assign(sidebarState, { sessions: [{ id: 'c1', title: 'Soup' }], folders: [{ id: 'f1', name: 'Travel' }] });
+  renderSidebar();
+  models = [{ id: 'fern', endpoint_id: 'e', provider: 'ollama' }];
+  addCompareColumn();
+  const name = selector => document.querySelector(selector).getAttribute('aria-label');
+  return [name('#memoryList input'), name('.note-item-row input'), name('.chat-item-menu-btn'), name('#folderList .folder-menu-btn'),
+    name('.compare-model-select')];
+})()"""
+
+
+def test_each_control_of_a_list_has_a_name_that_says_what_it_belongs_to(page):
+    assert page.run(SHOWN_LISTS) == ['Pin Likes "tea"', "Lentils", "Options for chat Soup", "Options for folder Travel", "Model of this column"]
+
+
+def test_comparing_models_starts_in_the_prompt_and_goes_back_to_the_button(page):
+    page.press("Tab", 9)
+    page.run("$('compareBtn').focus(); 0")
+    page.press("Enter", ENTER, "\r")
+    assert page.run("document.activeElement.id") == "comparePromptInput"
+    page.press("Escape", ESCAPE)
+    wait_for(lambda: page.run("$('compareModal').hidden && document.activeElement.id === 'compareBtn'"), "the focus on the button again")
+
+
+MENUS = [("accountMenuBtn", "accountMenu"), ("exportBtn", "exportMenu"), ("modelPickerBtn", "modelMenu")]
+
+
+@pytest.mark.parametrize("button, menu", MENUS)
+def test_a_menu_opened_from_the_keyboard_takes_the_focus_and_escape_gives_it_back(page, button, menu):
+    page.run(f"$('{button}').focus(); $('{button}').click(); 0")
+    assert page.run(f"$('{menu}').contains(document.activeElement)") is True
+    page.press("Escape", ESCAPE)
+    assert page.run(f"[$('{menu}').hidden, document.activeElement.id]") == [True, button]
+
+
+@pytest.mark.parametrize("button, menu", MENUS)
+def test_a_menu_closes_when_the_focus_moves_on(page, button, menu):
+    page.run(f"$('{button}').focus(); $('{button}').click(); 0")
+    assert page.run(f"$('{menu}').hidden") is False
+    for _ in range(12):
+        page.press("Tab", 9)
+    assert page.run(f"[$('{menu}').hidden, $('{menu}').contains(document.activeElement)]") == [True, False]
+
+
+def test_the_arrow_keys_move_through_the_download_menu(page):
+    page.run("$('exportBtn').click(); 0")
+    page.press("ArrowDown", 40)
+    assert page.run("document.activeElement.dataset.format") == "md"
+
+
+def test_closing_the_chat_controls_gives_the_focus_back(page):
+    page.run("$('controlsBtn').click(); els.sysPrompt.focus(); 0")
+    page.press("Escape", ESCAPE)
+    assert page.run("[$('controlsPanel').hidden, document.activeElement.id]") == [True, "controlsBtn"]
+
+
+def test_a_link_that_looks_like_a_button_has_its_words_in_the_middle_on_a_phone(phone):
+    phone.run("document.querySelector('.settings-tab[data-tab=accounts]').classList.remove('admin-only'); openSettings('accounts'); 0")
+    above, below = phone.run("""(() => {
+      const link = document.querySelector('a.btn[href="/arty-devices.html"]');
+      const words = document.createRange();
+      words.selectNodeContents(link);
+      const [box, text] = [link.getBoundingClientRect(), words.getBoundingClientRect()];
+      return [text.top - box.top, box.bottom - text.bottom];
+    })()""")
+    assert abs(above - below) <= 2
+
+
+SENTENCE = "Something went wrong while tiny was answering, so try again in a moment or pick another model."
+ORIGINAL = "500: no room in /srv/models for http://10.1.2.3:9000"
+STREAM_WITH = """(() => {
+  window.realFetch ||= window.fetch;
+  const frames = %s;
+  window.fetch = async (url, options) => String(url).endsWith('/chat_stream')
+    ? new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\\n\\n`).join(''))
+    : window.realFetch(url, options);
+  return 0;
+})()"""
+COMPARED = """(() => {
+  openCompare();
+  const column = document.querySelector('.compare-column');
+  const select = column.querySelector('.compare-model-select');
+  select.replaceChildren(new Option('tiny', 'tiny', true, true));
+  select.selectedOptions[0].dataset.endpointId = 'e1';
+  runCompareColumn(column, 'hello');
+  return 0;
+})()"""
+ASKED_IN_THE_CHAT = """(() => {
+  models.push({ id: 'tiny', endpoint_id: 'e1', provider: 'ollama' });
+  tempChatToggle.checked = true;
+  send('hello', models.at(-1));
+  return 0;
+})()"""
+SHOWN_FAILURE = """(() => {
+  const line = document.querySelector('%s .line.err');
+  if (!line) return null;
+  const original = line.querySelector('details');
+  return { sentence: line.firstChild.textContent, open: !!original && original.open,
+    original: original ? original.querySelector('pre').textContent : null,
+    before: document.querySelector('%s').innerText.includes('Half an answer') };
+})()"""
+
+
+@pytest.mark.parametrize("detail", [ORIGINAL, None])
+@pytest.mark.parametrize("ask, place", [(COMPARED, ".compare-column-output"), (ASKED_IN_THE_CHAT, "#output")])
+def test_a_failed_answer_keeps_its_text_and_shows_the_original_only_when_it_was_sent_and_unfolded(page, ask, place, detail):
+    page.run("document.querySelectorAll('.line.err').forEach(line => line.remove())")
+    failure = {"error": SENTENCE, **({"error_detail": detail} if detail else {})}
+    page.run(STREAM_WITH % json.dumps([{"delta": "Half an answer"}, failure]))
+    page.run(ask)
+    shown = wait_for(lambda: page.run(SHOWN_FAILURE % (place, place)), "the sentence")
+    assert shown == {"sentence": SENTENCE, "open": False, "original": detail, "before": True}
+    if detail:
+        page.run(f"document.querySelector('{place} .line.err summary').click()")
+        assert page.run(SHOWN_FAILURE % (place, place))["open"] is True
+
+
+TIMES_SHOWN = "['taskTime', 'taskDay', 'taskCron'].filter(id => $(id).offsetParent)"
+CREATED_TASK = """(async () => {
+  const real = window.fetch;
+  let sent = null;
+  window.fetch = async (url, options = {}) => {
+    if (url !== '/api/tasks' || options.method !== 'POST') return new Response('{}');
+    sent = JSON.parse(options.body);
+    return new Response('{}');
+  };
+  $('taskPrompt').value = 'say hello';
+  try { await $('createTaskBtn').onclick(); } finally { window.fetch = real; }
+  return ['scheduled_time', 'scheduled_day', 'cron_expression'].filter(name => name in sent).map(name => sent[name]);
+})()"""
+
+
+def test_an_automation_shows_keeps_and_sends_only_the_times_its_schedule_uses(page):
+    page.run("openSettings('automations'); 0")
+    wait_for(lambda: page.run("!!$('taskSchedule').offsetParent"), "the form")
+    used = {"once": ["taskTime"], "weekly": ["taskTime", "taskDay"], "cron": ["taskCron"], "daily": ["taskTime"]}
+    typed = {"taskTime": "07:30", "taskDay": "monday", "taskCron": "0 7 * * 1"}
+    page.run("; ".join(f"$('{field}').value = '{value}'" for field, value in typed.items()) + "; 0")
+    for schedule in ("once", "weekly", "cron", "daily", "weekly"):
+        page.run(f"$('taskSchedule').value = '{schedule}'; $('taskSchedule').dispatchEvent(new Event('change')); 0")
+        assert page.run(TIMES_SHOWN) == used[schedule]
+        assert page.run(CREATED_TASK) == [typed[field] for field in used[schedule]]
+
+
+ANSWERED_BY_ARTY_ROUTES = """(async () => {
+  const real = window.fetch;
+  window.fetch = async () => new Response(JSON.stringify({ detail: 'the sentence' }), { status: 503, headers: %s });
+  try { await %s(); } finally { window.fetch = real; }
+  return [$('%s').textContent, $('%s').className];
+})()"""
+
+
+@pytest.mark.parametrize("headers, look", [({"X-Arty": "not-connected"}, "settings-hint"), ({}, "settings-hint error")])
+@pytest.mark.parametrize("refresh, status", [("refreshArtyMemory", "artyMemoryStatus"), ("refreshArtyRecent", "artyForgetResult"),
+                                             ("refreshArtyLater", "artyLaterStatus")])
+def test_only_an_arty_somebody_uses_shows_its_problem_in_red(page, refresh, status, headers, look):
+    assert page.run(ANSWERED_BY_ARTY_ROUTES % (json.dumps(headers), refresh, status, status)) == ["the sentence", look]
+
+
+def test_the_words_of_connections_and_hardware_are_plain(page):
+    texts = page.run("['providers', 'hardware'].map(tab => document.querySelector(`.settings-panel[data-panel=${tab}]`).textContent)")
+    assert not any(jargon in text for text in texts for jargon in ("Configured endpoints", "nvidia-smi", "`", "VRAM", "inference"))
+
+
+@pytest.mark.parametrize("light", [True, False])
+def test_an_error_line_can_be_read_on_every_surface(page, light):
+    page.run(f"document.documentElement.classList.toggle('light', {str(light).lower()}); 0")
+    contrasts = page.run(f"""(() => {{ {LUMINANCE}
+      const line = els.output.appendChild(document.createElement('div'));
+      line.className = 'line err';
+      const shown = getComputedStyle(line);
+      const measured = ['--bg', '--bg-sunken', '--surface', '--raised'].map(name => {{
+        paint.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(name); paint.fillRect(0, 0, 1, 1);
+        const box = luminance(shown.backgroundColor);
+        const ink = luminance(shown.color);
+        return (Math.max(ink, box) + .05) / (Math.min(ink, box) + .05);
+      }});
+      line.remove();
+      return measured;
+    }})()""")
+    page.run("document.documentElement.classList.remove('light'); 0")
+    assert min(contrasts) >= 4.5, contrasts
+
+
+def test_the_name_of_a_folder_is_shown_as_text_and_never_read_as_markup(page):
+    name = '"><b id="planted">Trips & <i>more</i>'
+    shown = page.run(f"""(() => {{
+      sidebarState.folders = [{{ id: 'f1', name: {json.dumps(name)} }}];
+      renderSidebar();
+      const row = document.querySelector('#folderList .folder-row');
+      const seen = [row.querySelector('.chat-item-title').textContent, row.querySelector('.folder-menu-btn').getAttribute('aria-label'),
+                    row.querySelectorAll('b, i#planted').length];
+      sidebarState.folders = [];
+      renderSidebar();
+      return seen;
+    }})()""")
+    assert shown == [name, f"Options for folder {name}", 0]

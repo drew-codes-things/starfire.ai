@@ -79,6 +79,8 @@ function renderComposerPopup() {
     popupEls.list.appendChild(li);
   });
   popupEls.box.hidden = false;
+  placeMenu(popupEls.box);
+  popupEls.list.children[popupIndex].scrollIntoView({ block: 'nearest' });
 }
 
 function removeTriggerText() {

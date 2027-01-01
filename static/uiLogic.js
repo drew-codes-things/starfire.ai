@@ -312,6 +312,11 @@ async function failureMessage(response, fallback) {
   return body && typeof body.detail === 'string' && body.detail ? body.detail : fallback;
 }
 
+async function artyFailure(response, fallback) {
+  const isQuiet = response.headers?.get('X-Arty') === 'not-connected';
+  return Object.assign(new Error(await failureMessage(response, fallback)), { isQuiet });
+}
+
 const STOP_FAILURE_PREFIX = 'could not stop the reply on the server: ';
 
 async function requestStop(path, post) {
@@ -338,6 +343,20 @@ const TURN_ID_BYTES = 16;
 function newTurnId(cryptoApi) {
   const bytes = cryptoApi.getRandomValues(new Uint8Array(TURN_ID_BYTES));
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const STARFIRE_FAILED = 'Something went wrong in starfire, so try again in a moment.';
+
+function failedRequest({ detail, error_detail: original }) {
+  return Object.assign(new Error(typeof detail === 'string' && detail ? detail : STARFIRE_FAILED), { original });
+}
+
+function failedReply(event) {
+  return Object.assign(new Error(event.error), { fromServer: true, original: event.error_detail });
+}
+
+function plainFailure(failure) {
+  return failure.name === 'TypeError' ? STARFIRE_FAILED : failure.message;
 }
 
 async function releasingOnFailure(run, release) {
@@ -1011,6 +1030,12 @@ function switchedOnToolsField(switchedOn) {
   return switchedOn.size ? { switched_on_tools: [...switchedOn] } : {};
 }
 
+function menuPlace({ above, below, height, prefersUp }) {
+  const usual = prefersUp ? above : below;
+  const isUp = height <= usual ? prefersUp : above > below || (above === below && prefersUp);
+  return { isUp, room: Math.max(0, Math.floor(isUp ? above : below)) };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     attachedFileBlock, dataProblemsText, existingMailRuleQuestion, confirmRuleForExistingMail,
@@ -1027,9 +1052,10 @@ if (typeof module !== 'undefined' && module.exports) {
     CHAT_TITLE_CHARS, submitOnEnter, closeOnEscape, chatTitleFrom, firstUnusedModel,
     MAX_SPOKEN_CHARS, takeSpokenSentences, speakableText, spokenPieces,
     REGENERATE_WITH, regenerateChoice,
-    menuFocusIndex, menuKeyHandler,
+    menuFocusIndex, menuKeyHandler, menuPlace,
     showListLoading,
-    failureMessage, requestReplyStop, requestTurnStop, createReplyTurn, newTurnId, releasingOnFailure,
+    failureMessage, artyFailure, requestReplyStop, requestTurnStop, createReplyTurn, newTurnId, releasingOnFailure,
+    failedRequest, failedReply, plainFailure, STARFIRE_FAILED,
     NO_EMAIL_ACCOUNTS, ruleAccountChoices,
     AUTO_MODEL_ID, AUTO_MODEL_NAME, AUTO_MODEL_HINT, AUTO_CHOICE, isAutoChoice, modelChoiceToShow,
     fixedContextNote, paramFieldState, chatOptionsFor, autoRoleChoices, autoPickLabel, replyModelLabel, addKeptAnswers,

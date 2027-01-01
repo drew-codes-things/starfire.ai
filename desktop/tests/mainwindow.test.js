@@ -5,17 +5,26 @@ const { DEFAULT_SETTINGS } = require('../src/settings');
 
 const ADDRESS = 'https://starfire.example.com';
 
-function build() {
+const LARGE_SCREEN = { x: 0, y: 0, width: 1920, height: 1040 };
+
+function screenWith(workArea) {
+  return { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea }) };
+}
+
+function build({ workArea = LARGE_SCREEN } = {}) {
   const windows = [];
   class FakeWindow {
     constructor(options) {
       this.options = options;
       this.reloads = 0;
-      this.webContents = { on() {}, setWindowOpenHandler() {}, loadURL() {}, reload: () => { this.reloads += 1; }, send() {} };
+      this.loads = 0;
+      this.isClosed = false;
+      this.pageListeners = new Map();
+      this.webContents = { on: (name, handler) => this.pageListeners.set(name, handler), setWindowOpenHandler() {}, loadURL() {}, reload: () => { this.reloads += 1; }, send() {} };
       windows.push(this);
     }
     on() {}
-    loadURL() {}
+    loadURL() { this.loads += 1; }
     loadFile() {}
     removeMenu() {}
     show() {}
@@ -24,9 +33,9 @@ function build() {
     isMinimized() { return false; }
     isVisible() { return true; }
     isFocused() { return true; }
-    close() {}
+    close() { this.isClosed = true; }
   }
-  const electron = { BrowserWindow: FakeWindow, Notification: { isSupported: () => false }, screen: {}, shell: {}, app: { quit() {} } };
+  const electron = { BrowserWindow: FakeWindow, Notification: { isSupported: () => false }, screen: screenWith(workArea), shell: {}, app: { quit() {} } };
   const controller = { get: () => ({ ...DEFAULT_SETTINGS, address: ADDRESS, closeToTray: true }) };
   const manager = createWindowManager({ electron, controller, pagesDir: '/app/pages', preloadPath: '/app/preload.js', webPreloadPath: '/app/preload-web.js', iconPath: '/app/icon.png' });
   return { manager, windows };
@@ -68,6 +77,46 @@ test('reloading with no starfire window open does nothing', () => {
   assert.doesNotThrow(() => manager.reloadMain());
 });
 
+test('a page that could not be reached is loaded again when the window is opened, and its notice goes', () => {
+  const { manager, windows } = build();
+  manager.showMain();
+  manager.showMain();
+  assert.equal(windows[0].loads, 1);
+  windows[0].pageListeners.get('did-fail-load')({}, -102, 'ERR_CONNECTION_REFUSED', `${ADDRESS}/`, true);
+  assert.equal(windows.length, 2);
+  manager.showMain();
+  assert.equal(windows[0].loads, 2);
+  assert.equal(windows[1].isClosed, true);
+  manager.showMain();
+  assert.equal(windows[0].loads, 2);
+});
+
+test('a part of the page that fails, or a load that was replaced, does not load the page again', () => {
+  const { manager, windows } = build();
+  manager.showMain();
+  windows[0].pageListeners.get('did-fail-load')({}, -102, 'ERR_CONNECTION_REFUSED', `${ADDRESS}/frame`, false);
+  windows[0].pageListeners.get('did-fail-load')({}, -3, 'ERR_ABORTED', `${ADDRESS}/`, true);
+  manager.showMain();
+  assert.equal(windows[0].loads, 1);
+  assert.equal(windows.length, 1);
+});
+
+test('the windows fit on a small screen with their title bar, and keep their size on a large one', () => {
+  const sizesOn = (workArea) => {
+    const { manager, windows } = build({ workArea });
+    manager.showMain();
+    manager.showSettings();
+    return windows.map(({ options }) => [options.width, options.height]);
+  };
+  assert.deepEqual(sizesOn(LARGE_SCREEN), [[1200, 800], [520, 760]]);
+  for (const workArea of [{ x: 0, y: 0, width: 1366, height: 724 }, { x: 0, y: 0, width: 1024, height: 560 }]) {
+    for (const [width, height] of sizesOn(workArea)) {
+      assert.ok(width <= workArea.width);
+      assert.ok(height + 36 <= workArea.height);
+    }
+  }
+});
+
 test('focusConnect reports whether a connect window was open and focuses it', () => {
   const { manager, windows } = build();
   assert.equal(manager.focusConnect(), false);
@@ -91,7 +140,7 @@ test('leaving the starfire page is told in every way it can happen', () => {
     hide() {}
     isMinimized() { return false; }
   }
-  const electron = { BrowserWindow: LeavingWindow, Notification: {}, screen: {}, shell: {}, app: { quit() {} } };
+  const electron = { BrowserWindow: LeavingWindow, Notification: {}, screen: screenWith(LARGE_SCREEN), shell: {}, app: { quit() {} } };
   const controller = { get: () => ({ ...DEFAULT_SETTINGS, address: ADDRESS, closeToTray: closesToTray }) };
   createWindowManager({ electron, controller, pagesDir: '', preloadPath: '', webPreloadPath: '', iconPath: '', onMainLeft: () => { left += 1; } }).showMain();
   listeners.get('page did-start-navigation')({ isMainFrame: true, isSameDocument: true });

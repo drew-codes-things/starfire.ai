@@ -114,7 +114,7 @@ def test_the_line_runs_opens_a_dialog_and_stays_on_the_finished_reply(running):
     assert expanded(page) == "false"
     assert page.run("document.activeElement.className").startswith("steps-line")
     page.run(f"tell({{ steps: {{ steps: {json.dumps([SEARCH, FAILED])}, ms: 14100 }} }}); tell({{ done: true }}); finishReply(); reply")
-    assert page.run("document.querySelector('.steps-line').textContent") == "Worked for 14s"
+    assert page.run("document.querySelector('.steps-line').textContent") == "Thought for 14s"
     assert page.run("saved[1].stepList.steps.length") == 2
 
 
@@ -143,7 +143,7 @@ def test_a_reply_that_breaks_off_or_is_stopped_keeps_its_steps(running, ending):
     page = running
     searching = {**SEARCH, "state": "running", "ms": None}
     page.run(f"tell({{ step: {json.dumps(searching)}, ms: 6 }}); tell({{ delta: 'Half' }}); tell({json.dumps(ending)}); finishReply(); reply")
-    assert page.run("document.querySelector('.line-row .steps-line').textContent") == "Worked for 1s"
+    assert page.run("document.querySelector('.line-row .steps-line').textContent") == "Thought for 1s"
     assert page.run("document.querySelectorAll('.steps-line.running, .steps-seconds').length") == 0
     assert page.run("messages[1].stepList.steps.map(step => step.state)") == ["stopped"]
 
@@ -160,7 +160,7 @@ def test_the_steps_are_there_again_after_a_reload_and_outside_text_stays_text(pa
     assert page.run("document.querySelectorAll('.steps-line').length") == 1
     page.run("document.querySelector('.steps-line').click()")
     text = page.run("document.querySelector('.steps-list').textContent")
-    assert "Searched <b>the</b> web" in text and "<img src=x" in text and "failed" in text
+    assert "Searched <b>the</b> web" in text and "<img src=x" in text and "Reading a page didn't work" in text and "failed" not in text
     assert page.run("document.querySelectorAll('.steps-list img, .steps-list b, .steps-list i').length") == 0
     links = page.run("[...document.querySelectorAll('.steps-list a')].map(a => [a.href, a.rel, a.target])")
     assert links == [["https://sea.example/list", "noopener noreferrer", "_blank"]]
@@ -233,14 +233,14 @@ def test_a_new_chat_takes_the_line_of_arty_away_and_stops_its_clock(page):
 
 
 def test_the_words_can_be_read_in_both_themes(page):
-    page.run(f"messages = [{{ role: 'assistant', content: 'a', stepList: {{ ms: 1, steps: [{json.dumps(FAILED)}] }} }}]; rerenderAll(); document.querySelector('.steps-line').click()")
+    page.run(f"messages = [{{ role: 'assistant', content: 'a', stepList: {{ ms: 1, steps: {json.dumps([{**FAILED, "state": "stopped"}, {**FAILED, "id": 4}])} }} }}]; rerenderAll(); document.querySelector('.steps-line').click()")
     colours = """(() => { const of = (s, p) => getComputedStyle(document.querySelector(s))[p];
-      return [of('.step-label', 'color'), of('.step-state', 'color'), of('.steps-modal', 'backgroundColor')]; })()"""
+      return [of('.step-label', 'color'), of('.step-state', 'color'), of('.steps-modal', 'backgroundColor'), of('[data-state=failed] .step-label', 'color')]; })()"""
     dark = page.run(colours)
     page.run("document.documentElement.classList.toggle('light'); document.body.classList.toggle('light')")
     light = page.run(colours)
     page.run("document.documentElement.classList.toggle('light'); document.body.classList.toggle('light')")
-    assert len({*dark}) == 3 and len({*light}) == 3 and dark != light
+    assert len({*dark}) == 4 and len({*light}) == 4 and dark != light
 
 
 def test_a_click_hands_only_this_chat_to_artybox_in_a_new_tab(page, site):
@@ -256,3 +256,237 @@ def test_a_click_hands_only_this_chat_to_artybox_in_a_new_tab(page, site):
     assert artybox.heard == [{"origin": site.url, "hash": "#continue", "data": {
         "type": "artybox.continue.offer", "version": 1, "title": "hello",
         "messages": [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]}}]
+
+
+PHONE = {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True}
+SAVED = {"ms": 12000, "steps": [SEARCH, FAILED]}
+OPEN_SAVED = f"""messages = [{{ role: 'assistant', content: 'a', stepList: {json.dumps(SAVED)} }}]; rerenderAll();
+  document.querySelector('.steps-line').focus(); document.querySelector('.steps-line').click(); 0"""
+IS_CLOSED = "document.getElementById('stepsModal').hidden && document.activeElement.className === 'steps-line'"
+
+
+@pytest.fixture
+def phone(page):
+    page.call("Page.bringToFront")
+    page.call("Emulation.setDeviceMetricsOverride", **PHONE)
+    page.call("Emulation.setTouchEmulationEnabled", enabled=True)
+    page.run(OPEN_SAVED)
+    wait_for(lambda: page.run("document.querySelector('.steps-modal').getAnimations().every(each => each.playState === 'finished')"), "the sheet to stand still")
+    yield page
+    page.call("Emulation.setTouchEmulationEnabled", enabled=False)
+
+
+def swipe(page, selector, distance):
+    x, y = page.run(f"(() => {{ const box = document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return [box.x + 40, box.y + 10]; }})()")
+    page.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+    for part in range(1, 6):
+        page.call("Input.dispatchTouchEvent", type="touchMove", touchPoints=[{"x": x, "y": y + distance * part / 5}])
+    page.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
+
+def test_on_a_phone_the_summary_sits_at_the_bottom_and_a_swipe_down_takes_it_away(phone):
+    box = phone.run("(() => { const box = document.querySelector('.steps-modal').getBoundingClientRect(); return [box.left, box.right, box.bottom]; })()")
+    assert box == [0, 390, 844]
+    swipe(phone, ".steps-modal .modal-header", 40)
+    assert phone.run("document.getElementById('stepsModal').hidden") is False
+    assert phone.run("document.querySelector('.steps-modal').style.transform") == ""
+    swipe(phone, ".steps-list", 200)
+    wait_for(lambda: phone.run(IS_CLOSED), "the sheet to go and the focus to come back")
+
+
+def test_on_a_phone_the_mark_of_a_step_stands_beside_its_words(phone):
+    apart = phone.run("""[...document.querySelectorAll('.step')].map(step => {
+      const mark = getComputedStyle(step, '::before');
+      const words = step.querySelector('.step-label').getBoundingClientRect();
+      return Math.abs(step.getBoundingClientRect().top + parseFloat(mark.top) + parseFloat(mark.height) / 2 - (words.top + words.height / 2));
+    })""")
+    assert len(apart) == 2 and max(apart) < 2
+
+
+def test_the_back_button_of_a_phone_closes_the_summary_and_leaves_the_chat_open(phone):
+    entries = phone.run("history.length")
+    phone.run("history.back(); 0")
+    wait_for(lambda: phone.run(IS_CLOSED), "the sheet to go")
+    phone.run("currentSessionId = 'c1'; document.querySelector('.steps-line').click(); onChatChanged(); 0")
+    assert phone.run("history.state?.showsSteps") is True
+    phone.press("Escape", ESCAPE)
+    wait_for(lambda: phone.run("!history.state && location.hash === '#chat=c1'"), "the entry to be given back and the address to stay")
+    assert phone.run("history.length") == entries
+    assert phone.run(IS_CLOSED)
+
+
+def touch(page, kind, *points):
+    page.call("Input.dispatchTouchEvent", type=kind, touchPoints=[{"x": x, "y": y} for x, y in points])
+
+
+STANDS_STILL = "document.querySelector('.steps-modal').style.transform === '' && !document.querySelector('.steps-modal').classList.contains('pulled')"
+
+
+@pytest.mark.parametrize("ending", ["touchEnd", "touchCancel", "close"])
+def test_a_swipe_on_a_step_that_is_drawn_again_still_belongs_to_the_sheet(phone, ending):
+    x, y = phone.run("(() => { const box = document.querySelector('.step-label').getBoundingClientRect(); return [box.x + 20, box.y + 8]; })()")
+    touch(phone, "touchStart", (x, y))
+    touch(phone, "touchMove", (x, y + 20))
+    touch(phone, "touchMove", (x, y + 40))
+    assert phone.run("document.querySelector('.steps-modal').style.transform") == "translateY(40px)"
+    phone.run("stepsPanel.drawn = []; redrawOpenSteps(); 0")
+    if ending == "close":
+        phone.press("Escape", ESCAPE)
+        assert phone.run(STANDS_STILL) is True
+        touch(phone, "touchMove", (x, y + 60))
+        touch(phone, "touchEnd")
+    else:
+        touch(phone, ending)
+        assert phone.run("document.getElementById('stepsModal').hidden") is False
+    assert phone.run(STANDS_STILL) is True
+
+
+def test_a_second_finger_ends_a_swipe_and_two_fingers_do_not_pull_the_sheet(phone):
+    x, y = phone.run("(() => { const box = document.querySelector('.steps-modal .modal-header').getBoundingClientRect(); return [box.x + 40, box.y + 10]; })()")
+    touch(phone, "touchStart", (x, y))
+    touch(phone, "touchMove", (x, y + 40))
+    assert phone.run(STANDS_STILL) is False
+    touch(phone, "touchStart", (x, y + 40), (x + 90, y + 40))
+    assert phone.run(STANDS_STILL) is True
+    touch(phone, "touchMove", (x, y + 90), (x + 90, y + 90))
+    assert phone.run(STANDS_STILL) is True
+    touch(phone, "touchEnd")
+    assert phone.run("document.getElementById('stepsModal').hidden") is False
+
+
+def test_a_finger_that_went_up_first_does_not_pull_the_sheet_down(phone):
+    x, y = phone.run("(() => { const box = document.querySelector('.steps-modal .modal-header').getBoundingClientRect(); return [box.x + 40, box.y + 10]; })()")
+    touch(phone, "touchStart", (x, y))
+    touch(phone, "touchMove", (x, y - 30))
+    touch(phone, "touchMove", (x, y + 120))
+    assert phone.run(STANDS_STILL) is True
+    touch(phone, "touchEnd")
+    assert phone.run("document.getElementById('stepsModal').hidden") is False
+
+
+def test_forward_after_the_summary_was_closed_leaves_no_dead_press_of_back(phone):
+    phone.press("Escape", ESCAPE)
+    wait_for(lambda: phone.run("!history.state"), "the entry to be given back")
+    phone.run("window.pops = 0; addEventListener('popstate', () => { pops += 1; }); history.forward(); 0")
+    wait_for(lambda: phone.run("pops > 1 && !history.state"), "the empty entry to be left again")
+    phone.run("new Promise(done => setTimeout(done, 300))")
+    assert phone.run("[pops, location.pathname, document.getElementById('stepsModal').hidden]") == [2, "/", True]
+    phone.run("document.querySelector('.steps-line').click(); 0")
+    assert phone.run("[history.state?.showsSteps, document.getElementById('stepsModal').hidden]") == [True, False]
+
+
+def test_a_swipe_down_in_a_scrolled_summary_scrolls_and_does_not_close_it(phone):
+    steps = [{**FAILED, "id": at, "label": f"Step {at}"} for at in range(40)]
+    phone.run(f"stepsPanel.line.steps = () => usableSteps({{ steps: {json.dumps(steps)} }}).steps; redrawOpenSteps(); document.querySelector('.steps-modal .modal-body').scrollTop = 600; 0")
+    swipe(phone, ".steps-modal .modal-body", 200)
+    assert phone.run("document.getElementById('stepsModal').hidden") is False
+    assert phone.run(STANDS_STILL) is True
+
+
+CHAT_AFTER_A_RELOAD = f"""(() => {{
+  window.pops = 0;
+  addEventListener('popstate', () => {{ pops += 1; }});
+  const real = window.fetch;
+  const chat = {{ id: 'c1', title: 'kept', messages: [{{ role: 'assistant', content: 'kept answer', stepList: {json.dumps(SAVED)} }}] }};
+  const answers = {{ '/api/auth/me': {{ id: 'u1', role: 'user' }}, '/api/chat/sessions/c1': chat }};
+  window.fetch = async (url, options) => (answers[url] ? new Response(JSON.stringify(answers[url])) : real(url, options));
+}})()"""
+
+
+def test_a_reload_with_the_summary_open_leaves_no_dead_press_of_back(phone):
+    phone.call("Page.enable")
+    counter = phone.call("Page.addScriptToEvaluateOnNewDocument", source=CHAT_AFTER_A_RELOAD)["identifier"]
+    try:
+        phone.run("closeSteps(); 0")
+        wait_for(lambda: phone.run("!history.state"), "the entry to be given back")
+        phone.run("history.replaceState(null, '', '/#chat=c1'); localStorage.setItem('sf_user', 'u1'); document.querySelector('.steps-line').click(); window.old = true; 0")
+        entries = phone.run("history.length")
+        phone.call("Page.reload")
+        wait_for(lambda: phone.run("!window.old && document.readyState === 'complete' && !history.state && document.querySelector('.steps-line') && pops > 0"), "the chat and the entry to be given back after the reload")
+        phone.run("new Promise(done => setTimeout(done, 300))")
+        assert phone.run("[pops, location.pathname + location.hash, history.length, currentSessionId]") == [1, "/#chat=c1", entries, "c1"]
+        assert "kept answer" in phone.run("els.output.textContent")
+        phone.run("document.querySelector('.steps-line').click(); closeSteps(); 0")
+        wait_for(lambda: phone.run("pops === 2 && !history.state && location.hash === '#chat=c1'"), "the next Summary to give its entry back too")
+    finally:
+        phone.call("Page.removeScriptToEvaluateOnNewDocument", identifier=counter)
+        phone.run("localStorage.clear(); 0")
+
+
+def test_a_shorter_list_leaves_no_old_step_and_a_new_opening_unfolds_all_pages(page):
+    page.run(OPEN_SAVED)
+    page.run("document.querySelector('.step-fold').click(); closeSteps(); document.querySelector('.steps-line').click(); 0")
+    assert page.run("document.querySelector('.step-fold').getAttribute('aria-expanded')") == "true"
+    page.run("stepsPanel.line.steps = () => usableSteps({ steps: [{ id: 9, label: 'Only one' }] }).steps; redrawOpenSteps(); 0")
+    assert page.run("[...document.querySelectorAll('.step-label')].map(label => label.textContent)") == ["Only one"]
+
+
+def test_the_page_of_a_shared_session_fits_a_small_phone_with_large_text(site, browser):
+    browser.call("Emulation.setDeviceMetricsOverride", width=320, height=640, deviceScaleFactor=1, mobile=True)
+    browser.call("Page.navigate", url=site.url + "/arty-cli.html?session=0123456789abcdef")
+    wait_for(lambda: browser.run("document.readyState === 'complete' && !!document.querySelector('.arty-cli-state')"), "the session")
+    browser.run("document.documentElement.style.fontSize = '200%'; 0")
+    page_width, buttons, box_width = browser.run("""(() => {
+      const buttons = [...document.querySelectorAll('.arty-cli-composer button')];
+      buttons.forEach(button => { button.hidden = false; });
+      return [document.documentElement.scrollWidth, buttons.filter(button => button.checkVisibility()).length,
+        document.querySelector('.arty-cli-composer textarea').getBoundingClientRect().width];
+    })()""")
+    assert page_width <= 320 and buttons == 2
+    assert box_width > 150
+
+
+def test_the_pages_of_a_search_fold_and_stay_folded_when_a_step_comes_in(running):
+    page = running
+    page.run(f"tell({{ step: {json.dumps(SEARCH)}, ms: 1300 }}); document.querySelector('.steps-line').click(); 0")
+    wait_for(lambda: page.run("document.querySelectorAll('.step-card').length") == 1, "the page found")
+    state = "[document.querySelector('.step-fold').getAttribute('aria-expanded'), document.querySelector('.step-pages').checkVisibility()]"
+    assert page.run(state) == ["true", True]
+    page.run("document.querySelector('.step-fold').focus(); document.querySelector('.step-fold').click(); 0")
+    assert page.run(state) == ["false", False]
+    page.run(f"tell({{ step: {json.dumps({**SEARCH, 'ms': 2600})}, ms: 2700 }}); 0")
+    wait_for(lambda: page.run("document.querySelector('.step-facts').textContent") == "1 result · 3s", "the step to change")
+    assert page.run(state) == ["false", False]
+    assert page.run("document.activeElement.className") == "step-head step-fold"
+    page.run("closeSteps(); finishReply(); reply")
+
+
+def test_a_compared_reply_shows_its_steps_and_the_keyboard_stays_in_the_summary(page):
+    frames = [{"step": SEARCH, "ms": 6}, {"delta": "Hi"}, {"steps": SAVED}, {"done": True}]
+    page.run("""(() => {
+      window.fetch = async (url, options) => { window.asked = JSON.parse(options.body);
+        return new Response(%s.map(frame => `data: ${JSON.stringify(frame)}\\n\\n`).join('')); };
+      openCompare();
+      const select = document.querySelector('.compare-model-select');
+      select.replaceChildren(new Option('tiny', 'tiny', true, true));
+      select.selectedOptions[0].dataset.endpointId = 'e1';
+      runCompareColumn(document.querySelector('.compare-column'), 'hello');
+      return 0;
+    })()""" % json.dumps(frames))
+    wait_for(lambda: page.run("document.querySelector('.compare-column > .steps-line')?.textContent") == "Thought for 12s", "the line of the compared reply")
+    assert page.run("asked.show_steps") is True
+    page.run("document.querySelector('.compare-column > .steps-line').click(); 0")
+    for _ in range(5):
+        page.press("Tab", 9)
+        assert page.run("document.getElementById('stepsModal').contains(document.activeElement)") is True
+    page.press("Escape", ESCAPE)
+    assert page.run("[document.getElementById('stepsModal').hidden, compareEls.modal.hidden, document.activeElement.className]") == [True, False, "steps-line"]
+
+
+def test_the_steps_of_a_thread_open_in_the_summary_and_follow_it(page):
+    page.run("""(() => {
+      window.thread = { id: 't1', kind: 'reply', title: 'work', status: 'running', started: new Date().toISOString(), finished: '', approvals: [],
+        steps: [{ tool: 'run_shell', state: 'running' }], delivered: [], answer: '', question: '', note: '', chat_id: 'c1', asked_title: '' };
+      window.fetch = async url => new Response(JSON.stringify(url === '/api/threads' ? { threads: [thread] } : { sessions: [] }));
+      openThreads();
+      return 0;
+    })()""")
+    wait_for(lambda: page.run("!!document.querySelector('.thread-card .steps-line')"), "the line of the thread")
+    page.run("document.querySelector('.thread-card .steps-line').click(); 0")
+    labels = "[...document.querySelectorAll('.step-label')].map(label => label.textContent)"
+    assert page.run(labels) == ["Run shell"]
+    page.run("thread = { ...thread, steps: [{ tool: 'run_shell', state: 'done' }, { tool: 'read_file', state: 'running' }] }; 0")
+    wait_for(lambda: page.run(labels) == ["Run shell", "Read file"], "the next step of the thread")
+    page.press("Escape", ESCAPE)
+    assert page.run("[document.getElementById('stepsModal').hidden, $('threadsModal').hidden]") == [True, False]
+    assert page.run("document.activeElement === document.querySelector('.thread-card .steps-line')") is True

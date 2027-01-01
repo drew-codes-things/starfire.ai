@@ -4,7 +4,6 @@ const THREAD_STATUS_WORDS = Object.freeze({
   running: 'running', finished: 'finished', failed: 'failed', stopped: 'stopped', lost: 'lost in a restart',
 });
 const THREAD_KIND_WORDS = Object.freeze({ reply: 'Reply in', question: 'Question from', task: 'Task' });
-const STEP_WORDS = Object.freeze({ running: 'running', done: 'done', failed: 'failed', stopped: 'stopped' });
 
 function threadStatusWords(thread) {
   if (thread.status === 'running' && thread.approvals.length) return 'waiting for your approval';
@@ -17,8 +16,19 @@ function threadHeading(thread) {
   return `${kind} "${thread.title}"`;
 }
 
-function stepLine(step) {
-  return `${step.tool.replace(/^mcp__[^_]+__/, '').replace(/_/g, ' ')}: ${STEP_WORDS[step.state] || step.state}`;
+function toolWords(tool) {
+  const words = tool.replace(/^mcp__[^_]+__/, '').replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function threadSteps(thread) {
+  return thread.steps.map((step, id) => ({ id, kind: 'other', label: toolWords(step.tool), state: step.state }));
+}
+
+function threadWorkedMs(thread, now) {
+  const end = thread.status === 'running' ? now : Date.parse(thread.finished);
+  const worked = end - Date.parse(thread.started);
+  return Number.isFinite(worked) ? Math.max(0, worked) : null;
 }
 
 function approvalLabel(approval) {
@@ -68,7 +78,7 @@ function askProblem({ currentChatId, temporary, askedChatId, question }) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    threadStatusWords, threadHeading, stepLine, approvalLabel, approvalUrl, stopOutcomeWords, threadAnnouncements,
+    threadStatusWords, threadHeading, threadSteps, threadWorkedMs, approvalLabel, approvalUrl, stopOutcomeWords, threadAnnouncements,
     deliveryChoices, chatsToAsk, askProblem,
   };
 }

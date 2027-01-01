@@ -64,6 +64,24 @@ test('with allow rules saved in ArtyCode or in the folder, the app asks before A
   }
 });
 
+test('with saved allow rules a byte order mark is shown to stay only when this ArtyCode says it keeps it', async (t) => {
+  const answers = [
+    [{ _meta: { arty: { keepsByteOrderMark: true } } }, true], [{ _meta: { arty: { keepsByteOrderMark: 'yes' } } }, false], [{ _meta: null }, false], [undefined, false],
+  ];
+  for (const [agentCapabilities, isKept] of answers) {
+    const rewrite = ['write_file', { path: 'a.txt', content: 'two\n', overwrite: true }];
+    const rig = createFolderRig(t, { behaviour: { agentCapabilities, keepsMark: isKept }, replies: [calls(rewrite)] });
+    fs.mkdirSync(rig.settings, { recursive: true });
+    fs.writeFileSync(path.join(rig.settings, 'settings.json'), JSON.stringify({ permissions: { allow: ['write_file'] } }));
+    fs.writeFileSync(path.join(rig.folder, 'a.txt'), '\ufeffone\n');
+    await rig.session.open(CHOICE);
+    await rig.ask();
+    const added = rig.seen.prompts[0].diff.find((line) => line.kind === 'added');
+    assert.deepEqual(added.pieces.map((piece) => piece.text), isKept ? ['\\ufeff', 'two'] : ['two'], JSON.stringify(agentCapabilities));
+    assert.equal(rig.fileText('a.txt'), isKept ? '\ufefftwo\n' : 'two\n');
+  }
+});
+
 test('what ArtyCode checks by itself after an edit does not reach the model', async (t) => {
   const rig = createFolderRig(t, { behaviour: { checkPrints: '\nLint (ruff) found problems in a.txt:\n1 | KEY=made-up-value' }, replies: [calls(EDIT)] });
   await rig.session.open(CHOICE);
@@ -239,6 +257,28 @@ test('a crash carries what ArtyCode printed', async (t) => {
   assert.equal((await rig.ask()).ok, false);
   assert.match(rig.seen.crashes[0].reason, /code 7/);
   assert.match(rig.seen.crashes[0].detail, /made up trouble/);
+});
+
+test('Windows line ends in what ArtyCode printed are not shown as codes', async (t) => {
+  const rig = createFolderRig(t, { behaviour: { diesOnPrompt: 'made up\r\ntrouble\r\n' } });
+  await rig.session.open(CHOICE);
+  await rig.ask();
+  assert.equal(rig.seen.crashes[0].detail, 'made up\ntrouble');
+});
+
+test('hidden characters in what ArtyCode printed are shown as codes', async (t) => {
+  const rig = createFolderRig(t, { behaviour: { diesOnPrompt: 'made up\u001b[31m\u202e trouble\n' } });
+  await rig.session.open(CHOICE);
+  await rig.ask();
+  assert.equal(rig.seen.crashes[0].detail, 'made up\\u001b[31m\\u202e trouble');
+});
+
+test('an ArtyCode that ends before it answers is said to need an update, one that answered is not', async (t) => {
+  const early = createFolderRig(t, { behaviour: { diesAtStart: true } });
+  assert.match((await early.session.open(CHOICE)).error, /code 3.*update it/);
+  const late = createFolderRig(t, { behaviour: { diesOnPrompt: true } });
+  await late.session.open(CHOICE);
+  assert.doesNotMatch((await late.ask()).error, /update it/);
 });
 
 test('a helper that dies, hangs or speaks another version at the start is reported and stopped', async (t) => {
@@ -576,4 +616,107 @@ test('a reply that breaks off runs none of its calls', async (t) => {
     assert.deepEqual(rig.seen.prompts, []);
     assert.deepEqual(rig.ran(), []);
   }
+});
+
+function stepTitles(rig) {
+  return rig.seen.events.filter((event) => event.kind === 'tool' && event.status === 'failed').map((event) => event.title);
+}
+
+test('a step that was refused is told to the person in one plain sentence and to the model in its own words', async (t) => {
+  const wide = ['edit_file', { path: 'a.txt', old_text: 'one', new_text: 'two\r\nthree' }];
+  const cases = [
+    [['run_command', { command: 'npm test' }], {}, 'You did not allow this command', /^Not done: the person did not allow this command\. Do not run it again/],
+    [['run_command', { command: 'cat .env' }], {}, 'This command names a file that keeps secrets, so it was not run', /^Not done: the command names a file that keeps secrets/],
+    [EDIT, { mode: 'look' }, 'Look only is on, so nothing was changed and nothing was run', /^Not done: the person turned on Look only/],
+    [wide, {}, 'The model asked for a step that cannot be done here', /^Not done: write line ends as/],
+    [['read_file', { path: '/etc/passwd' }], {}, 'The model asked for a step that cannot be done here', /^Not done \(path\)/],
+  ];
+  for (const [call, extra, told, forTheModel] of cases) {
+    const rig = createFolderRig(t, { replies: [calls(call)], allows: false });
+    await rig.session.open(CHOICE);
+    await rig.ask('do it', extra);
+    assert.deepEqual(stepTitles(rig), [told]);
+    assert.match(rig.seen.sent[1].messages.at(-1).content, forTheModel);
+  }
+});
+
+test('with saved allow rules a refused edit is told in plain words too', async (t) => {
+  for (const [allows, told] of [[() => false, 'You did not allow this change'], [(rig) => { fs.writeFileSync(path.join(rig.folder, 'a.txt'), 'new\n'); return true; }, 'The file changed while you were asked, so this change was not made']]) {
+    const rig = createFolderRig(t, { replies: [calls(EDIT)], allows: () => allows(rig) });
+    fs.mkdirSync(rig.settings, { recursive: true });
+    fs.writeFileSync(path.join(rig.settings, 'settings.json'), JSON.stringify({ permissions: { allow: ['edit_file'] } }));
+    await rig.session.open(CHOICE);
+    await rig.ask();
+    assert.deepEqual(stepTitles(rig), [told]);
+  }
+});
+
+function withToolsLeftOut(level, reply = says('I cannot see any files.')) {
+  return () => {
+    const answer = reply();
+    answer.headers.set('X-Starfire-Tools-Left-Out', level);
+    return answer;
+  };
+}
+
+function notesOf(rig) {
+  return rig.seen.events.filter((event) => event.kind === 'note').map((event) => event.text);
+}
+
+test('a model that may not use tools is named as the reason once for each folder and model', async (t) => {
+  const rig = createFolderRig(t, { replies: Array.from({ length: 4 }, () => withToolsLeftOut('none')) });
+  await rig.session.open(CHOICE);
+  await rig.ask();
+  await rig.ask();
+  assert.equal(notesOf(rig).length, 1);
+  assert.match(notesOf(rig)[0], /^This model cannot work in folders.*Pick another model/);
+  await rig.ask('do it', { model: 'other-model' });
+  assert.equal(notesOf(rig).length, 2);
+  await rig.session.open(CHOICE);
+  await rig.ask();
+  assert.equal(notesOf(rig).length, 3);
+});
+
+test('a model that may only look is told apart, and not at all while Look only is on', async (t) => {
+  const rig = createFolderRig(t, { replies: [withToolsLeftOut('careful'), withToolsLeftOut('careful')] });
+  await rig.session.open(CHOICE);
+  await rig.ask('look', { mode: 'look' });
+  assert.deepEqual(notesOf(rig), []);
+  await rig.ask();
+  assert.equal(notesOf(rig).length, 1);
+  assert.match(notesOf(rig)[0], /^This model can only look at the files of this folder.*pick another model/);
+});
+
+test('any other word about left out tools is neither believed nor shown', async (t) => {
+  const words = ['full', 'visit https://example.com', 'None', 'constructor', ''];
+  const rig = createFolderRig(t, { replies: words.map((word) => withToolsLeftOut(word)) });
+  await rig.session.open(CHOICE);
+  for (const word of words) await rig.ask(word || 'nothing');
+  assert.deepEqual(notesOf(rig), []);
+});
+
+function openingsOf(rig) {
+  return rig.seen.events.filter((event) => event.kind === 'opening').map((event) => event.isOpening);
+}
+
+test('the page hears that the folder is being opened and that it is over, however it ends', async (t) => {
+  const ways = [
+    [{}, {}, true],
+    [{}, { confirmFolder: async () => false }, false],
+    [{ isLocal: false }, { confirmOnline: async () => false }, false],
+    [{ options: { clientOptions: { startTimeoutMs: 1500, killGraceMs: 200 } }, behaviour: { silentAtStart: true } }, {}, false],
+  ];
+  for (const [made, answers, isOpened] of ways) {
+    const rig = createFolderRig(t, made);
+    Object.assign(rig.dialogs, answers);
+    assert.equal((await rig.session.open(CHOICE)).ok, isOpened);
+    assert.deepEqual(openingsOf(rig), [true, false]);
+  }
+});
+
+test('nothing is being opened before a folder is picked', async (t) => {
+  const rig = createFolderRig(t);
+  rig.dialogs.pickFolder = async () => { assert.deepEqual(openingsOf(rig), []); return null; };
+  assert.equal((await rig.session.open(CHOICE)).reason, 'cancelled');
+  assert.deepEqual(openingsOf(rig), []);
 });

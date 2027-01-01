@@ -281,4 +281,4 @@ function createToolGate({ guard, approveCommand, approveEdit = async () => true,
   };
 }
 
-module.exports = { createToolGate, CHANGING_TOOLS, COMMAND_TOOL };
+module.exports = { createToolGate, CHANGING_TOOLS, COMMAND_TOOL, LOOK_ONLY, NO_TO_EDIT, SAID_NO, SECRET_COMMAND };

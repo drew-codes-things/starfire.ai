@@ -60,7 +60,10 @@ async function apiJson(url, options = {}) {
   }
   const r = await fetch(url, init);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof data.detail === 'string' && data.detail ? data.detail : 'server error ' + r.status);
+  if (!r.ok) {
+    const reason = typeof data.detail === 'string' && data.detail ? data.detail : 'server error ' + r.status;
+    throw Object.assign(new Error(reason), { original: data.error_detail });
+  }
   return data;
 }
 
@@ -72,6 +75,51 @@ function closeAllMenus(except) {
   $('accountMenuBtn').setAttribute('aria-expanded', String(!$('accountMenu').hidden));
   $('plusBtn').setAttribute('aria-expanded', String(!$('plusMenu').hidden));
 }
+
+const MENU_MARGIN_PX = 14;
+const MENUS_BESIDE_A_BUTTON = '.menu, .model-menu, .composer-popup';
+
+function pageInset(side) {
+  return parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--safe-${side}`)) || 0;
+}
+
+function placeMenu(menu) {
+  menu.classList.remove('opens-up', 'opens-down');
+  menu.style.removeProperty('--menu-room');
+  if (menu.hidden || getComputedStyle(menu).position !== 'absolute') return;
+  const page = document.querySelector('.app').getBoundingClientRect();
+  const holder = menu.offsetParent.getBoundingClientRect();
+  const anchor = menu === $('composerPopup') ? $('form').getBoundingClientRect() : holder;
+  const place = menuPlace({
+    above: anchor.top - page.top - pageInset('top') - MENU_MARGIN_PX,
+    below: page.bottom - pageInset('bottom') - anchor.bottom - MENU_MARGIN_PX,
+    height: menu.offsetHeight,
+    prefersUp: menu.matches('.up, .composer-popup'),
+  });
+  menu.classList.add(place.isUp ? 'opens-up' : 'opens-down');
+  menu.style.setProperty('--menu-room', `${place.room}px`);
+  menu.style.setProperty('--below-anchor', `${anchor.bottom - holder.top}px`);
+}
+
+function placeOpenMenus() {
+  document.querySelectorAll(MENUS_BESIDE_A_BUTTON).forEach(placeMenu);
+  if (!$('chatMenu').hidden && contextMenuAnchor?.isConnected) placeContextMenu();
+}
+
+window.addEventListener('resize', placeOpenMenus);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', placeOpenMenus);
+
+function closeMenusAndReturnFocus() {
+  const holder = document.activeElement.closest('.menu-wrap, .model-picker');
+  closeAllMenus();
+  if (holder) holder.querySelector('button').focus();
+}
+
+document.addEventListener('focusin', e => {
+  if (e.target.closest('.context-menu, .chat-item-menu-btn, .folder-menu-btn')) return;
+  const holder = e.target.closest('.menu-wrap, .model-picker');
+  closeAllMenus(holder && holder.querySelector('.menu, .model-menu'));
+});
 
 document.addEventListener('click', e => {
   if (!e.target.closest('.menu-wrap, .model-picker, .context-menu, .chat-item-menu-btn, .folder-menu-btn')) closeAllMenus();

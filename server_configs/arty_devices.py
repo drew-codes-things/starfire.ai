@@ -7,9 +7,12 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, StrictBool
 
 import access
+import auth_routes
+import user_data
 from api_key_manager import APIKeyManager
 from capped_replies import MAX_JSON_REPLY_BYTES, asked_with_a_cap
 from config import config
+from error_scrubbing import original_to_show
 from logging_setup import logged_address, with_logged_addresses
 from model_endpoints import ModelEndpointStore
 
@@ -29,8 +32,16 @@ CODE_LETTERS = re.compile(r"^[A-HJ-NP-Z2-9]{8}$")
 SEPARATORS = re.compile(r"[\s-]")
 REFUSED = {401, 403}
 PASSED_ON = {404, 429}
-NO_ADDRESS = "Set ARTY_BASE_URL in starfire's .env to Arty's address (for example http://<arty-host>:8081/v1), then restart starfire."
+OPTIONAL = "Arty is optional and is not connected here. An administrator can connect it under Settings > Connections."
+NO_ADDRESS = ("Arty is optional and is not connected here. To connect it, set ARTY_BASE_URL in starfire's .env to Arty's address "
+              "(for example http://<arty-host>:8081/v1), restart starfire and add Arty under Settings > Connections.")
+ARTY_HEADER = "X-Arty"
+NOT_CONNECTED = "not-connected"
 NO_KEY = "Add Arty under Settings > Connections with the same address as ARTY_BASE_URL and Arty's API key."
+ASK_ABOUT_THE_KEY = "Ask an administrator to check it."
+ARTY_FAILED = "Arty had a problem, so this could not be done. Please try again in a moment."
+NO_DETAILS = "no details"
+FIRST_ERROR_STATUS = 400
 ARTY_NOT_ANSWERING = "Arty isn't answering. Check it's running."
 CODE_RAN_OUT = "That code has run out or was never made. Start again on the computer."
 
@@ -59,10 +70,15 @@ def brain_address() -> str:
     return config.arty_base_url.strip().rstrip("/")
 
 
+def reader_is_an_administrator() -> bool:
+    user_id = user_data.current_user_id.get()
+    return bool(user_id) and access.is_full_admin(auth_routes.users.find_by_id(user_id))
+
+
 def missing_setup() -> str:
     address = brain_address()
     if not address:
-        return NO_ADDRESS
+        return NO_ADDRESS if reader_is_an_administrator() else OPTIONAL
     endpoint = endpoints.find_by_url(address)
     if endpoint is None or not api_keys.load().get(endpoint.id):
         return NO_KEY
@@ -72,7 +88,7 @@ def missing_setup() -> str:
 def brain_key() -> str:
     problem = missing_setup()
     if problem:
-        raise HTTPException(503, problem)
+        raise HTTPException(503, problem, headers=None if brain_address() else {ARTY_HEADER: NOT_CONNECTED})
     return api_keys.load()[endpoints.find_by_url(brain_address()).id]
 
 
@@ -89,7 +105,7 @@ def brain_message(response: httpx.Response) -> str:
         return ""
     error = answer.get("error") if isinstance(answer, dict) else None
     message = error.get("message") if isinstance(error, dict) else error
-    return message if isinstance(message, str) else ""
+    return original_to_show(message) if message and isinstance(message, str) else ""
 
 
 async def ask_brain(method: str, path: str, json_body: dict | None = None, params: dict | None = None,
@@ -110,10 +126,14 @@ async def ask_brain(method: str, path: str, json_body: dict | None = None, param
     said = brain_message(response)
     if response.status_code in passed_on and (said or response.status_code not in REFUSED):
         raise HTTPException(response.status_code, said or without_message)
+    if response.status_code >= FIRST_ERROR_STATUS:
+        logger.warning("Arty answered %s %s with %s: %s", method, path, response.status_code,
+                       said or NO_DETAILS)
     if response.status_code in REFUSED:
-        raise HTTPException(502, f"Arty refused starfire's key. {NO_KEY}")
-    if response.status_code >= 400:
-        raise HTTPException(502, f"Arty answered {response.status_code}: {brain_message(response) or 'no details'}")
+        raise HTTPException(502, f"Arty refused starfire's key. {NO_KEY if reader_is_an_administrator() else ASK_ABOUT_THE_KEY}")
+    if response.status_code >= FIRST_ERROR_STATUS:
+        raise HTTPException(502, f"Arty answered {response.status_code}: {said or NO_DETAILS}"
+                            if reader_is_an_administrator() else ARTY_FAILED)
     try:
         return response.json()
     except ValueError as error:
@@ -133,7 +153,7 @@ def phone_setup_code(key: str) -> str:
 async def status(request: Request):
     require_admin(request)
     problem = missing_setup()
-    return {"ready": not problem, "message": problem}
+    return {"ready": not problem, "message": problem, "is_optional": not brain_address()}
 
 
 @router.get("/pending")

@@ -1,8 +1,9 @@
 'use strict';
 
 const THREADS_POLL_MS = 2000;
+const THREAD_CLOCK_MS = 1000;
 
-const threadsView = { timer: null, known: null, cards: new Map(), approvals: new Map(), opener: null, notices: new Map() };
+const threadsView = { timer: null, clock: null, known: null, cards: new Map(), approvals: new Map(), opener: null, notices: new Map() };
 
 function threadElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -138,17 +139,37 @@ async function addAnswerToChat(thread, chat) {
   if (added.chat_id === currentSessionId) await openSession(currentSessionId);
 }
 
+function threadStepsLine(thread) {
+  const shownSteps = () => usableSteps({ steps: threadSteps(threadsView.known.find(({ id }) => id === thread.id) || thread) }).steps;
+  const shownLine = () => threadsView.cards.get(thread.id)?.element.querySelector('.steps-line');
+  const isRunning = thread.status === 'running';
+  const workedMs = threadWorkedMs(thread, Date.now());
+  const finishedText = workedMs === null ? 'Steps' : thoughtForText(workedMs);
+  const line = stepsLineFor(shownSteps, isRunning ? runningStepText(shownSteps()) || THINKING_TEXT : finishedText, shownLine);
+  line.button.dataset.action = 'steps';
+  if (!isRunning) return line.button;
+  const seconds = threadElement('span', 'steps-seconds');
+  seconds.dataset.started = thread.started;
+  seconds.setAttribute('aria-hidden', 'true');
+  line.button.classList.add('running');
+  line.button.append(seconds);
+  return line.button;
+}
+
+function showThreadSeconds() {
+  for (const seconds of $('threadsList').querySelectorAll('.steps-seconds')) {
+    const workedMs = threadWorkedMs({ status: 'running', started: seconds.dataset.started }, Date.now());
+    seconds.textContent = workedMs === null ? '' : durationText(workedMs);
+  }
+}
+
 function threadCard(thread) {
   const card = threadElement('li', `thread-card thread-${thread.status}`);
   card.dataset.threadId = thread.id;
   card.append(threadElement('h3', 'thread-title', threadHeading(thread)));
   card.append(threadElement('p', 'thread-status', threadStatusWords(thread)));
   if (thread.question) card.append(threadElement('p', 'thread-question', thread.question));
-  if (thread.steps.length) {
-    const steps = threadElement('ul', 'thread-steps');
-    thread.steps.forEach(step => steps.append(threadElement('li', '', stepLine(step))));
-    card.append(steps);
-  }
+  if (thread.steps.length) card.append(threadStepsLine(thread));
   if (thread.answer) card.append(threadElement('blockquote', 'thread-answer', thread.answer));
   if (thread.note) card.append(threadElement('p', 'thread-note', thread.note));
   const notice = threadsView.notices.get(thread.id);
@@ -210,8 +231,10 @@ async function refreshThreads() {
     threadsView.known = threads;
     changeThreadsView(() => {
       renderThreads(threads);
+      showThreadSeconds();
       $('threadsProblem').textContent = '';
     });
+    redrawOpenSteps();
     if (news.length) announceThreads(news.join('. '));
   } catch (failure) {
     showThreadsText('threadsProblem', `Could not load threads: ${failure.message}`);
@@ -275,12 +298,15 @@ function openThreads() {
   $('askProblem').textContent = '';
   $('threadsCloseBtn').focus();
   listChatsToAsk();
+  clearInterval(threadsView.clock);
+  threadsView.clock = setInterval(showThreadSeconds, THREAD_CLOCK_MS);
   pollThreads();
 }
 
 function closeThreads() {
   $('threadsModal').hidden = true;
   clearTimeout(threadsView.timer);
+  clearInterval(threadsView.clock);
   if (threadsView.opener) threadsView.opener.focus();
 }
 

@@ -4,6 +4,7 @@ const API = '/api/arty-cli';
 const SESSION_PARAM = 'session';
 const LIST_REFRESH_MS = 5000;
 const RETRY_MS = 3000;
+const STEP_CLOCK_MS = 1000;
 const WAIT_SECONDS = 20;
 const FORBIDDEN = 403;
 const CONFLICT = 409;
@@ -11,7 +12,6 @@ const ENDED_STATUSES = new Set([404, 410]);
 const MAX_OPEN_REQUESTS = 20;
 const WIDE_SCREEN = '(min-width: 1100px)';
 const LIVE_CLASS = 'arty-cli-live';
-const MISSED_NOTE = 'Some older lines were dropped.';
 const ENDED_REASON = "This session has ended on the computer, so it can't take messages.";
 const BUSY_PHASES = new Set(['working', 'waiting']);
 
@@ -72,40 +72,99 @@ function previewNodes(text) {
   });
 }
 
-function stepView() {
-  const line = el('span');
-  const input = el('pre', { class: 'arty-cli-step-input' });
-  const output = el('pre', { class: 'arty-cli-step-output' });
-  const element = el('details', { class: 'arty-cli-step' }, el('summary', {}, line), input, output);
-  let shownInput = null;
-  const update = (step) => {
-    line.replaceChildren(step.failed ? `${stepLine(step)} (failed)` : stepLine(step));
-    element.className = step.failed ? 'arty-cli-step failed' : 'arty-cli-step';
-    const readable = readableInput(step);
-    if (readable !== shownInput) input.replaceChildren(...previewNodes(readable));
-    shownInput = readable;
-    input.hidden = !readable;
-    output.replaceChildren(step.output ?? 'Still running...');
+function shellNodes(text) {
+  return shellSpans(text).map(({ tone, text: part }) => (tone ? el('span', { class: `arty-cli-shell-${tone}` }, part) : part));
+}
+
+function commandBox(step, input) {
+  const box = el('pre', { class: 'arty-cli-step-input' });
+  const nodesOf = step.tool === 'run_command' ? shellNodes : previewNodes;
+  const { text, total } = firstLines(input);
+  box.replaceChildren(...nodesOf(text));
+  if (!total) return box;
+  const more = el('button', { type: 'button', class: 'arty-cli-more', 'aria-expanded': 'false' }, `Show all ${total} lines`);
+  let showsAll = false;
+  more.addEventListener('click', () => {
+    showsAll = !showsAll;
+    box.replaceChildren(...nodesOf(showsAll ? input : text));
+    more.setAttribute('aria-expanded', String(showsAll));
+    more.replaceChildren(showsAll ? 'Show fewer lines' : `Show all ${total} lines`);
+  });
+  return el('div', { class: 'arty-cli-command' }, box, more);
+}
+
+function stepLineView(tag) {
+  const label = el('span', { class: 'arty-cli-step-label' });
+  const time = el('span', { class: 'arty-cli-step-time' });
+  return {
+    element: el(tag, { class: 'arty-cli-step-line' }, label, time),
+    update(row) {
+      label.replaceChildren(row.label);
+      time.replaceChildren(rowFacts(row));
+    },
   };
-  return { element, update };
+}
+
+function plainRowView() {
+  const line = stepLineView('div');
+  const element = el('div', { class: 'arty-cli-step' }, line.element);
+  return { element, isOpenable: false, update: line.update };
+}
+
+function openRowView() {
+  const line = stepLineView('summary');
+  const input = el('div');
+  const output = el('pre', { class: 'arty-cli-step-output' });
+  const element = el('details', { class: 'arty-cli-step' }, line.element, input, output);
+  let shownInput = null;
+  const update = (row) => {
+    line.update(row);
+    element.className = row.failed ? 'arty-cli-step failed' : 'arty-cli-step';
+    if (row.input !== shownInput) input.replaceChildren(...(row.input ? [commandBox(row.step, row.input)] : []));
+    shownInput = row.input;
+    output.replaceChildren(row.step.output ?? (row.isRunning ? 'Still running...' : 'No result came back.'));
+  };
+  return { element, isOpenable: true, update };
 }
 
 function toolsView() {
-  const summary = el('span');
+  const dots = el('span', { class: 'typing-dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span'));
+  const words = el('span', { class: 'arty-cli-tools-words' });
+  const seconds = el('span', { class: 'arty-cli-step-time', 'aria-hidden': 'true' });
   const steps = el('div', { class: 'arty-cli-steps' });
-  const element = el('details', { class: 'arty-cli-tools' }, el('summary', {}, summary), steps);
-  const views = [];
-  const update = (item) => {
-    summary.replaceChildren(toolSummary(item.steps));
-    item.steps.forEach((step, index) => {
-      if (!views[index]) {
-        views[index] = stepView();
-        steps.append(views[index].element);
-      }
-      views[index].update(step);
-    });
+  const element = el('details', { class: 'arty-cli-tools', 'aria-live': 'off' },
+    el('summary', { class: 'arty-cli-tools-line' }, dots, words, seconds), steps);
+  const views = new Map();
+  const dropOldViews = (rows) => {
+    const isOpenableNow = new Map(rows.map((row) => [row.step, row.isOpenable]));
+    for (const [step, view] of views) {
+      if (isOpenableNow.get(step) === view.isOpenable) continue;
+      view.element.remove();
+      views.delete(step);
+    }
   };
-  return { element, update };
+  const showRow = (row, index) => {
+    if (!views.has(row.step)) {
+      const view = row.isOpenable ? openRowView() : plainRowView();
+      views.set(row.step, view);
+      steps.insertBefore(view.element, steps.children[index] ?? null);
+    }
+    const view = views.get(row.step);
+    const looks = [row.label, row.failed, row.isRunning, rowFacts(row), row.step.output];
+    if (view.looks?.every((part, at) => part === looks[at])) return;
+    view.looks = looks;
+    view.update(row);
+  };
+  const tick = (running) => seconds.replaceChildren(secondsText(running ? runningMs(running, Date.now()) : null));
+  const update = (item, running = null) => {
+    dots.hidden = !running;
+    words.replaceChildren(running ? runningLine(running) : blockSummary(item.steps));
+    tick(running);
+    const rows = blockRows(item.steps, Boolean(running));
+    dropOldViews(rows);
+    rows.forEach(showRow);
+  };
+  return { element, update, tick };
 }
 
 function itemView(item) {
@@ -133,12 +192,19 @@ function itemView(item) {
 function transcriptView(element) {
   const views = new Map();
   const model = newTranscript();
-  const show = ({ item, isNew }) => {
-    if (isNew) {
-      views.set(item.id, itemView(item));
-      element.append(views.get(item.id).element);
+  let shownRunning = null;
+  let hasEnded = false;
+  const showChanges = (changed = []) => {
+    const running = hasEnded ? null : runningStep(model);
+    const group = running && runningGroup(model);
+    for (const item of new Set([...changed, shownRunning, group])) {
+      if (item) views.get(item.id)?.update(item, item === group ? running : null);
     }
-    views.get(item.id).update(item);
+    shownRunning = group;
+  };
+  const append = (item) => {
+    views.set(item.id, itemView(item));
+    element.append(views.get(item.id).element);
   };
   const dropOldest = () => {
     const dropped = trimTranscript(model);
@@ -151,17 +217,30 @@ function transcriptView(element) {
   };
   return {
     model,
+    tick() {
+      if (shownRunning) views.get(shownRunning.id)?.tick(runningStep(model));
+    },
+    end() {
+      hasEnded = true;
+      showChanges();
+    },
     note(text) {
-      show({ item: addNote(model, text), isNew: true });
+      append(addNote(model, text));
+      showChanges();
       dropOldest();
     },
-    add(events) {
+    add(events, now) {
+      const changed = new Set();
       for (const event of events || []) {
         const firstNewId = model.nextId;
-        const change = addEvent(model, event);
-        for (const item of addedSince(model, firstNewId)) show({ item, isNew: true });
-        if (change && !change.isNew) show(change);
+        const change = addEvent(model, event, now);
+        for (const item of addedSince(model, firstNewId)) {
+          append(item);
+          changed.add(item);
+        }
+        if (change) changed.add(change.item);
       }
+      showChanges(changed);
       dropOldest();
     },
   };
@@ -382,6 +461,13 @@ async function watchOtherSessions(side, isCurrent) {
   }
 }
 
+async function runStepClock(transcript, isCurrent) {
+  while (isCurrent()) {
+    transcript.tick();
+    await pause(STEP_CLOCK_MS);
+  }
+}
+
 async function followSession(page, sessionId, isCurrent) {
   showLiveLayout(true);
   const header = sessionHeader();
@@ -399,6 +485,7 @@ async function followSession(page, sessionId, isCurrent) {
   let poll = FIRST_POLL;
   let open = [];
   let ended = false;
+  let hasCaughtUp = false;
   let waitingCount = 0;
   let lastEventAt = Date.now();
   let recheck = null;
@@ -407,6 +494,7 @@ async function followSession(page, sessionId, isCurrent) {
   const showActivity = () => dock.show(activityOf(transcript.model, { ended, waiting: waitingCount, quietMs: Date.now() - lastEventAt }));
   const finish = (status) => {
     ended = true;
+    transcript.end();
     clearTimeout(recheck);
     header.show(null, status);
     side.show(null, status);
@@ -416,6 +504,7 @@ async function followSession(page, sessionId, isCurrent) {
     showActivity();
   };
   showActivity();
+  runStepClock(transcript, () => isCurrent() && !ended);
   while (isCurrent()) {
     let read;
     try {
@@ -440,7 +529,8 @@ async function followSession(page, sessionId, isCurrent) {
     const fresh = read.events || [];
     if (read.missed && poll.after) transcript.note(MISSED_NOTE);
     if (poll === FIRST_POLL || read.missed) open = read.session?.waiting_for || [];
-    transcript.add(fresh);
+    transcript.add(fresh, hasCaughtUp ? Date.now() : null);
+    hasCaughtUp = true;
     if (fresh.length) {
       lastEventAt = Date.now();
       side.touched();
@@ -487,7 +577,7 @@ async function listSessions(page, isCurrent) {
         page.replaceChildren(hint('Only an admin can control Arty CLI. Log in with an admin account.', 'error'));
         return;
       }
-      list.replaceChildren(el('li', {}, hint(error.message, 'error')));
+      list.replaceChildren(el('li', {}, failureHint(error)));
     }
     await pause(LIST_REFRESH_MS);
   }

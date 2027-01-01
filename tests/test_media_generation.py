@@ -24,6 +24,7 @@ from memory_store import MemoryStore
 from model_endpoints import ModelEndpointStore
 from note_store import NoteStore
 from task_store import TaskRunStore, TaskStore
+from told_failures import assert_nothing_made
 
 COMFY = "http://comfy.test:8188"
 PNG = b"\x89PNG\r\n\x1a\nfake image bytes"
@@ -141,11 +142,11 @@ def test_a_picture_is_made_on_the_local_comfyui_with_the_quality_asked_for(serve
     assert servers.openai_requests == []
 
 
-def test_a_comfyui_that_never_finishes_reports_a_timeout(servers, local_comfy, monkeypatch):
+def test_a_comfyui_that_never_finishes_reports_a_timeout(servers, local_comfy, monkeypatch, caplog):
     servers.polls_before_done = None
     monkeypatch.setattr(comfyui_client, "GENERATE_TIMEOUT", 0.6)
     result = call("generate_image", {"prompt": "a lighthouse"}, local_comfy)
-    assert result == "error: ComfyUI generation timed out after 1s"
+    assert_nothing_made(result, caplog, "too_slow", "ComfyUI", "picture", "ComfyUI generation timed out after 1s")
     assert local_comfy.generated_files.list() == []
 
 
@@ -157,22 +158,23 @@ def test_a_busy_comfyui_history_is_asked_again_until_the_picture_is_ready(server
     assert caplog.text.count("could not read ComfyUI history") == 2
 
 
-def test_a_workflow_comfyui_rejects_reports_its_reason(servers, local_comfy):
+def test_a_workflow_comfyui_rejects_reports_its_reason(servers, local_comfy, caplog):
     servers.prompt_reply = (400, "{\"error\": \"ckpt_name not in list\"}")
     result = call("generate_image", {"prompt": "a lighthouse"}, local_comfy)
-    assert result == "error: ComfyUI rejected the workflow (400): {\"error\": \"ckpt_name not in list\"}"
+    assert_nothing_made(result, caplog, "unknown", "ComfyUI", "picture",
+                        "ComfyUI rejected the workflow (400): {\"error\": \"ckpt_name not in list\"}")
 
 
-def test_a_queue_reply_without_a_prompt_id_is_reported(servers, local_comfy):
+def test_a_queue_reply_without_a_prompt_id_is_reported(servers, local_comfy, caplog):
     servers.prompt_reply = (200, {"number": 3})
-    assert call("generate_image", {"prompt": "x"}, local_comfy) == \
-        "error: unexpected response queuing the workflow: missing 'prompt_id'"
+    assert_nothing_made(call("generate_image", {"prompt": "x"}, local_comfy), caplog, "unknown", "ComfyUI", "picture",
+                        "unexpected response queuing the workflow: missing 'prompt_id'")
 
 
-def test_a_finished_workflow_with_no_picture_is_reported(servers, local_comfy):
+def test_a_finished_workflow_with_no_picture_is_reported(servers, local_comfy, caplog):
     servers.outputs = {"9": {"text": ["done"]}, "10": "not a node output"}
-    assert call("generate_image", {"prompt": "x"}, local_comfy) == \
-        "error: ComfyUI finished the workflow but produced no image output"
+    assert_nothing_made(call("generate_image", {"prompt": "x"}, local_comfy), caplog, "unknown", "ComfyUI", "picture",
+                        "ComfyUI finished the workflow but produced no image output")
 
 
 def test_without_comfyui_or_an_openai_key_the_model_is_told_what_to_set_up(servers, ctx):
@@ -197,18 +199,19 @@ def test_without_comfyui_the_picture_comes_from_openai_with_the_stored_key(serve
     assert (body["prompt"], body["size"], body["response_format"]) == ("a lighthouse", "1792x1024", "b64_json")
 
 
-def test_an_openai_refusal_reports_the_status_and_reason(servers, openai_key):
+def test_an_openai_refusal_reports_the_status_and_reason(servers, openai_key, caplog):
     servers.comfy_up = False
     servers.openai_replies["/v1/images/generations"] = (400, {"error": {"message": "rejected by the safety system"}})
     result = call("generate_image", {"prompt": "x"}, openai_key)
-    assert result.startswith("error: image generation failed (400): ")
-    assert "rejected by the safety system" in result
+    assert_nothing_made(result, caplog, "unknown", "OpenAI", "picture", "image generation failed (400): ")
+    assert "rejected by the safety system" in caplog.text and "safety system" not in result
 
 
-def test_an_openai_answer_without_a_picture_is_reported(servers, openai_key):
+def test_an_openai_answer_without_a_picture_is_reported(servers, openai_key, caplog):
     servers.comfy_up = False
     servers.openai_replies["/v1/images/generations"] = (200, {"data": []})
-    assert call("generate_image", {"prompt": "x"}, openai_key).startswith("error: unexpected response shape from image API")
+    assert_nothing_made(call("generate_image", {"prompt": "x"}, openai_key), caplog, "unknown", "OpenAI", "picture",
+                        "unexpected response shape from image API")
 
 
 def test_speech_without_piper_comes_from_openai_and_an_unknown_voice_falls_back_to_alloy(servers, openai_key, monkeypatch):
@@ -220,17 +223,18 @@ def test_speech_without_piper_comes_from_openai_and_an_unknown_voice_falls_back_
     assert servers.openai_requests[0][2] == {"model": "tts-1", "input": "Hello there", "voice": "alloy"}
 
 
-def test_speech_reports_an_openai_that_cannot_be_reached(servers, openai_key, monkeypatch):
+def test_speech_reports_an_openai_that_cannot_be_reached(servers, openai_key, monkeypatch, caplog):
     monkeypatch.setattr(piper_tts, "is_installed", lambda: False)
     servers.openai_replies["/v1/audio/speech"] = "unreachable"
-    assert call("generate_audio", {"text": "Hello"}, openai_key) == \
-        "error: audio generation request failed: connection refused"
+    assert_nothing_made(call("generate_audio", {"text": "Hello"}, openai_key), caplog, "unreachable", "OpenAI", "audio",
+                        "audio generation request failed: connection refused")
 
 
-def test_speech_reports_an_openai_error_status(servers, openai_key, monkeypatch):
+def test_speech_reports_an_openai_error_status(servers, openai_key, monkeypatch, caplog):
     monkeypatch.setattr(piper_tts, "is_installed", lambda: False)
     servers.openai_replies["/v1/audio/speech"] = (429, {"error": "slow down"})
-    assert call("generate_audio", {"text": "Hello"}, openai_key).startswith("error: audio generation failed (429): ")
+    assert_nothing_made(call("generate_audio", {"text": "Hello"}, openai_key), caplog, "too_many", "OpenAI", "audio",
+                        "audio generation failed (429): ")
 
 
 def test_without_piper_or_an_openai_key_the_model_is_told_what_to_set_up(servers, ctx, monkeypatch):
@@ -257,7 +261,7 @@ def test_speech_uses_the_local_piper_voice_when_one_is_set_up(servers, openai_ke
     assert servers.openai_requests == []
 
 
-def test_a_piper_failure_is_reported_without_falling_back_to_openai(servers, openai_key, monkeypatch, tmp_path):
+def test_a_piper_failure_is_reported_without_falling_back_to_openai(servers, openai_key, monkeypatch, tmp_path, caplog):
     openai_key.piper_config.update(voice_model_path=str(tmp_path / "voice.onnx"))
 
     async def failing_piper(text, voice_model_path):
@@ -265,7 +269,8 @@ def test_a_piper_failure_is_reported_without_falling_back_to_openai(servers, ope
 
     monkeypatch.setattr(piper_tts, "is_installed", lambda: True)
     monkeypatch.setattr(piper_tts, "generate", failing_piper)
-    assert call("generate_audio", {"text": "Hello"}, openai_key) == "error: piper failed: voice file is damaged"
+    assert_nothing_made(call("generate_audio", {"text": "Hello"}, openai_key), caplog, "unknown", "Piper", "audio",
+                        "piper failed: voice file is damaged")
     assert servers.openai_requests == []
 
 
@@ -294,17 +299,25 @@ def test_a_video_workflow_needs_a_name_and_a_prompt(servers, local_comfy):
     assert call("generate_video", {"workflow_name": "Short clip"}, local_comfy) == "error: workflow_name and prompt are required"
 
 
-def test_a_video_when_comfyui_is_down_says_where_it_looked(servers, local_comfy):
+def test_a_video_when_comfyui_is_down_logs_where_it_looked_and_tells_no_address(servers, local_comfy, caplog):
     local_comfy.custom_workflows.add("Short clip", VIDEO_WORKFLOW, "12")
     servers.comfy_up = False
-    assert call("generate_video", {"workflow_name": "Short clip", "prompt": "x"}, local_comfy) == \
-        f"error: ComfyUI is not reachable at {COMFY}"
+    result = call("generate_video", {"workflow_name": "Short clip", "prompt": "x"}, local_comfy)
+    assert_nothing_made(result, caplog, "unreachable", "ComfyUI", "video", f"ComfyUI is not reachable at {COMFY}")
+    assert COMFY not in result
 
 
-def test_a_video_workflow_whose_prompt_node_is_gone_says_so(servers, local_comfy):
+def test_a_finished_file_comfyui_will_not_hand_over_tells_no_address(servers, local_comfy, caplog):
+    servers.files = {}
+    result = call("generate_image", {"prompt": "x"}, local_comfy)
+    assert_nothing_made(result, caplog, "unknown", "ComfyUI", "picture", "")
+    assert "comfy.test" not in result and "404" in caplog.text
+
+
+def test_a_video_workflow_whose_prompt_node_is_gone_says_so(servers, local_comfy, caplog):
     local_comfy.custom_workflows.add("Short clip", VIDEO_WORKFLOW, "99")
     result = call("generate_video", {"workflow_name": "Short clip", "prompt": "x"}, local_comfy)
-    assert result.startswith("error: workflow has no node '99' with input 'text'")
+    assert_nothing_made(result, caplog, "unknown", "ComfyUI", "video", "workflow has no node '99' with input 'text'")
     assert servers.queued == []
 
 

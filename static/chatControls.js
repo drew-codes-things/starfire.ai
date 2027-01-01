@@ -113,10 +113,12 @@ function chatOptions() {
 
 function toggleControls(force) {
   const panel = $('controlsPanel');
+  const hadFocus = panel.contains(document.activeElement);
   panel.hidden = typeof force === 'boolean' ? !force : !panel.hidden;
   if (!panel.hidden) refreshContextView();
   $('controlsBtn').classList.toggle('active', !panel.hidden);
   $('controlsScrim').hidden = panel.hidden || !isNarrowScreen();
+  if (panel.hidden && hadFocus) $('controlsBtn').focus();
 }
 
 $('controlsBtn').onclick = () => toggleControls();
@@ -132,13 +134,20 @@ els.modelList.addEventListener('change', renderParamGrid);
 renderParamGrid();
 updateControlsScope();
 
+function exportMenuItems() {
+  return [...$('exportMenu').querySelectorAll('button:not([hidden])')];
+}
+
 $('exportBtn').onclick = e => {
   e.stopPropagation();
   const menu = $('exportMenu');
   const opening = menu.hidden;
   closeAllMenus();
   menu.hidden = !opening;
+  placeMenu(menu);
+  if (opening) exportMenuItems()[0].focus();
 };
+$('exportMenu').addEventListener('keydown', menuKeyHandler(exportMenuItems, closeMenusAndReturnFocus));
 $('exportMenu').querySelectorAll('[data-format]').forEach(btn => {
   btn.onclick = () => { $('exportMenu').hidden = true; exportChat(btn.dataset.format); };
 });
@@ -229,7 +238,8 @@ async function changeCompaction(button, path, doneText, mergeResult) {
     rerenderAll();
     showToast(doneText);
   } catch (e) {
-    showToast(e.message, 'error');
+    if (e.original) printFailure(e.message, e.original);
+    else showToast(e.message, 'error');
   } finally {
     busy = false;
     view.setAttribute('aria-busy', 'false');

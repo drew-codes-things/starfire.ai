@@ -170,7 +170,7 @@ async function start() {
   try {
     const status = await call('GET', '/status');
     if (!status.ready) {
-      page.replaceChildren(hint(status.message, 'error'));
+      page.replaceChildren(hint(status.message, status.is_optional ? '' : 'error'));
       return;
     }
   } catch (error) {

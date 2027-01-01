@@ -20,6 +20,7 @@ from chat_stream import (ARTY_STEPS_KIND, CUT_OFF_KIND, CUT_OFF_NOTE, THINKING_O
                          stream_chat_once)
 from long_checks import checked_apart
 from mcp_manager import mcp_manager
+from model_failures import DETAIL, ModelFailed, OwnSentence, answer_failed, facts_of_a_failed_tool
 from providers import _detect_provider
 
 MAX_TOOL_ROUNDS = 5
@@ -31,7 +32,6 @@ FAILED_AFTER_TOOLS = "failed_after_tools"
 TOOLS_STOPPED_WITH_THE_REPLY = frozenset({builtin_tools.CONTROL_TOOL, "deep_research"})
 STOP_CONFIRM_SECONDS = 3
 FAILED_AFTER_TOOLS_NOTE = "\n\n(The model stopped with an error after the tools ran, so this reply ends here.)"
-UNNAMED_MODEL_ERROR = "the model stopped with an error that gave no detail"
 
 logger = logging.getLogger(__name__)
 COLLECTED_CUT_OFF_NOTE = "\n\n(This result was cut off at the length limit.)"
@@ -57,7 +57,7 @@ def _asked_if_allowed(*request, **settings):
     return _refused(refusal) if refusal else stream_chat_once(*request, **settings)
 
 async def _refused(refusal: str):
-    yield "error", refusal
+    yield "error", OwnSentence(refusal)
 
 async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, messages: list[dict],
                                system: str | None, options: dict | None, enabled_server_ids: set[str],
@@ -110,7 +110,7 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                 failure = payload
 
         if failure is not None:
-            for event in _failure_events(failure, tools_have_run=tools_have_run):
+            for event in _failure_events(answer_failed(failure, model), tools_have_run=tools_have_run):
                 yield _sse_line(event)
             return
 
@@ -181,7 +181,8 @@ async def run_chat_with_tools(base_url: str, api_key: str | None, model: str, me
                             result = payload
             if scope:
                 scope.finish_step(failed=result.startswith("error"))
-            yield _sse_line({"tool_result": {"name": call["name"], "result": _result_for_page(call["name"], result)}})
+            yield _sse_line({"tool_result": {"name": call["name"], "result": _result_for_page(call["name"], result),
+                                             **facts_of_a_failed_tool(result)}})
             if sources := builtin_tools.take_sources(ctx):
                 yield _sse_line({"sources": sources})
             if (builtin_tools.reads_untrusted_content(call["name"], call["arguments"])
@@ -215,11 +216,12 @@ async def _screen_message(base_url: str, image: dict, ctx: "builtin_tools.ToolCo
     described = await screen_look.described_message(image, describe) if describe else None
     return described or screen_look.image_message(_detect_provider(base_url), image)
 
-def _failure_events(failure: str, tools_have_run: bool) -> list[dict]:
+def _failure_events(failure: ModelFailed, tools_have_run: bool) -> list[dict]:
+    told = failure.event()
     if not tools_have_run:
-        return [{"error": failure}]
-    logger.warning("the model stopped with an error after the tools ran: %s", failure)
-    return [{"delta": FAILED_AFTER_TOOLS_NOTE}, {FAILED_AFTER_TOOLS: failure}, {"done": True}]
+        return [told]
+    sentence = told.pop("error")
+    return [{"delta": FAILED_AFTER_TOOLS_NOTE}, {FAILED_AFTER_TOOLS: sentence, **told}, {"done": True}]
 
 def _round_limit_note(unrun_calls: list[dict], max_rounds: int) -> str:
     names = ", ".join(sorted({call.get("name") or "a tool" for call in unrun_calls}))
@@ -326,7 +328,7 @@ async def run_chat_collected(base_url: str, api_key: str | None, model: str, mes
     enabled_builtin_tools = set(enabled_builtin_tools or ()) - builtin_tools.DESKTOP_TOOLS - {ask_user.TOOL}
 
     text_parts: list[str] = []
-    error: str | None = None
+    failure: ModelFailed | None = None
     cut_off = False
 
     if (enabled_server_ids or enabled_builtin_tools) and ctx is not None:
@@ -338,7 +340,7 @@ async def run_chat_collected(base_url: str, api_key: str | None, model: str, mes
                 elif kind == CUT_OFF_KIND:
                     cut_off = True
                 elif kind == "error":
-                    error = payload
+                    failure = payload
     else:
         async for kind, payload in _asked_if_allowed(base_url, api_key, model, messages, system, options,
                                                      think=think):
@@ -347,10 +349,10 @@ async def run_chat_collected(base_url: str, api_key: str | None, model: str, mes
             elif kind == CUT_OFF_KIND:
                 cut_off = True
             elif kind == "error":
-                error = payload
+                failure = answer_failed(payload, model)
 
-    if error is not None:
-        raise RuntimeError(error or UNNAMED_MODEL_ERROR)
+    if failure is not None:
+        raise failure
     return collected_text("".join(text_parts), cut_off and notes_cut_off)
 
 def collected_text(text: str, cut_off: bool) -> str:
@@ -367,10 +369,10 @@ def _parse_sse_bytes(chunk: bytes):
     except json.JSONDecodeError:
         return
     if FAILED_AFTER_TOOLS in obj:
-        yield "error", obj[FAILED_AFTER_TOOLS]
+        yield "error", ModelFailed(obj[FAILED_AFTER_TOOLS], obj.get(DETAIL, ""))
     elif "delta" in obj:
         yield "delta", obj["delta"]
     elif CUT_OFF_KIND in obj:
         yield CUT_OFF_KIND, obj[CUT_OFF_KIND]
     elif "error" in obj:
-        yield "error", obj["error"]
+        yield "error", ModelFailed(obj["error"], obj.get(DETAIL, ""))

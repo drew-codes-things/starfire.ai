@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const STATIC_DIR = path.join(__dirname, '..', '..', 'static');
-const { releasingOnFailure } = require(path.join(STATIC_DIR, 'uiLogic.js'));
+const { releasingOnFailure, failedRequest, failedReply, plainFailure } = require(path.join(STATIC_DIR, 'uiLogic.js'));
 
 class PageElement {
   constructor(tag = 'div') {
@@ -58,7 +58,7 @@ function newPage(overrides = {}) {
     refreshSidebar: nothing, onChatChanged: nothing, currentChatControls: () => ({}), closeSettings: nothing,
     showSessionControls: nothing, showModelChoice: nothing, offersArty: () => false, modelIsArty: model => model.is_arty === true, isAutoChoice: () => false,
     removedAnswers: new Set(), addKeptAnswers: () => false, currentProjectId: () => '', takePendingFolderId: () => '', chosenFolderId: () => '',
-    releasingOnFailure, citedSources: () => [], linkCitations: nothing, showSavedSteps: nothing,
+    releasingOnFailure, failedRequest, failedReply, plainFailure, printFailure: line, citedSources: () => [], linkCitations: nothing, showSavedSteps: nothing,
     showLiveSteps: () => ({ take: nothing, takeFolderStep: nothing, moveInto: nothing, record: () => null, end: nothing }), closePreview: nothing, toolsSwitchedOnHere: new Set(),
     ...overrides,
   };

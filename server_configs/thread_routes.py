@@ -27,6 +27,7 @@ from agent_loop import run_chat_collected
 from atomic_io import set_aside_copies_of
 from chat_stream import _sse_line, fixed_context_for
 from context_budget import trim_to_budget
+from model_failures import ModelFailed
 from project_store import Project, with_instructions
 from reply_runs import TooManyReplies
 from withheld_messages import checked_conversation, what_may_leave
@@ -251,6 +252,9 @@ async def _answer(endpoint, model: str, asked, project: Project | None, messages
 async def _answer_stream(endpoint, model: str, asked, project: Project | None, messages: list[dict]):
     try:
         text = await _answer(endpoint, model, asked, project, messages)
+    except ModelFailed as failure:
+        yield _sse_line(failure.event())
+        return
     except (RuntimeError, HTTPException) as failure:
         reason = failure.detail if isinstance(failure, HTTPException) else failure
         logger.warning("a question between chats was not answered: %s", reason)

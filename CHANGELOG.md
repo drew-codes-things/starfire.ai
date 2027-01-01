@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Changed
+- **The Summary of a reply** is a timeline: a mark for each step on a thin line, results and seconds beside its name, pages as cards that
+  fold, and a failed step in red. Steps in a row with the same words are one row that says how many times. On a phone it slides up from the bottom and
+  closes with a swipe, a tap beside it or Back. The finished line says **Thought for 12s**. Compare and **Threads** now have
+  the same line and Summary. See [the steps of a reply](docs/chat.md#the-steps-of-a-reply).
+- **The steps on the Arty CLI page** look like those of the Arty phone app: one line with the step that runs and its seconds, which opens to framed
+  rows with the command in colours and its output, and becomes one line that sums up the steps. See [Arty](docs/arty.md).
 - **Suggestions on a phone**: the four suggestions of a new chat are one row of small buttons above the message box,
   swiped sideways, and the box sits at the bottom. A low page, such as a phone held sideways, has no suggestions. A computer
   looks as before.
@@ -124,6 +130,47 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **A refused file**: everybody reads one sentence with the name of the file. Only an administrator can unfold what the model server said.
+- **Saved keys** are found in more places: in every error field of an answer to a program using the API, also when it is split over two
+  lines, and in keys written for an address in small letters or with a plain slash.
+- **A model that sends nothing back** is also told when its answer holds only the sign of the end or a sign of life.
+- **Titles** in scripts without spaces, such as Japanese, lose their Markdown stars again.
+- **Errors**: saved keys are also taken out of what an administrator reads from Arty, of the reason a file was refused, and of an
+  error that a model server sends inside a good answer to a program using the API, also when nothing marks it as an error.
+- **A model server that sends very long empty lines** can no longer hold up starfire.
+- **A failed reply**: its original message can no longer be opened by somebody who has become a normal user in the meantime.
+- **A model that sends nothing back**: the chat says so. It ended without a word before.
+- **Titles** keep stars that belong to them, such as 2**10. The red error line is easier to read in the light theme.
+- **Menus and folders**: the highlighted line above the message field stays in view with the arrow keys, and "Opening the folder…"
+  stays until the folder is open, also when somebody asks twice.
+- **Opening a folder**: the chat shows "Opening the folder…" while ArtyCode starts. Nothing was shown for some seconds.
+- **A folder with a model that may not use tools**: the chat now says once that this model cannot work in folders, or can only
+  look at the files, and which model to pick instead. It did nothing before and gave no reason.
+- **A refused step in a folder**: the chat showed words that are meant for the model. It now says in one sentence what was not
+  done, such as "You did not allow this command".
+- **Menus stay in the window**: the **+** menu of a new chat ran over the top of the window, so **Upload files** could not be
+  clicked. Each menu now takes the room that is free, opens to the other side when there is more, and scrolls inside, also on
+  a phone with its keyboard open and with large text.
+- **starfire Desktop after "Cannot reach"**: when that window was closed, opening starfire from the tray showed an empty dark
+  window, also once the server was back. The page is now loaded again.
+- **starfire Desktop on a small screen**: the main window and the settings open no larger than the screen. On a screen 768 pixels
+  high the end of the settings lay below the edge, and that window cannot be made smaller by hand.
+- **First start at home without https**: with the box "without https" ticked, an address like `localhost:8080` is now tried over
+  http. It was tried over https and could not be reached. Without the box the message says what to do.
+- **When a model fails**: the chat, side chats, Compare, threads, channels, pictures and speech say in one plain sentence what
+  happened and what to do, for example that the model needs more memory than is free. What was already answered stays.
+  Administrators can unfold the original message; other accounts are not sent it. It is always in the log, without keys.
+- **Automations**: the form shows the time, weekday or cron field only for a schedule that uses it, keeps what was typed
+  when the schedule is switched back and forth, and does not send what is hidden.
+- **Arty pages without an Arty**: they say quietly that this part is optional and where an administrator can connect it.
+- **Settings**: plainer words above the list of connections and on the hardware page.
+- **Replies on a phone**: a wide table keeps its words whole and scrolls, and columns keep their alignment. A list of tasks
+  shows which ones are done. Titles and suggested questions no longer show Markdown stars.
+- **Keyboard and screen reader**: menus, Compare and the chat controls take the focus and give it back, a menu closes when Tab
+  moves on, and the boxes of memories and checklists and the button of each chat and folder have names of their own.
+- **Work on a folder on Windows**: starfire Desktop finds an ArtyCode that pipx installed also when `.local\bin` is not on PATH. An
+  ArtyCode that ends before it answers, as an older one does, is said to need an update. A byte order mark stays in the change
+  that is shown when this ArtyCode keeps it, and the crash window no longer shows `\r` after each line.
 - **Long notices with large text**: a notice at the top of a chat no longer pushes the message box off a small screen or
   lies under the start page. It scrolls inside when there is no room, and a long word breaks.
 - **Reloading after "Try again"**: a reload shows the offline page after 8 seconds again when the server does not answer.

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -5,7 +6,7 @@ import sys
 import bcrypt
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -13,6 +14,8 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
 import arty_devices
 import auth
+import auth_routes
+import user_data
 from api_key_manager import APIKeyManager
 from auth import SESSION_COOKIE, SessionStore, UserStore
 from config import config
@@ -66,6 +69,7 @@ def setup(tmp_path, monkeypatch, brain):
     hashed = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode()
     admin = users.upsert("admin@example.com", "Admin", "admin", hashed)
     member = users.upsert("member@example.com", "Member", "user", hashed)
+    monkeypatch.setattr(auth_routes, "users", users)
     app = FastAPI()
     auth.install(app, users, sessions)
     app.include_router(arty_devices.router)
@@ -94,13 +98,60 @@ def test_only_an_admin_can_use_it_even_to_look(setup, brain):
 
 
 def test_status_says_what_is_missing(setup, admin, monkeypatch):
-    assert admin.get("/api/arty-devices/status").json() == {"ready": True, "message": ""}
+    assert admin.get("/api/arty-devices/status").json() == {"ready": True, "message": "", "is_optional": False}
     monkeypatch.setattr(config, "arty_base_url", "")
     missing_address = admin.get("/api/arty-devices/status").json()
     assert missing_address["ready"] is False and "ARTY_BASE_URL" in missing_address["message"]
+    assert missing_address["is_optional"] is True and missing_address["message"].startswith("Arty is optional")
     monkeypatch.setattr(config, "arty_base_url", "http://elsewhere.test:8081/v1")
     missing_key = admin.get("/api/arty-devices/status").json()
     assert missing_key["ready"] is False and "Connections" in missing_key["message"]
+    assert missing_key["is_optional"] is False
+
+
+def test_an_arty_nobody_connected_is_marked_as_optional_and_names_no_file_to_others(setup, admin, monkeypatch):
+    monkeypatch.setattr(config, "arty_base_url", "")
+    told_an_administrator = admin.get("/api/arty-devices")
+    assert told_an_administrator.headers["X-Arty"] == "not-connected"
+    assert ".env" in told_an_administrator.json()["detail"]
+    for reader in (setup["member"].id, None):
+        with user_data.run_as(reader):
+            told = arty_devices.missing_setup()
+        assert told.startswith("Arty is optional") and "administrator" in told and "Settings > Connections" in told
+        assert ".env" not in told and "ARTY_BASE_URL" not in told
+
+
+@pytest.mark.parametrize("status", [500, 401])
+def test_what_arty_said_when_it_failed_is_for_the_log_and_an_administrator(setup, brain, caplog, status):
+    brain.answer("POST", "/v1/rules", status, {"error": {"message": "no file /srv/arty/rules.json"}})
+
+    def told(reader):
+        with user_data.run_as(setup[reader].id), pytest.raises(HTTPException) as refused:
+            asyncio.run(arty_devices.ask_brain("POST", "/v1/rules", {}))
+        return refused.value.detail
+
+    others = told("member")
+    assert others.startswith("Arty") and ("try again" in others or "administrator" in others)
+    assert not any(original in others for original in ("/srv", "500", "ARTY_BASE_URL"))
+    assert f"Arty answered POST /v1/rules with {status}: no file /srv/arty/rules.json" in caplog.text
+    assert ("/srv" if status == 500 else "ARTY_BASE_URL") in told("admin")
+
+
+@pytest.mark.parametrize("status", [409, 500])
+def test_the_saved_keys_are_taken_out_of_what_arty_said_for_the_log_and_for_an_administrator(
+        setup, brain, caplog, monkeypatch, tmp_path, status):
+    monkeypatch.setattr(config, "data_dir", str(tmp_path))
+    brain.answer("POST", "/v1/rules", status, {"error": {"message": f"the key {ARTY_KEY} opens nothing"}})
+    with user_data.run_as(setup["admin"].id), pytest.raises(HTTPException) as refused:
+        asyncio.run(arty_devices.ask_brain("POST", "/v1/rules", {}, passed_on=frozenset({409})))
+    assert refused.value.detail.endswith("opens nothing") and ARTY_KEY not in refused.value.detail
+    assert ARTY_KEY not in caplog.text and ("opens nothing" in caplog.text) is (status == 500)
+
+
+def test_an_arty_that_lost_its_key_is_still_a_problem(admin, monkeypatch):
+    monkeypatch.setattr(config, "arty_base_url", "http://elsewhere.test:8081/v1")
+    told = admin.get("/api/arty-devices")
+    assert told.status_code == 503 and "X-Arty" not in told.headers
 
 
 def test_a_waiting_computer_is_shown_then_approved_with_starfires_arty_key(admin, brain):

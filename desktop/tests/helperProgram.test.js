@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { findHelper, hasSavedAllowRules, helperEnvironment, helperSettingsFolder, helperSettingsProblem } = require('../src/helperProgram');
 
 const RELAY = { url: 'http://127.0.0.1:5/v1', key: 'made-up-relay-key' };
@@ -20,6 +21,26 @@ test('windows: the installed program is found first, then full PATH folders, nev
   assert.equal(find([installed, 'C:\\tools\\arty-cli.exe']), installed);
   assert.equal(find(['C:\\tools\\arty-cli.exe']), 'C:\\tools\\arty-cli.exe');
   assert.equal(find(['C:\\tools\\arty-cli.cmd', 'C:\\work\\app\\bin\\arty-cli.exe', 'tools\\arty-cli.exe']), '');
+});
+
+test('windows: what pipx puts in the home folder is found without a PATH entry, after everything on PATH', () => {
+  const pipx = 'C:\\Users\\me\\.local\\bin\\arty-cli.exe';
+  const find = (files) => findHelper({ env: { Path: 'C:\\tools' }, home: 'C:\\Users\\me', folder: 'C:\\work', platform: 'win32', fs: fakeFs(files) });
+  assert.equal(find([pipx]), pipx);
+  assert.equal(find([pipx, 'C:\\tools\\arty-cli.exe']), 'C:\\tools\\arty-cli.exe');
+});
+
+test('windows: what pipx puts in the home folder is refused when it lies inside the picked folder', () => {
+  const pipx = 'C:\\Users\\me\\.local\\bin\\arty-cli.exe';
+  const find = (folder) => findHelper({ env: {}, home: 'C:\\Users\\me', folder, platform: 'win32', fs: fakeFs([pipx]) });
+  for (const folder of ['C:\\Users\\me', 'C:\\Users\\me\\.local', 'c:\\users\\ME\\.local\\bin']) assert.equal(find(folder), '', folder);
+});
+
+test('windows: a home folder that is empty or not a full path gives no program', () => {
+  for (const home of ['', '.', 'me', 'C:me']) {
+    const pipx = path.win32.join(home, '.local', 'bin', 'arty-cli.exe');
+    assert.equal(findHelper({ env: {}, home, folder: 'C:\\work', platform: 'win32', fs: fakeFs([pipx]) }), '', home);
+  }
 });
 
 test('linux: a home install is found even when the desktop session has a short PATH', () => {

@@ -8,7 +8,7 @@ const { lineDiff } = require('./lineDiff');
 const { currentFile, hasUnshownLineEnds, isStillAsShown, plannedText, usesWindowsLineEnds } = require('./shownEdit');
 const { createProjectNotes } = require('./projectNotes');
 const { restoredText, withoutMentions } = require('./standIns');
-const { CHANGING_TOOLS, COMMAND_TOOL } = require('./toolGate');
+const { CHANGING_TOOLS, COMMAND_TOOL, LOOK_ONLY, NO_TO_EDIT, SAID_NO, SECRET_COMMAND } = require('./toolGate');
 
 const STOP_GRACE_MS = 10000;
 const QUIET_LIMIT_MS = 300000;
@@ -29,6 +29,18 @@ const MAY_NOT_ASK = 'ArtyCode has saved allow rules or hooks, so it may make thi
 const LINE_ENDS_REFUSED = 'Not done: write line ends as \\n only. A file that has Windows line ends keeps them by itself.';
 const NOT_EXACT = 'Not done: this change could not be worked out exactly beforehand. old_text must be copied exactly from the file and be in it once (or set replace_all), write_file needs overwrite for a file that exists, and notebooks cannot be changed here.';
 const CHANGED_MEANWHILE = 'Not done: the file changed while the person was asked. Read it again first.';
+const TOLD_REFUSALS = new Map([
+  [SAID_NO, 'You did not allow this command'],
+  [NO_TO_EDIT, 'You did not allow this change'],
+  [LOOK_ONLY, 'Look only is on, so nothing was changed and nothing was run'],
+  [SECRET_COMMAND, 'This command names a file that keeps secrets, so it was not run'],
+  [CHANGED_MEANWHILE, 'The file changed while you were asked, so this change was not made'],
+]);
+const TOLD_OTHER_REFUSAL = 'The model asked for a step that cannot be done here';
+const TOLD_TOOLS_LEFT_OUT = {
+  none: 'This model cannot work in folders, because starfire gives it no tools. Pick another model at the top of the page, such as one that passed the check under Settings > Connections.',
+  careful: 'This model can only look at the files of this folder, not change them or run commands. For changes pick another model at the top of the page, such as one that passed the check under Settings > Connections.',
+};
 const WINDOWS_LINE_ENDS = 'This file has Windows line ends, and the lines written get them too.';
 const SANDBOX_LEAD = 'Commands run in a sandbox:';
 const SANDBOX_WAIT_MS = 500;
@@ -106,11 +118,12 @@ function createFolderSession({
   function showToolUpdate(session, update) {
     const id = String(update.toolCallId || '');
     const call = session.relay.callNamed(id);
-    if (update.sessionUpdate === 'tool_call') session.titles.set(id, call && call.refusal ? `Refused ${call.name}: ${call.refusal}` : String(update.title || 'Step'));
+    if (update.sessionUpdate === 'tool_call') session.titles.set(id, call && call.refusal ? TOLD_REFUSALS.get(call.refusal) || TOLD_OTHER_REFUSAL : String(update.title || 'Step'));
     if (typeof update.status !== 'string') return;
     if (DONE_STATUSES.has(update.status) && session.allowedEdit && session.allowedEdit.id === id) session.allowedEdit = null;
     const isForbidden = typeof update.rawOutput === 'string' && update.rawOutput.startsWith(FORBIDDEN_LEAD);
-    showTool(session, id, session.titles.get(id) || 'Step', isForbidden ? 'failed' : update.status);
+    const isRefused = DONE_STATUSES.has(update.status) && Boolean(call && call.refusal);
+    showTool(session, id, session.titles.get(id) || 'Step', isForbidden || isRefused ? 'failed' : update.status);
   }
 
   function takeUpdate(session, update) {
@@ -138,6 +151,14 @@ function createFolderSession({
     }
   }
 
+  function tellToolsLeftOut(session, level) {
+    if (open !== session || (level === 'careful' && session.mode === MODES.look)) return;
+    const told = JSON.stringify([session.choice.endpointId, session.choice.model, level]);
+    if (session.toldLeftOut.has(told)) return;
+    session.toldLeftOut.add(told);
+    emit({ kind: 'note', text: TOLD_TOOLS_LEFT_OUT[level] });
+  }
+
   async function approveCommand(session, { id, command, place, isBackground }) {
     const isAllowed = await askPerson(session, {
       kind: 'command', title: isBackground ? 'Run this command in the background?' : 'Run this command?',
@@ -151,7 +172,7 @@ function createFolderSession({
     const { isReadable, text: before } = currentFile(target);
     if (hasUnshownLineEnds(args, before)) return LINE_ENDS_REFUSED;
     if (!session.hasAllowRules) return true;
-    const after = isReadable ? plannedText(name, args, before) : null;
+    const after = isReadable ? plannedText(name, args, before, { keepsMark: session.keepsMark }) : null;
     if (after === null) return NOT_EXACT;
     const isAllowed = await askPerson(session, {
       kind: 'edit', title: name === 'write_file' ? 'Write this file?' : 'Change this file?', place, diff: plannedDiff(before, after),
@@ -278,8 +299,8 @@ function createFolderSession({
     const session = {
       guard, choice, mode: MODES.ask, sentMode: MODES.ask, modelName: about.model, agreedOnline: new Set(about.isLocal ? [] : [onlineKey(choice, about)]),
       hasAllowRules: hasSavedAllowRules({ settingsFolder: helperSettingsFolder({ env, home, platform }), folder, platform }),
-      isAsking: false, isStopping: false, isReady: false, isClosed: false, isSandboxed: false, failure: '', notesProblem: '', openPrompts: 0, lastActivity: now(), notes: [], titles: new Map(),
-      runningTools: new Set(), allowedCommands: new Map(), allowedEdit: null, client: null, watch: null, stopTimer: null,
+      isAsking: false, isStopping: false, isReady: false, isClosed: false, isSandboxed: false, keepsMark: false, failure: '', notesProblem: '', openPrompts: 0, lastActivity: now(), notes: [], titles: new Map(),
+      toldLeftOut: new Set(), runningTools: new Set(), allowedCommands: new Map(), allowedEdit: null, client: null, watch: null, stopTimer: null,
     };
     session.relay = createModelRelay({
       guard: session.guard,
@@ -290,6 +311,7 @@ function createFolderSession({
       getChoice: () => (open === session && session.isAsking && !session.isStopping ? session.choice : null),
       complete: starfire.complete,
       onActivity: () => { session.lastActivity = now(); },
+      onToolsLeftOut: (level) => tellToolsLeftOut(session, level),
       onProblem: (text) => { if (open === session) emit({ kind: 'note', text: plainText(text) }); },
     });
     open = session;
@@ -304,7 +326,8 @@ function createFolderSession({
       onEnd: (end) => takeEnd(session, end),
       onActivity: () => { session.lastActivity = now(); },
     });
-    await session.client.start(session.guard.root);
+    const { keepsMark } = await session.client.start(session.guard.root);
+    session.keepsMark = keepsMark;
     session.isSandboxed = await session.client.hasPrinted(SANDBOX_LEAD, SANDBOX_WAIT_MS);
     return session;
   }
@@ -321,6 +344,15 @@ function createFolderSession({
     }
     const settingsProblem = helperSettingsProblem({ settingsFolder: helperSettingsFolder({ env, home, platform }), platform });
     if (settingsProblem) return refused('settings', settingsProblem);
+    emit({ kind: 'opening', isOpening: true });
+    try {
+      return await openPickedFolder(folder, choice, wasDropped);
+    } finally {
+      emit({ kind: 'opening', isOpening: false });
+    }
+  }
+
+  async function openPickedFolder(folder, choice, wasDropped) {
     const guard = createFolderGuard({ root: folder, platform });
     const about = await describe(choice);
     if (wasDropped() || !(await mayUse(about, folder)) || wasDropped()) return refused('cancelled');

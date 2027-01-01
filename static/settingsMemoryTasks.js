@@ -17,7 +17,7 @@ async function refreshMemoryList() {
       li.className = 'endpoint-row';
       const pinChecked = m.pinned ? 'checked' : '';
       li.innerHTML =
-        `<label class="theme-toggle" title="pin"><input type="checkbox" ${pinChecked} /></label>` +
+        `<label class="theme-toggle" title="pin"><input type="checkbox" aria-label="Pin ${escapeHtml(m.text)}" ${pinChecked} /></label>` +
         `<span class="endpoint-label">${escapeHtml(m.text)}</span>` +
         `<span class="endpoint-meta">${escapeHtml(m.category)}</span>` +
         `<button class="endpoint-remove" type="button" title="Remove" aria-label="Remove">×</button>`;
@@ -227,10 +227,7 @@ settingsEls.createTaskBtn.onclick = async () => {
     const r = await fetch('/api/tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: settingsEls.taskName.value.trim(), prompt, ...taskWatchBody(schedule),
-        scheduled_time: settingsEls.taskTime.value.trim(),
-        scheduled_day: settingsEls.taskDay.value.trim(),
-        cron_expression: settingsEls.taskCron.value.trim(),
+        name: settingsEls.taskName.value.trim(), prompt, ...taskWatchBody(schedule), ...taskWhenBody(schedule),
         endpoint_id: opt ? opt.dataset.endpointId : '',
         model: opt ? opt.value : '',
         enabled_builtin_tools,

@@ -32,6 +32,7 @@ from config import config
 from mcp_manager import mcp_manager
 from measured_time import assert_costs_less, assert_grows_with_its_length
 from model_endpoints import ModelEndpointStore
+from told_failures import answer_sentence
 from tool_requests import EVERYDAY_REQUESTS, OTHER_LANGUAGES
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
@@ -370,7 +371,7 @@ def test_loading_beside_a_real_call_is_not_a_free_round(monkeypatch):
 def test_a_model_failure_right_after_loading_is_still_a_plain_error(monkeypatch):
     model = ScriptedModel([load("email")], [("error", "boom")])
     events, _, _ = run(monkeypatch, model)
-    assert events == [{"error": "boom"}]
+    assert events == [{"error": answer_sentence("unknown", "m")}]
 
 
 def test_a_tool_on_the_full_list_runs_even_before_its_group_was_asked_for(monkeypatch):

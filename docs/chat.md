@@ -80,10 +80,14 @@ model) and **delete**.
 
 While a reply is made, a line above it says **Thinking...** or names the step that runs now, such as **Searching the web**,
 with the seconds the reply has taken so far. Select it to open
-**Summary**, a panel with each step in order: what starfire is working on, a web search with the words searched and the
+**Summary**, a timeline with each step in order: what starfire is working on, a web search with the words searched and the
 pages found, a page that was read with its site, a file that was changed or made with its name, a connected tool with its
 name, a look in your notes, mail or memory. On the finished reply the line says
-**Worked for 14s**, and it is there again when you open the chat later.
+**Thought for 14s**, and it is there again when you open the chat later.
+
+The pages of a search are cards that fold with the arrow beside the step. A step that failed is red, and the step that runs has a red
+dot. Steps in a row with the same words and nothing to open are one row that says how many times, with their seconds added up. On a phone the Summary
+slides up from the bottom; swipe it down, tap beside it or press Back to close it.
 
 With Arty the line reads like in Arty's own apps, such as **Searching the web... 4s**: the newest step that runs, thinking
 included, or a step that waits for you while it is the last one. Only its label is shown, never the words searched. A label stays for at least 0.7 seconds,
@@ -104,7 +108,9 @@ but words that Arty takes back leave at once. With no such step it says **Thinki
   again; in a temporary chat or a side chat it ends. Work in a folder ends too, because leaving a saved chat closes its folder:
   what was written by then is kept in that chat, marked as stopped. While **Continue this reply** writes, the box stays busy
   until it ends, and the added words are saved in the chat they belong to.
-- **Continue this reply**, the compare view, automations and app keys show no steps. A chat saved before this existed has none.
+- Side chats and the compare view show the same line and Summary; a comparison is not saved, and neither are its steps. In
+  **Threads** each reply, question and scheduled task has the line too, with the names of its tools and no time for a single step.
+- **Continue this reply** and app keys show no steps. A chat saved before this existed has none.
 
 ## Continue in ArtyBox
 

@@ -14,6 +14,7 @@ const MOST_LINE_CHARS = 120;
 const UNSEEN_CHARS = /(?!\s)[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const SEEN_CHAR = /[\p{L}\p{N}\p{P}\p{S}]/u;
 const MOST_STEPS_SHOWN = 60;
+const SAYS_IT_FAILED = /(?:did not work|didn['\u2019]t work|failed)$/i;
 const FOLDER_STEP_OUTCOME = /\((not done|done)\)$/;
 
 function plainText(value) {
@@ -71,8 +72,8 @@ function durationText(ms) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-function workedForText(ms) {
-  return 'Worked for ' + durationText(Math.max(1000, Math.round(ms / 1000) * 1000));
+function thoughtForText(ms) {
+  return 'Thought for ' + durationText(Math.max(1000, Math.round(ms / 1000) * 1000));
 }
 
 function runningStepText(steps) {
@@ -122,13 +123,44 @@ function nextStepLine(line, steps, now) {
 }
 
 function stepTimeText(step) {
-  if (step.ms === null) return '';
-  return step.ms < 10000 ? (step.ms / 1000).toFixed(1) + 's' : durationText(step.ms);
+  const wholeSeconds = Math.round(step.ms / 1000);
+  return wholeSeconds ? durationText(wholeSeconds * 1000) : '';
 }
 
 function stepResultsText(step) {
   if (step.results !== undefined) return step.results === 1 ? '1 result' : `${step.results} results`;
   return step.count === undefined ? '' : `Count: ${step.count}`;
+}
+
+function stepLabelText(step) {
+  return step.state !== 'failed' || SAYS_IT_FAILED.test(step.label) ? step.label : `${step.label} didn't work`;
+}
+
+function stepFactsText(step) {
+  return [stepResultsText(step), step.times ? `${step.times} times` : '', stepTimeText(step)].filter(Boolean).join(' · ');
+}
+
+function isPlainRow(step) {
+  return !step.pages && !step.now && !stepResultsText(step);
+}
+
+function isSameRow(above, step) {
+  return isPlainRow(above) && isPlainRow(step) && above.label === step.label && above.detail === step.detail
+    && (above.state === step.state || (above.state === 'done' && step.state === 'running'));
+}
+
+function addedTimes(above, step) {
+  return above.ms === null && step.ms === null ? null : (above.ms || 0) + (step.ms || 0);
+}
+
+function stepRows(steps) {
+  const rows = [];
+  for (const step of steps) {
+    const above = rows.at(-1);
+    if (above && isSameRow(above, step)) rows[rows.length - 1] = { ...above, state: step.state, ms: addedTimes(above, step), times: (above.times || 1) + 1 };
+    else rows.push(step);
+  }
+  return rows;
 }
 
 function folderStep(text, id, startMs) {
@@ -180,7 +212,7 @@ function createStepList({ now, earlierMs = 0 }) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    STEP_STATE_WORDS, stepLink, usableStep, usableSteps, durationText, workedForText, runningStepText, stepTimeText, stepResultsText,
-    plainStepLine, nextStepLine, createStepList,
+    STEP_STATE_WORDS, stepLink, usableStep, usableSteps, durationText, thoughtForText, runningStepText, stepTimeText, stepFactsText, stepLabelText,
+    stepRows, plainStepLine, nextStepLine, createStepList,
   };
 }

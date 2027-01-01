@@ -33,7 +33,7 @@ async function askArtyMemory(action, body) {
   const r = await fetch('/api/arty-memory/' + action, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  if (!r.ok) throw new Error(await failureMessage(r, artyActionFailure(action, r.status)));
+  if (!r.ok) throw await artyFailure(r, artyActionFailure(action, r.status));
   return r.json();
 }
 
@@ -41,7 +41,7 @@ async function changeArtyMemory(action, body, noteTarget, doneText) {
   try {
     await askArtyMemory(action, body);
   } catch (e) {
-    showArtyMemoryNote(noteTarget, e.message, true);
+    showArtyMemoryNote(noteTarget, e.message, !e.isQuiet);
     return false;
   }
   await Promise.all([refreshArtyMemory(), refreshArtyRecent()]);
@@ -52,13 +52,13 @@ async function changeArtyMemory(action, body, noteTarget, doneText) {
 async function refreshArtyMemory() {
   try {
     const r = await fetch('/api/arty-memory');
-    if (!r.ok) throw new Error(await failureMessage(r, `could not load Arty's memory (error ${r.status})`));
+    if (!r.ok) throw await artyFailure(r, `could not load Arty's memory (error ${r.status})`);
     const { entities = [] } = await r.json();
     artyMemoryEntities = entities;
   } catch (e) {
     artyMemoryEntities = [];
     settingsEls.artyMemoryList.replaceChildren();
-    showArtyMemoryNote(settingsEls.artyMemoryStatus, e.message, true);
+    showArtyMemoryNote(settingsEls.artyMemoryStatus, e.message, !e.isQuiet);
     return;
   }
   showArtyMemoryNote(settingsEls.artyMemoryStatus, '', false);
@@ -167,7 +167,7 @@ function renderArtyRecent() {
 
 async function loadArtyRecent(offset) {
   const r = await fetch(`/api/arty-memory/recent?offset=${offset}&limit=${ARTY_RECENT_PAGE}`);
-  if (!r.ok) throw new Error(await failureMessage(r, `could not load what Arty learned lately (error ${r.status})`));
+  if (!r.ok) throw await artyFailure(r, `could not load what Arty learned lately (error ${r.status})`);
   const { facts = [], next_offset: nextOffset = null } = await r.json();
   const learned = facts.filter(item => item.fact && Number.isFinite(item.learned));
   const reachedUntimed = learned.length < facts.length;
@@ -184,7 +184,7 @@ async function refreshArtyRecent() {
     artyRecentNextOffset = null;
     settingsEls.artyRecentList.replaceChildren();
     settingsEls.artyRecentMoreBtn.hidden = true;
-    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, true);
+    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, !e.isQuiet);
     return;
   }
   renderArtyRecent();
@@ -196,7 +196,7 @@ settingsEls.artyRecentMoreBtn.onclick = async () => {
     artyRecentFacts = artyRecentFacts.concat(page.learned);
     artyRecentNextOffset = page.nextOffset;
   } catch (e) {
-    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, true);
+    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, !e.isQuiet);
     return;
   }
   renderArtyRecent();
@@ -214,7 +214,7 @@ settingsEls.artyForgetBtn.onclick = async () => {
     const answer = await askArtyMemory('forget-recent', { minutes });
     showArtyMemoryNote(settingsEls.artyForgetResult, artyForgetSummary(answer, minutes), false);
   } catch (e) {
-    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, true);
+    showArtyMemoryNote(settingsEls.artyForgetResult, e.message, !e.isQuiet);
   } finally {
     settingsEls.artyForgetBtn.disabled = false;
   }

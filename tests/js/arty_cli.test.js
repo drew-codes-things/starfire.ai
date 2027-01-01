@@ -84,6 +84,55 @@ test('each step has its own line and readable details, never raw JSON', () => {
   assert.deepEqual(['+ new', '- old', '@@ -1 +1 @@', '--- a.py', 'same'].map(logic.diffTone), ['added', 'removed', 'marker', '', '']);
 });
 
+const tones = (text) => logic.shellSpans(text).filter(({ tone }) => tone).map(({ tone, text: part }) => [tone, part]);
+
+test('a command is coloured by what its parts are, and no character is lost', () => {
+  const command = `$ D=/srv/site; cat > $D/rename.sh <<'E'\nset -eu\nfor f in *.txt; do\n  mv "$f" "\${f/one/two}" # keep a copy\ndone`;
+  assert.deepEqual(tones(command), [['quiet', '$'], ['command', 'cat'], ['variable', '$D'], ['string', "'E'"], ['command', 'set'], ['quiet', '-eu'],
+    ['command', 'for'], ['command', 'do'], ['command', 'mv'], ['string', '"$f"'], ['string', '"${f/one/two}"'], ['quiet', '# keep a copy'], ['command', 'done']]);
+  assert.deepEqual(tones('$ a#b \\"x'), [['quiet', '$'], ['command', 'a#b']]);
+  for (const text of [command, '"open', "'", '\\', '${', '<img src=x onerror=alert(1)>', '', '"'.repeat(9001), '\\"'.repeat(200000)]) {
+    assert.equal(logic.shellSpans(text).map((span) => span.text).join(''), text);
+  }
+});
+
+function timed(...moments) {
+  const transcript = logic.newTranscript();
+  moments.forEach(([now, event]) => logic.addEvent(transcript, event, now));
+  return transcript;
+}
+
+const result = (tool, text) => ({ type: 'tool_result', tool, text });
+const rowsOf = (transcript, isLive = false) => logic.blockRows(transcript.items[0].steps, isLive)
+  .map(({ label, ms, isRunning, isOpenable }) => [label, logic.secondsText(ms), isRunning, isOpenable]);
+
+test('a step has the seconds this page saw it take, and none when it began before', () => {
+  const transcript = timed([1000, call('run_command', { command: 'ls' })], [4200, result('run_command', 'a.txt')],
+    [null, call('read_file', { path: 'a.txt' })], [9000, result('read_file', 'Error: gone')], [9000, call('read_file', { path: 'b.txt' })]);
+  assert.deepEqual(rowsOf(transcript, true), [['Ran a command: ls', '3s', false, true], ["Reading a.txt didn't work", '', false, true], ['Reading b.txt', '', true, true]]);
+  assert.equal(logic.runningLine(logic.runningStep(transcript)), 'Reading b.txt');
+  assert.equal(logic.runningMs(logic.runningStep(transcript), 12000), 3000);
+  assert.equal(logic.blockSummary(transcript.items[0].steps), "Ran a command, read b.txt, reading a.txt didn't work");
+  const old = timed([5000, { ...call('read_file', { path: 'a.txt' }), history: true }]);
+  assert.equal(logic.runningMs(logic.runningStep(old), 9000), null);
+});
+
+test('steps of a shared session with the same words and nothing to open are one row', () => {
+  const empty = [call('todo_write', {}), result('todo_write', '')];
+  const transcript = timed([0, empty[0]], [2000, empty[1]], [2000, empty[0]], [5000, empty[1]], [5000, call('todo_write', { items: ['a'] })], [6000, result('todo_write', 'ok')]);
+  assert.deepEqual(rowsOf(transcript), [['Updated the to-do list', '5s', false, false], ['Updated the to-do list', '1s', false, true]]);
+});
+
+test('a step goes on while its question is answered, and ends with the reply, an error or the session', () => {
+  const step = [0, call('run_command', { command: 'ls' })];
+  const answered = [1000, { type: 'permission_answered', request_id: 'r1', allow: true, by: 'Phone' }];
+  assert.ok(logic.runningStep(timed(step, answered)));
+  const finished = timed(step, answered, [3000, result('run_command', 'a.txt')]);
+  assert.deepEqual(finished.items.map((item) => item.kind), ['tools', 'note']);
+  assert.equal(finished.items[0].steps[0].output, 'a.txt');
+  for (const last of [{ type: 'assistant', text: 'Hi' }, { type: 'error', text: 'Stopped.' }, { type: 'end' }]) assert.equal(logic.runningStep(timed(step, [1000, last])), null);
+});
+
 test('an answered request becomes one line saying who answered, how and what it was', () => {
   const { items } = fed({ type: 'permission', request_id: 'r1', text: 'Run command: pytest\n$ pytest' },
     { type: 'permission_answered', request_id: 'r1', allow: true, by: 'Phone' },
@@ -211,4 +260,49 @@ test('the message box height follows its text and stops at the most it may take'
   assert.equal(logic.composerHeight(60), 60);
   assert.equal(logic.composerHeight(900), logic.COMPOSER_MAX_PX);
   assert.equal(logic.COMPOSER_MAX_PX, 200);
+});
+
+const linesOf = (transcript, isLive) => transcript.items.filter((item) => item.kind === 'tools')
+  .map((item) => logic.blockRows(item.steps, isLive).map((row) => [row.label, row.step.output]));
+
+test('a result goes only to the step it belongs to, else it has a row of its own', () => {
+  const running = [0, call('run_command', { command: 'ls' })];
+  const mixed = timed(running, [2000, result('read_file', 'text')]);
+  assert.deepEqual(linesOf(mixed, true), [[['Running ls', null], ['Read a file', 'text']]]);
+  const afterNote = timed(running, [1000, { type: 'status', text: 'Mode: plan' }], [2000, result('read_file', 'text')]);
+  assert.equal(logic.runningLine(logic.runningStep(afterNote)), 'Running ls');
+  logic.addEvent(afterNote, result('run_command', 'a.txt'), 3000);
+  assert.deepEqual(linesOf(afterNote, false), [[['Ran a command: ls', 'a.txt']], [['Read a file', 'text']]]);
+});
+
+test('after dropped lines no result goes to a step from before them', () => {
+  const transcript = timed([0, call('run_command', { command: 'ls' })]);
+  logic.addNote(transcript, logic.MISSED_NOTE);
+  assert.equal(logic.runningStep(transcript), null);
+  logic.addEvent(transcript, result('run_command', 'of another command'), 1000);
+  assert.deepEqual(linesOf(transcript, false), [[['Ran a command: ls', null]], [['Ran a command', 'of another command']]]);
+});
+
+test('joined rows of the block list say how many times, and two steps that run at once stay two', () => {
+  const failing = [[0, call('todo_write', {})], [0, result('todo_write', '')], [0, call('todo_write', {})], [3000, result('todo_write', '')]];
+  assert.deepEqual(logic.blockRows(timed(...failing).items[0].steps, false).map(logic.rowFacts), ['2 times · 3s']);
+  const both = timed([0, call('todo_write', {})], [0, call('todo_write', {})]);
+  assert.deepEqual(logic.blockRows(both.items[0].steps, true).map(logic.rowFacts), ['', '']);
+});
+
+test('results of one answer go to its steps of that tool in the order of the calls', () => {
+  const [a, b] = ['a.txt', 'b.txt'].map((path) => [0, { ...call('read_file', { path }), history: true }]);
+  const told = (text) => [0, { ...result('read_file', text), history: true }];
+  assert.deepEqual(linesOf(timed(a, b, told('of a'), told('of b')), false), [[['Read a.txt', 'of a'], ['Read b.txt', 'of b']]]);
+});
+
+test('a step left open by an earlier answer neither catches a later result nor counts as running', () => {
+  const transcript = timed([0, call('read_file', { path: 'left.txt' })], [0, call('search', { pattern: 'x' })], [0, result('search', 'found')],
+    [0, call('read_file', { path: 'next.txt' })]);
+  assert.deepEqual(linesOf(transcript, true)[0].map(([label]) => label), ['Read left.txt', 'Searched the project: x', 'Reading next.txt']);
+  logic.addEvent(transcript, result('read_file', 'of next'), 1000);
+  assert.deepEqual(linesOf(transcript, false)[0].map(([, output]) => output), [null, 'found', 'of next']);
+  assert.equal(logic.runningStep(transcript), null);
+  logic.addEvent(transcript, result('read_file', 'of nobody'), 2000);
+  assert.deepEqual(linesOf(transcript, false)[0].map(([, output]) => output), [null, 'found', 'of next', 'of nobody']);
 });

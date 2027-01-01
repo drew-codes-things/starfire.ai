@@ -13,6 +13,8 @@ const COMPLETIONS_PATH = '/v1/chat/completions';
 const MODELS_PATH = '/v1/models';
 const PASSED_FIELDS = ['temperature', 'top_p', 'max_tokens', 'max_completion_tokens', 'stop', 'seed', 'tool_choice', 'stream_options'];
 const REASONING_FIELDS = ['reasoning', 'reasoning_content', 'thinking'];
+const TOOLS_LEFT_OUT_HEADER = 'X-Starfire-Tools-Left-Out';
+const LEVELS_WITHOUT_ALL_TOOLS = new Set(['none', 'careful']);
 const LENGTH = 'length';
 const DONE = '[DONE]';
 const SIGN_IN = 'Sign in to starfire in this window, then ask again.';
@@ -113,7 +115,7 @@ function createCallCollector() {
   return { add, all: () => [...calls.values()] };
 }
 
-function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, notes, getChoice, complete, onActivity = () => {}, onProblem = () => {} }) {
+function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, notes, getChoice, complete, onActivity = () => {}, onProblem = () => {}, onToolsLeftOut = () => {} }) {
   const key = randomBytes(KEY_BYTES).toString('hex');
   const gate = createToolGate({ guard, approveCommand, approveEdit, isLookOnly, enterFolders: notes && notes.enter });
   const running = new Set();
@@ -155,6 +157,8 @@ function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, note
     }
     if (!answer.ok || !answer.body || answer.redirected) throw await refusedAnswer(answer);
     if (!(answer.headers.get('content-type') || '').includes('text/event-stream')) throw new RelayProblem(SIGN_IN);
+    const level = answer.headers.get(TOOLS_LEFT_OUT_HEADER);
+    if (LEVELS_WITHOUT_ALL_TOOLS.has(level)) onToolsLeftOut(level);
     const send = (value) => response.write(`data: ${JSON.stringify(value)}\n\n`);
     const chunk = (delta, finish = null) => ({ id: 'starfire', object: 'chat.completion.chunk', model: RELAY_MODEL, choices: [{ index: 0, delta, finish_reason: finish }] });
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });

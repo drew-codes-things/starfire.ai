@@ -31,6 +31,26 @@ function printLine(text, cls) {
   return div;
 }
 
+function failureOriginal(detail) {
+  const original = document.createElement('details');
+  original.className = 'failure-original';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Show the original message';
+  const text = document.createElement('pre');
+  text.textContent = detail;
+  original.append(summary, text);
+  return original;
+}
+
+function addOriginal(line, detail) {
+  if (detail && line) line.appendChild(failureOriginal(detail));
+}
+
+function printFailure(sentence, detail) {
+  addOriginal(printLine(sentence, 'err'), detail);
+  scrollToNewest();
+}
+
 const MARKDOWN_SANITIZE_OPTIONS = {
   FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'button', 'select', 'option', 'meta', 'base', 'link'],
   FORBID_ATTR: ['style', 'srcset', 'id', 'name', 'formaction'],
@@ -55,6 +75,12 @@ function installMarkdownGuards(purifier) {
 }
 
 if (window.DOMPurify) installMarkdownGuards(window.DOMPurify);
+
+const TASK_DONE_MARK = '\u2611';
+const TASK_OPEN_MARK = '\u2610';
+const TASK_MARKS = { checkbox: isDone => (isDone ? TASK_DONE_MARK : TASK_OPEN_MARK) };
+
+if (window.marked && window.marked.use) window.marked.use({ renderer: TASK_MARKS });
 
 function markdownRender(text) {
 

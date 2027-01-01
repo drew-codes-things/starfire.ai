@@ -24,6 +24,9 @@ How to link them:
   Arty is doing, answer its permission questions with **Allow** or **Deny**, send a message, or **Stop** the current
   turn. starfire uses its own Arty connection for this, so the browser never holds Arty's key. For a phone with its
   own device key, switch on **Arty CLI** for it on the **Arty devices** page.
+  The steps between two messages are one line: the step that runs now with its seconds, then a sum such as **Read 2 files, ran a
+  command**. Open it for a row per step; a row with an arrow opens to the command and its output, and a step that failed is red. The
+  seconds are counted from when this page saw a step begin, so steps from before you opened it show none. A result whose step was not seen has a row of its own.
 - **Editing Arty's memory**: **Settings > Arty memory** (admins only) lists what Arty remembers, by name with its
   kind and facts, with a search over all three. A fact can be edited in place or removed (after a confirm), a name
   can be removed with all its facts, and a new fact can be added under a new or existing name. starfire passes each

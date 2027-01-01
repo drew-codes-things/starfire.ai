@@ -97,7 +97,7 @@ function chatItem(session) {
   const tags = session.tags && session.tags.length ? `<span class="chat-item-tags">#${session.tags.map(escapeHtml).join(' #')}</span>` : '';
   li.innerHTML =
     `<button type="button" class="chat-item-link" title="${escapeHtml(session.title || '(untitled)')}">${branch}<span class="chat-item-title">${escapeHtml(session.title || '(untitled)')}</span>${tags}</button>` +
-    `<button type="button" class="icon-btn small chat-item-menu-btn" aria-label="Chat options" aria-haspopup="menu" title="Chat options">${icon('more', 'solid')}</button>`;
+    `<button type="button" class="icon-btn small chat-item-menu-btn" aria-label="Options for chat ${escapeHtml(session.title || '(untitled)')}" aria-haspopup="menu" title="Chat options">${icon('more', 'solid')}</button>`;
   li.querySelector('.chat-item-link').onclick = () => { openSession(session.id); if (isNarrowScreen()) setSidebarOpen(false); };
   li.querySelector('.chat-item-link').ondblclick = () => renameChat(session);
   li.querySelector('.chat-item-menu-btn').onclick = e => {
@@ -150,7 +150,7 @@ function renderSidebar() {
     row.className = 'folder-row';
     row.innerHTML =
       `<button type="button" class="folder-toggle" aria-expanded="${open ? 'true' : 'false'}">${icon(open ? 'chevron-down' : 'chevron-right')}<span class="chat-item-title">${escapeHtml(folder.name)}</span><span class="chat-item-tags">${chats.length}</span></button>` +
-      `<button type="button" class="icon-btn small folder-menu-btn" aria-label="Folder options" aria-haspopup="menu" title="Folder options">${icon('more', 'solid')}</button>`;
+      `<button type="button" class="icon-btn small folder-menu-btn" aria-label="Options for folder ${escapeHtml(folder.name)}" aria-haspopup="menu" title="Folder options">${icon('more', 'solid')}</button>`;
     row.querySelector('.folder-toggle').onclick = () => {
       if (sidebarState.expandedFolders.has(folder.id)) sidebarState.expandedFolders.delete(folder.id);
       else sidebarState.expandedFolders.add(folder.id);
@@ -218,9 +218,13 @@ function onChatChanged() {
   followFolderChat();
   renderSidebar();
   updateControlsScope();
-  const hash = currentSessionId ? '#chat=' + currentSessionId : '';
-  if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash);
+  showChatAddress();
   if (isNarrowScreen()) setSidebarOpen(false);
+}
+
+function showChatAddress() {
+  const hash = currentSessionId ? '#chat=' + currentSessionId : '';
+  if (location.hash !== hash) history.replaceState(history.state, '', location.pathname + location.search + hash);
 }
 
 async function updateChat(sessionId, fields) {

@@ -10,7 +10,7 @@ const SCRIPT = path.join(__dirname, '..', '..', 'static', 'taskWatch.js');
 
 function taskWatchPage({ confirms = true, answer = {} } = {}) {
   const elements = {};
-  const $ = id => (elements[id] ||= { value: '', checked: false, hidden: false });
+  const $ = id => (elements[id] ||= { value: id === 'taskSchedule' ? 'once' : '', checked: false, hidden: false });
   const calls = [];
   const context = vm.createContext({
     $, console, Date, Error,
@@ -64,6 +64,29 @@ test('the form shows only the fields the chosen kind uses', () => {
   assert.deepStrictEqual(shown('page'), ['taskWatchUrl', 'taskWatchChoices']);
   assert.deepStrictEqual(shown('json'), ['taskWatchUrl', 'taskWatchField', 'taskWatchChoices']);
   assert.deepStrictEqual(shown('webhook'), ['taskWatchField', 'taskWatchChoices']);
+});
+
+const WHEN = { taskTime: '07:30', taskDay: 'monday', taskCron: '0 7 * * 1' };
+const USED_WHEN = [
+  ['once', '', { scheduled_time: '07:30' }, ['taskTime']],
+  ['daily', 'page', { scheduled_time: '07:30' }, ['taskTime']],
+  ['weekly', '', { scheduled_time: '07:30', scheduled_day: 'monday' }, ['taskTime', 'taskDay']],
+  ['cron', '', { cron_expression: '0 7 * * 1' }, ['taskCron']],
+  ['weekly', 'webhook', {}, []],
+];
+
+test('the form shows and sends only the times a schedule uses, and keeps what was typed', () => {
+  const { context, elements } = taskWatchPage();
+  for (const [id, value] of Object.entries(WHEN)) elements[id].value = ` ${value} `;
+  for (const [schedule, kind, sent, shown] of [...USED_WHEN, ...USED_WHEN.toReversed()]) {
+    elements.taskWatchKind.value = kind;
+    elements.taskWatchKind.onchange();
+    elements.taskSchedule.value = schedule;
+    elements.taskSchedule.onchange();
+    assert.deepStrictEqual(Object.keys(WHEN).filter(id => !elements[id].hidden), shown);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(context.taskWhenBody(schedule))), sent);
+    assert.deepStrictEqual(Object.keys(WHEN).map(id => elements[id].value.trim()), Object.values(WHEN));
+  }
 });
 
 test('a page watch shows no field and says when it may use the web', () => {

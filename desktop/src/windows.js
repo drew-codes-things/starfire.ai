@@ -9,6 +9,7 @@ const MAIN_SIZE = { width: 1200, height: 800, minWidth: 480, minHeight: 480 };
 const CONNECT_SIZE = { width: 520, height: 560 };
 const SETTINGS_SIZE = { width: 520, height: 760 };
 const QUICK_ASK_SIZE = { width: 620, height: 176 };
+const TITLE_BAR_ROOM = 40;
 const QUICK_ASK_TOP_FRACTION = 0.2;
 const BACKGROUND = '#19191c';
 const ABORTED_LOAD_CODE = -3;
@@ -67,9 +68,18 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
     main.loadURL(`${address}/`);
   }
 
+  function currentWorkArea() {
+    return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  }
+
+  function fittedToScreen(size) {
+    const area = currentWorkArea();
+    return { ...size, width: Math.min(size.width, area.width), height: Math.min(size.height, area.height - TITLE_BAR_ROOM) };
+  }
+
   function createMain() {
     main = new BrowserWindow({
-      ...MAIN_SIZE,
+      ...fittedToScreen(MAIN_SIZE),
       show: false,
       title: 'starfire',
       icon: iconPath,
@@ -86,6 +96,7 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
     });
     main.webContents.on('did-fail-load', (event, code, description, url, isMainFrame) => {
       if (!isMainFrame || code === ABORTED_LOAD_CODE) return;
+      loadedAddress = '';
       main.hide();
       showConnect('unreachable', { host: new URL(controller.get().address).host, reason: description });
     });
@@ -113,7 +124,10 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
       return null;
     }
     if (!main) createMain();
-    if (loadedAddress !== controller.get().address) loadStarfire();
+    if (loadedAddress !== controller.get().address) {
+      closeConnect();
+      loadStarfire();
+    }
     if (main.isMinimized()) main.restore();
     main.show();
     main.focus();
@@ -156,7 +170,7 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
       return;
     }
     settings = new BrowserWindow({
-      ...SETTINGS_SIZE,
+      ...fittedToScreen(SETTINGS_SIZE),
       title: 'starfire settings',
       icon: iconPath,
       backgroundColor: BACKGROUND,
@@ -176,8 +190,7 @@ function createWindowManager({ electron, controller, pagesDir, preloadPath, webP
   }
 
   function quickAskPosition() {
-    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-    const area = display.workArea;
+    const area = currentWorkArea();
     return {
       x: Math.round(area.x + (area.width - QUICK_ASK_SIZE.width) / 2),
       y: Math.round(area.y + area.height * QUICK_ASK_TOP_FRACTION),

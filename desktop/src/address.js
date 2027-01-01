@@ -34,15 +34,20 @@ function refuse(error) {
   return { ok: false, error };
 }
 
+function withScheme(typed, allowInsecure) {
+  if (SCHEME_PREFIX.test(typed)) return typed;
+  const secure = `https://${typed}`;
+  const isHomeWithoutHttps = allowInsecure && URL.canParse(secure) && isLocalNetworkHost(new URL(secure).hostname);
+  return isHomeWithoutHttps ? `http://${typed}` : secure;
+}
+
 function normalizeAddress(input, { allowInsecure = false } = {}) {
   if (typeof input !== 'string' || input.trim() === '') {
     return refuse('Enter the address of your starfire.');
   }
-  const trimmed = input.trim();
-  const withScheme = SCHEME_PREFIX.test(trimmed) ? trimmed : `https://${trimmed}`;
   let url;
   try {
-    url = new URL(withScheme);
+    url = new URL(withScheme(input.trim(), allowInsecure));
   } catch (error) {
     return refuse('That does not look like an address.');
   }
@@ -66,9 +71,12 @@ function normalizeAddress(input, { allowInsecure = false } = {}) {
   return { ok: true, origin: url.origin };
 }
 
-function describeFailure(error, host) {
+function describeFailure(error, { protocol, host, hostname }) {
   if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
     return `${host} did not answer in time.`;
+  }
+  if (protocol === 'https:' && isLocalNetworkHost(hostname)) {
+    return `Could not reach ${host}. If it runs without https, start the address with http:// and tick the box.`;
   }
   return `Could not reach ${host}. Check the address and your connection.`;
 }
@@ -88,8 +96,8 @@ function parseHealth(text) {
 }
 
 async function checkStarfire(origin, { fetchImpl = fetch, timeoutMs = HEALTH_TIMEOUT_MS } = {}) {
-  const host = new URL(origin).host;
-  const notStarfire = refuse(`${host} answered, but it does not look like starfire.`);
+  const url = new URL(origin);
+  const notStarfire = refuse(`${url.host} answered, but it does not look like starfire.`);
   let response;
   try {
     response = await fetchImpl(`${origin}${HEALTH_PATH}`, {
@@ -98,14 +106,14 @@ async function checkStarfire(origin, { fetchImpl = fetch, timeoutMs = HEALTH_TIM
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
-    return refuse(describeFailure(error, host));
+    return refuse(describeFailure(error, url));
   }
   if (!response.ok || response.type === 'opaqueredirect') return notStarfire;
   let text;
   try {
     text = await response.text();
   } catch (error) {
-    return refuse(describeFailure(error, host));
+    return refuse(describeFailure(error, url));
   }
   return parseHealth(text) || notStarfire;
 }

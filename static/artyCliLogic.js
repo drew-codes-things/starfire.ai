@@ -7,6 +7,8 @@ const ON_THE_COMPUTER = 'On the computer';
 const THE_COMPUTER = 'the computer';
 const SESSION_ENDED = 'The session ended on the computer.';
 const SHARED_FROM_HERE = 'Sharing started here. Everything above is the earlier conversation.';
+const MISSED_NOTE = 'Some older lines were dropped.';
+const BREAKS_THE_STEPS = new Set([SESSION_ENDED, SHARED_FROM_HERE, MISSED_NOTE]);
 const COMPACTED_LINE = 'Conversation compacted: Arty carries on from this summary';
 const NO_SUMMARY_SHOWN = 'No summary was kept.';
 const MAX_KEPT_ITEMS = 2000;
@@ -18,6 +20,12 @@ const MAX_TARGET_CHARS = 80;
 const FAILED_RESULT = /^(Error|Not done)/;
 const STEP_TARGETS = ['path', 'pattern', 'command', 'url', 'query', 'task', 'job', 'name'];
 const MCP_TOOL = /^mcp__(.+?)__(.+)$/;
+const SHELL_TOKEN = /(\s+)(#[^\n]*)?|("(?:[^"\\]|\\[\s\S])*"?|'[^']*'?)|(\$\{[^}\n]*\}?|\$\w+|\$[@*#?!$-])|([^\s"'$;|&()<>`\\]+|\\[\s\S]?)|[\s\S]/g;
+const SHELL_SETTING = /^[A-Za-z_]\w*\+?=/;
+const BEFORE_A_COMMAND = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', 'exec', 'sudo', 'env', '!', '{']);
+const STARTS_A_COMMAND = new Set(['$', ';', '|', '&', '(', '`']);
+const MAX_COLOURED_CHARS = 8000;
+const MAX_LINES_AT_FIRST = 9;
 const WEB_ADDRESS = /^https?:[/][/]/i;
 const TRAILING_PUNCTUATION = /[.,;:!?)]+$/;
 const FENCE = /^\s*```/;
@@ -118,9 +126,9 @@ function targetOf(tool, args) {
   return key ? oneLine(args[key]) : '';
 }
 
-function newStep(tool, input) {
+function newStep(tool, input, startedAt = null) {
   const args = parsedInput(input);
-  return { tool, input, args, target: targetOf(tool, args), output: null, failed: false };
+  return { tool, input, args, shownInput: readableInput({ tool, input, args }), target: targetOf(tool, args), output: null, failed: false, startedAt, ms: null, answer: null };
 }
 
 function lowerFirst(text) {
@@ -147,6 +155,109 @@ function stepLine(step) {
   const action = actionOf(step.tool);
   if (action.files || !step.target) return action.one(step.target);
   return `${action.one(step.target)}: ${step.target}`;
+}
+
+function failedLine(step) {
+  return `${actionOf(step.tool).doing(step.target)} didn't work`;
+}
+
+function blockSummary(steps) {
+  const worked = toolSummary(steps.filter((step) => !step.failed));
+  const failed = [...new Set(steps.filter((step) => step.failed).map(failedLine))];
+  return [worked, ...failed].filter(Boolean).map((phrase, index) => (index ? lowerFirst(phrase) : phrase)).join(', ');
+}
+
+function secondsText(ms) {
+  const seconds = Math.floor((ms ?? 0) / 1000);
+  if (!seconds) return '';
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function runningGroup(transcript) {
+  return workingGroups(transcript).find((group) => group.steps.some((step) => isOpenIn(transcript.answer, step))) ?? null;
+}
+
+function runningStep(transcript) {
+  return runningGroup(transcript)?.steps.findLast((step) => isOpenIn(transcript.answer, step)) ?? null;
+}
+
+function runningLine(step) {
+  return actionOf(step.tool).doing(step.target);
+}
+
+function runningMs(step, now) {
+  return step.startedAt === null ? null : Math.max(0, now - step.startedAt);
+}
+
+function stepRow(step, isLive) {
+  const isRunning = isLive && step.output === null;
+  const input = step.shownInput;
+  const settled = step.failed ? failedLine(step) : stepLine(step);
+  return { step, isRunning, failed: step.failed, label: isRunning ? runningLine(step) : settled, times: 1, ms: step.ms, input, isOpenable: Boolean(input || step.output) };
+}
+
+function isSameStepRow(above, row) {
+  return !above.isOpenable && !row.isOpenable && !row.isRunning && above.failed === row.failed && above.label === row.label;
+}
+
+function rowFacts(row) {
+  return [row.times > 1 ? `${row.times} times` : '', secondsText(row.ms)].filter(Boolean).join(' · ');
+}
+
+function blockRows(steps, isLive) {
+  const rows = [];
+  const newestAnswer = steps.at(-1)?.answer;
+  for (const step of steps) {
+    const row = stepRow(step, isLive && step.answer === newestAnswer);
+    const above = rows.at(-1);
+    if (above && isSameStepRow(above, row)) {
+      above.ms = (above.ms ?? 0) + (row.ms ?? 0);
+      above.times += 1;
+    } else rows.push(row);
+  }
+  return rows;
+}
+
+function wordTone(word, isCommand) {
+  if (isCommand) return SHELL_SETTING.test(word) ? '' : 'command';
+  return word.startsWith('-') ? 'quiet' : '';
+}
+
+function shellSpans(text) {
+  const coloured = text.slice(0, MAX_COLOURED_CHARS);
+  const spans = [];
+  const add = (tone, part) => {
+    if (!part) return;
+    if (spans.at(-1)?.tone === tone) spans.at(-1).text += part;
+    else spans.push({ tone, text: part });
+  };
+  let isCommand = true;
+  let startsWord = true;
+  for (const [whole, space, comment, quoted, variable, word] of coloured.matchAll(SHELL_TOKEN)) {
+    if (space) {
+      add('', space);
+      add('quiet', comment);
+      isCommand ||= whole.includes('\n');
+    } else if (quoted || variable) {
+      add(quoted ? 'string' : 'variable', whole);
+      if (startsWord) isCommand = false;
+    } else if (word) {
+      const tone = startsWord ? wordTone(word, isCommand) : '';
+      add(tone, word);
+      if (tone === 'command') isCommand = BEFORE_A_COMMAND.has(word);
+    } else {
+      add(whole === '$' ? 'quiet' : '', whole);
+      isCommand ||= STARTS_A_COMMAND.has(whole);
+    }
+    startsWord = Boolean(space) || !(quoted || variable || word);
+  }
+  add('', text.slice(MAX_COLOURED_CHARS));
+  return spans;
+}
+
+function firstLines(text) {
+  const lines = text.split('\n');
+  return lines.length > MAX_LINES_AT_FIRST ? { text: lines.slice(0, MAX_LINES_AT_FIRST).join('\n'), total: lines.length } : { text, total: 0 };
 }
 
 function changeLines(before, after) {
@@ -179,7 +290,7 @@ function diffTone(line) {
 }
 
 function newTranscript() {
-  return { items: [], questions: new Map(), last: null, nextId: 1, inHistory: false };
+  return { items: [], questions: new Map(), last: null, nextId: 1, inHistory: false, answer: 1, hasResult: false };
 }
 
 function addedSince(transcript, firstNewId) {
@@ -211,21 +322,46 @@ function lastItem(transcript, kind) {
   return item?.kind === kind ? item : null;
 }
 
+function isOpenStep(step) {
+  return step.output === null;
+}
+
+function isOpenIn(answer, step) {
+  return isOpenStep(step) && step.answer === answer;
+}
+
+function endsTheSteps(item) {
+  if (item.kind === 'note') return item.problem || BREAKS_THE_STEPS.has(item.text);
+  return item.kind !== 'tools';
+}
+
+function workingGroups(transcript) {
+  const start = transcript.items.findLastIndex(endsTheSteps) + 1;
+  return transcript.items.slice(start).filter((item) => item.kind === 'tools').reverse();
+}
+
+function beginAnswerAfterResults(transcript) {
+  if (transcript.hasResult) transcript.answer += 1;
+  transcript.hasResult = false;
+}
+
 function addStep(transcript, step) {
+  step.answer = transcript.answer;
   const group = lastItem(transcript, 'tools');
   if (!group) return pushed(transcript, { kind: 'tools', steps: [step] });
   group.steps.push(step);
   return { item: group, isNew: false };
 }
 
-function addResult(transcript, tool, text) {
-  const group = lastItem(transcript, 'tools');
-  const open = group?.steps.filter((step) => step.output === null) ?? [];
-  const waitingStep = open.findLast((candidate) => candidate.tool === tool) ?? open.at(-1);
-  const change = waitingStep ? { item: group, isNew: false } : addStep(transcript, newStep(tool, ''));
-  const step = waitingStep ?? change.item.steps.at(-1);
+function addResult(transcript, tool, text, now) {
+  const isAskedFor = (candidate) => isOpenIn(transcript.answer, candidate) && candidate.tool === tool;
+  const group = workingGroups(transcript).findLast((candidate) => candidate.steps.some(isAskedFor));
+  const change = group ? { item: group, isNew: false } : addStep(transcript, newStep(tool, ''));
+  const step = group ? group.steps.find(isAskedFor) : change.item.steps.at(-1);
+  transcript.hasResult = true;
   step.output = text;
   step.failed = FAILED_RESULT.test(text);
+  step.ms = now === null ? null : runningMs(step, now);
   return change;
 }
 
@@ -241,7 +377,7 @@ function answeredLine(event, question) {
   return `${event?.allow ? 'Allowed' : 'Denied'} ${who}${question ? `: ${question}` : ''}`;
 }
 
-function eventChange(transcript, event) {
+function eventChange(transcript, event, now) {
   const text = String(event?.text ?? '');
   const tool = String(event?.tool ?? '');
   switch (event?.type) {
@@ -253,8 +389,10 @@ function eventChange(transcript, event) {
       reply.text += text;
       return { item: reply, isNew: false };
     }
-    case 'tool_call': return addStep(transcript, newStep(tool, text));
-    case 'tool_result': return addResult(transcript, tool, text);
+    case 'tool_call':
+      beginAnswerAfterResults(transcript);
+      return addStep(transcript, newStep(tool, text, now));
+    case 'tool_result': return addResult(transcript, tool, text, now);
     case 'permission':
       if (event.request_id) rememberQuestion(transcript, String(event.request_id), text);
       return null;
@@ -268,9 +406,9 @@ function eventChange(transcript, event) {
   }
 }
 
-function addEvent(transcript, event) {
+function addEvent(transcript, event, now = null) {
   markSharingStart(transcript, event);
-  const change = eventChange(transcript, event);
+  const change = eventChange(transcript, event, event?.history ? null : now);
   if (MOVES_ACTIVITY.has(event?.type) && !event.history) {
     transcript.last = { type: event.type, step: event.type === 'tool_call' ? change.item.steps.at(-1) : null };
   }
@@ -426,7 +564,7 @@ function composerHeight(scrollHeight, most = COMPOSER_MAX_PX) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     MAX_KEPT_ITEMS, FINISHED_AFTER_MS, SHARED_FROM_HERE, COMPACTED_LINE, NO_SUMMARY_SHOWN, computerName, sessionTitle,
-    sessionDetails, sessionLine, addedSince, toolSummary, stepLine, readableInput, diffTone,
+    sessionDetails, sessionLine, addedSince, toolSummary, blockSummary, blockRows, rowFacts, MISSED_NOTE, secondsText, runningGroup, runningStep, runningLine, runningMs, shellSpans, firstLines, stepLine, readableInput, diffTone,
     newTranscript, addNote, addEvent, trimTranscript, activityOf, isNearBottom, markdownBlocks, permissionText, permissionPrompt,
     openRequests, askedAgain, FIRST_POLL, nextPoll, isSessionId, COMPOSER_MAX_PX, composerHeight,
   };

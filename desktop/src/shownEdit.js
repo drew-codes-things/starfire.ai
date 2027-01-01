@@ -3,6 +3,7 @@ const { withoutHelperMarks } = require('./shownText');
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const WINDOWS_LINE_END = '\r\n';
+const BYTE_ORDER_MARK = '\ufeff';
 const LINE_END_MARK = /\r(?=\n|$)/g;
 const LONE_LINE_END_MARK = /\r(?!\n)/;
 
@@ -45,13 +46,20 @@ function exactlyEdited(before, { old_text: oldText, new_text: newText, replace_a
   return places === 1 || (places > 1 && isEverywhere) ? pieces.join(newText) : null;
 }
 
-function plannedText(name, args, before) {
+function withMarkOf(before, after) {
+  const isMarkLost = before.startsWith(BYTE_ORDER_MARK) && !after.startsWith(BYTE_ORDER_MARK);
+  return isMarkLost ? `${BYTE_ORDER_MARK}${after}` : after;
+}
+
+function plannedText(name, args, before, { keepsMark = false } = {}) {
+  const marked = (text) => (keepsMark ? withMarkOf(before || '', text) : text);
   const styled = (text) => (usesWindowsLineEnds(before) ? text.replaceAll(WINDOWS_LINE_END, '\n').replaceAll('\n', WINDOWS_LINE_END) : text);
-  if (name === 'write_file') return before === null || args.overwrite ? styled(args.content) : null;
+  if (name === 'write_file') return before === null || args.overwrite ? marked(styled(args.content)) : null;
   if (before === null || (name !== 'edit_file' && name !== 'multi_edit')) return null;
-  return (args.edits || [args]).reduce((text, edit) => (
+  const after = (args.edits || [args]).reduce((text, edit) => (
     text === null ? null : exactlyEdited(text, { ...edit, old_text: styled(edit.old_text), new_text: styled(edit.new_text) })
   ), before);
+  return after === null ? null : marked(after);
 }
 
 module.exports = { currentFile, hasUnshownLineEnds, isStillAsShown, plannedText, usesWindowsLineEnds };

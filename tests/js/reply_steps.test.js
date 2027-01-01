@@ -79,6 +79,48 @@ test('a reply stopped past sixty steps no longer names a step that runs', () => 
   assert.deepEqual(list.record().steps.map(step => [step.state, 'now' in step, 'emptied' in step]), [['stopped', false, false]]);
 });
 
+const rowsOf = (...steps) => logic.stepRows(logic.usableSteps({ steps }).steps).map(({ label, state, ms }) => [label, state, ms]);
+const THOUGHT = { id: 1, kind: 'thinking', label: 'Thinking', state: 'done', start_ms: 0, ms: 1200 };
+
+test('steps in a row with the same words and nothing to open are one row with their seconds added up', () => {
+  assert.deepEqual(rowsOf(THOUGHT, { ...THOUGHT, id: 2, ms: 2300 }, { ...THOUGHT, id: 3, state: 'running', ms: null }), [['Thinking', 'running', 3500]]);
+  assert.deepEqual(rowsOf({ ...THOUGHT, ms: null }, { ...THOUGHT, id: 2, ms: null }), [['Thinking', 'done', null]]);
+});
+
+test('steps with other words, an own ending or something to open keep their own row', () => {
+  const pages = [{ url: 'https://sea.example/' }];
+  for (const other of [{ label: 'Writing' }, { detail: 'x' }, { state: 'failed' }, { results: 2 }, { pages }]) {
+    assert.equal(rowsOf(THOUGHT, { ...THOUGHT, id: 2, ...other }).length, 2, JSON.stringify(other));
+  }
+  assert.equal(rowsOf({ ...THOUGHT, pages }, { ...THOUGHT, id: 2, pages }).length, 2);
+  assert.equal(rowsOf(THOUGHT, { ...THOUGHT, id: 2, label: 'Writing' }, { ...THOUGHT, id: 3 }).length, 3);
+});
+
+test('joined rows say how many times, failed ones like those that worked, and a step in a joined step stays apart', () => {
+  const facts = (...steps) => logic.stepRows(logic.usableSteps({ steps }).steps).map(logic.stepFactsText);
+  for (const state of ['done', 'failed']) {
+    assert.deepEqual(facts({ ...THOUGHT, state }, { ...THOUGHT, id: 2, state }, { ...THOUGHT, id: 3, state, ms: 100 }), ['3 times · 3s']);
+  }
+  assert.deepEqual(facts(THOUGHT), ['1s']);
+  for (const [first, second] of [[JOINED, { ...JOINED, id: 61, now: undefined }], [{ ...JOINED, now: undefined }, { ...JOINED, id: 61 }]]) {
+    assert.equal(rowsOf(first, second).length, 2);
+  }
+});
+
+test('a failed step says once that it did not work', () => {
+  const label = (text, state = 'failed') => logic.stepLabelText({ label: text, state });
+  assert.equal(label('Reading a page'), "Reading a page didn't work");
+  for (const said of ["Reading a page didn't work", 'Reading a page didn\u2019t work', 'Reading did not work', 'Reading failed']) assert.equal(label(said), said);
+  assert.equal(label('Reading a page', 'done'), 'Reading a page');
+  const page = newPage();
+  page.load('replyStepsLogic.js', 'replySteps.js');
+  assert.deepEqual(page.stepNode(page.usableStep({ ...STEP, state: 'failed', label: 'Reading a page', detail: '' })).texts(), ["Reading a page didn't work", '1s']);
+});
+
+test('a step says its results and its whole seconds together', () => {
+  assert.deepEqual([{ results: 2, ms: 2100 }, { results: 1, ms: 100 }, { ms: 65000 }, { ms: null }].map(logic.stepFactsText), ['2 results · 2s', '1 result', '1m 5s', '']);
+});
+
 test('the running line has nothing new to say while no step runs', () => {
   for (const steps of [[], [STEP], [{ ...STEP, state: 'failed' }]]) assert.equal(logic.runningStepText(steps), '');
 });
@@ -108,7 +150,7 @@ test('saved steps in a wrong shape are left out instead of breaking the chat', (
 });
 
 test('the finished line says how long the reply took', () => {
-  assert.deepEqual([200, 14200, 65000].map(logic.workedForText), ['Worked for 1s', 'Worked for 14s', 'Worked for 1m 5s']);
+  assert.deepEqual([200, 14200, 65000].map(logic.thoughtForText), ['Thought for 1s', 'Thought for 14s', 'Thought for 1m 5s']);
 });
 
 test('a step in a folder shows only that it was done or not, never the command', () => {

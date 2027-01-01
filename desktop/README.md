@@ -91,8 +91,8 @@ The `.deb`, the AppImage and the Windows installer are attached to the desktop r
 
 The first time the app runs it shows **Welcome to starfire** and asks for **Your starfire address**.
 
-1. Type the address of your server. Leaving out `https://` is fine, the app adds it. Include a port if your server uses
-   one, for example `https://starfire.example.com:8443`.
+1. Type the address of your server. Leaving out `https://` is fine, the app adds it, or `http://` for a home address with
+   the box of step 3 ticked. Include a port if your server uses one, for example `https://starfire.example.com:8443`.
 2. Press **Connect**. The app asks the server for `/api/health` and only saves an address that answers like starfire.
    On success it says `Connected to starfire <version>` and opens the main window.
 3. If the server is on your own computer or home network and has no https, for example `http://10.0.0.5:8080`, tick
@@ -281,7 +281,7 @@ not need the link to Arty Desktop.
    dialog. A whole drive, your home folder, a network share and folders that keep keys are refused.
 3. With an online model a warning says that file contents go to it over the internet. It starts on **Cancel**, and it
    comes back when you switch to another online model or connection while the folder is open.
-4. Once ArtyCode runs, a window says whether there is a sandbox, that a command you allow can read files such as `.env`, and
+4. While ArtyCode starts, the chat shows **Opening the folder…** above the message box. Once it runs, a window says whether there is a sandbox, that a command you allow can read files such as `.env`, and
    that the starfire server can read the ordinary files. The folder opens only when you agree. It starts on **Cancel**.
 5. Ask. A chip shows the folder. **Look only** on the chip keeps the model from changing files or running commands.
 6. When the model wants to change a file or run a command, a window of the desktop app shows the whole change or the exact
@@ -372,6 +372,7 @@ Deleting the config folder also forgets the Arty link on this PC; unlink in Arty
 | **Work on a folder on this computer** is missing from the + menu | The page is open in a browser, or starfire Desktop is too old. |
 | `ArtyCode has a saved model server called "outside"...` | ArtyCode would use that server instead of starfire. Give it another name in ArtyCode. |
 | `This starfire server is too old for working on a folder.` | Update the starfire server. |
+| `This model cannot work in folders...` or `This model can only look at the files of this folder...` | The model has a low tool level on this server. Pick another model, or have an admin check this one under **Settings > Connections**. See [tool levels](../docs/tools.md#tool-levels-for-local-models). |
 | ArtyCode is installed but starfire Desktop does not find it | It looks in the full folders on your PATH and in `~/.local/bin`, and on Windows in ArtyCode's own install folder first. A program inside the picked folder is never used. Sign out and in again after an install that changed PATH. |
 | The shortcut does nothing | Another program may hold it (starfire says so in Settings); choose a different one. On a Wayland desktop that does not pass global shortcuts through, bind a shortcut in your desktop's own settings to the command `starfire --quick-ask` (or `~/Applications/starfire.AppImage --quick-ask`). |
 | No tray icon or the window does not come back after closing it | Some desktops (plain GNOME) have no tray. Switch off **Closing the window keeps starfire in the tray**. |

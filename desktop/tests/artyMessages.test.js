@@ -38,12 +38,13 @@ function wrongLinesOf(type) {
 const MADE_UP = [...WRONG_LINES, ...Object.keys(RIGHT).flatMap(wrongLinesOf)];
 
 async function runProgram(t, { habits = [], ...options }) {
+  let program = null;
+  t.after(() => program.stop());
   const folder = scratchFolder(t);
   const logFile = path.join(folder, 'log');
-  const program = createArtyProgram({
+  program = createArtyProgram({
     getCommand: () => ({ program: process.execPath, args: [STAND_IN, logFile, ...habits], cwd: folder }), isOldArtyRunning: async () => false, timings: { watchMs: 30, graceMs: 150 }, ...options,
   });
-  t.after(() => program.stop());
   await program.start();
   await until(() => program.state().state === 'on', 'it is ready');
   return { program, logFile };

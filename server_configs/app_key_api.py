@@ -40,6 +40,7 @@ from connection_words import CALL_ERRORS
 from generation_quota import GenerationQuota
 from main_model import main_model
 from providers import build_chat_url, build_headers
+from relayed_errors import without_keys_in_errors, without_keys_in_streamed_errors
 from reply_runs import MAX_REPLY_BYTES, MAX_RUNNING_PER_ACCOUNT
 from withheld_messages import MarkedChat, checked_conversation
 from writable_text import WritableBody
@@ -669,7 +670,7 @@ async def forward_whole(endpoint, api_key: str | None, body: dict, key: AppKey) 
                                                                screen_checks.request_of(body["messages"]))
     except ReplyTooLarge as error:
         raise ApiRefusal(502, WHOLE_REPLY_TOO_LONG, "upstream_error") from error
-    return Response(checked, media_type=media_type)
+    return Response(await without_keys_in_errors(checked), media_type=media_type)
 
 
 async def opened_upstream(client: httpx.AsyncClient, endpoint, api_key: str | None, body: dict,
@@ -706,7 +707,7 @@ async def forward_stream(endpoint, api_key: str | None, body: dict, key: AppKey,
                                    screen_checks.request_of(body["messages"]), body["model"],
                                    MAX_REPLY_BYTES, sse(error_body(TOO_LONG, "upstream_error")),
                                    sse(error_body(CUT_CALL, "upstream_error")))
-    return StreamingResponse(while_the_account_allows(guarded, key),
+    return StreamingResponse(while_the_account_allows(without_keys_in_streamed_errors(guarded), key),
                              media_type=upstream.headers.get("content-type", "text/event-stream"),
                              headers={"Cache-Control": "no-cache"})
 

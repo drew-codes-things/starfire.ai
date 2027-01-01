@@ -221,7 +221,7 @@ function releaseAfterFailure(failure) {
   releaseComposer();
   hideArtyWait();
   setStatus('error', 'error');
-  printLine('error: ' + failure.message, 'err');
+  printFailure(plainFailure(failure), failure.original);
 }
 
 async function sendWhileBusy(text, model, extra) {
@@ -363,7 +363,9 @@ async function readReplyFrames(reader, onEvent) {
 function showToolResult(toolResult) {
   const toolName = toolResult.name;
   if (toolName === 'ask_user') return;
-  if (toolName === 'edit_file') {
+  if (toolResult.failure) {
+    printFailure(toolResult.failure, toolResult.error_detail);
+  } else if (toolName === 'edit_file') {
     renderDiffCard(toolResult.result);
   } else if (toolName === 'generate_image' || toolName === 'generate_audio' || toolName === 'generate_document' || toolName === 'find_image') {
     renderGeneratedFileCard(toolName, toolResult.result);
@@ -453,6 +455,7 @@ async function streamReply({ turn, chat = openChat(), model, aiIdx, startsNewCha
   liveChatStats.redraw();
   let readUntrusted = false;
   let streamError = null;
+  let failedAfterTools = null;
   const sources = [];
   let sawDone = false;
   let stoppedElsewhere = false;
@@ -536,7 +539,9 @@ async function streamReply({ turn, chat = openChat(), model, aiIdx, startsNewCha
       plugins = obj.plugins;
       if (aiRow) showPluginNote(aiRow, aiLine, { plugins });
     } else if (obj.error) {
-      streamError = obj.error;
+      streamError = failedReply(obj);
+    } else if (obj.failed_after_tools) {
+      failedAfterTools = obj;
     }
   };
   const replyRecordNow = () => {
@@ -565,13 +570,12 @@ async function streamReply({ turn, chat = openChat(), model, aiIdx, startsNewCha
   try {
     const r = await open(turn.signal);
     if (!r.ok) {
-      const { detail } = await r.json().catch(() => ({}));
-      throw new Error(detail || 'server error ' + r.status);
+      throw failedRequest(await r.json().catch(() => ({})));
     }
     await readReplyFrames(r.body.getReader(), onEvent);
     if (leavingPage) return;
 
-    if (streamError) throw Object.assign(new Error(streamError), { fromServer: true });
+    if (streamError) throw streamError;
     if (stoppedElsewhere) throw Object.assign(new Error('stopped'), { name: 'AbortError' });
     if (!isShown(chat)) return await keepInItsOwnChat();
     if (turn.replyId && !turn.stopped && !sawDone) {
@@ -587,6 +591,7 @@ async function streamReply({ turn, chat = openChat(), model, aiIdx, startsNewCha
       linkCitations(aiLine, sources);
     }
     setStatus('ready', replyLabel());
+    if (failedAfterTools) printFailure(failedAfterTools.failed_after_tools, failedAfterTools.error_detail);
     const fullText = renderer ? renderer.text() : '';
     if (fullText) {
       messages[aiIdx] = assistantMessage(fullText, replyModel, readUntrusted, replyRecordNow());
@@ -636,7 +641,7 @@ async function streamReply({ turn, chat = openChat(), model, aiIdx, startsNewCha
       persistSession();
     } else {
       setStatus('error', 'error');
-      printLine('error: ' + e.message, 'err');
+      printFailure(plainFailure(e), e.original);
     }
     if (callModeActive()) setTimeout(() => speakThenListen("Sorry, that didn't work. Try again."), 0);
   } finally {
@@ -696,11 +701,10 @@ async function continueResponse(idx) {
       }),
     });
     if (!r.ok) {
-      const { detail } = await r.json().catch(() => ({}));
-      throw new Error(detail || 'server error ' + r.status);
+      throw failedRequest(await r.json().catch(() => ({})));
     }
     await readProgressStream(r, obj => {
-      if (obj.error) { streamError = obj.error; return; }
+      if (obj.error) { streamError = failedReply(obj); return; }
       if (obj.usage) noteRoundUsage(continueMeter, obj.usage);
       if (obj.plugins) plugins = obj.plugins;
       if (!obj.delta) return;
@@ -711,13 +715,13 @@ async function continueResponse(idx) {
       linkCitations(contentEl, target.sources);
     });
     showInlineMedia(contentEl);
-    if (streamError) throw new Error(streamError);
+    if (streamError) throw streamError;
     delete target.stopped;
     setStatus('ready', modelDisplayName(model));
   } catch (e) {
     if (e.name !== 'AbortError' && isShown(chat)) {
       setStatus('error', 'error');
-      printLine('error: ' + e.message, 'err');
+      printFailure(plainFailure(e), e.original);
     } else {
       setStatus('ready', modelDisplayName(model));
     }

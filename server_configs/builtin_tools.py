@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+import httpx
+
 import browser_open
 import comfyui_client
 import date_parsing
@@ -46,6 +48,7 @@ from local_gen_store import (
     PiperConfigStore,
 )
 from model_endpoints import ModelEndpointStore
+from model_failures import making_failed
 from memory_store import VALID_CATEGORIES, MemoryStore
 from project_store import ACCOUNT_SCOPE, PROJECT_SCOPE
 from note_store import VALID_NOTE_TYPES, VALID_REPEATS, NoteStore
@@ -752,6 +755,8 @@ def _find_openai_endpoint(ctx: ToolContext) -> tuple[str, str] | None:
                 return endpoint.base_url.rstrip("/"), api_key
     return None
 
+MAKING_ERRORS = (RuntimeError, httpx.HTTPError)
+
 async def _generate_image(args: dict, ctx: ToolContext) -> str:
     prompt = args.get("prompt", "")
     if not prompt:
@@ -767,8 +772,8 @@ async def _generate_image(args: dict, ctx: ToolContext) -> str:
                 prompt, comfy_cfg.base_url, comfy_cfg.default_checkpoint,
                 negative_prompt=args.get("negative_prompt", comfy_cfg.default_negative_prompt), **preset,
             )
-        except RuntimeError as e:
-            return f"error: {e}"
+        except MAKING_ERRORS as e:
+            return making_failed(e, "ComfyUI", "picture")
         entry = ctx.generated_files.add("image", "generated.png", "image/png", data, source=prompt)
         return json.dumps({"kind": "image", "id": entry.id, "url": f"/api/generated/{entry.id}", "prompt": prompt})
 
@@ -779,8 +784,8 @@ async def _generate_image(args: dict, ctx: ToolContext) -> str:
     base_url, api_key = found
     try:
         data = await media_generation.generate_image(prompt, base_url, api_key, args.get("size", "1024x1024"))
-    except RuntimeError as e:
-        return f"error: {e}"
+    except MAKING_ERRORS as e:
+        return making_failed(e, "OpenAI", "picture")
     entry = ctx.generated_files.add("image", "generated.png", "image/png", data, source=prompt)
     return json.dumps({"kind": "image", "id": entry.id, "url": f"/api/generated/{entry.id}", "prompt": prompt})
 
@@ -788,7 +793,7 @@ async def _picture_from_the_image_service(prompt: str, size: str | None, ctx: To
     try:
         data = await image_service.generate_image(ctx.image_service, prompt, size)
     except image_service.ImageServiceError as e:
-        return f"error: {e}"
+        return making_failed(e, "the image service", "picture")
     entry = ctx.generated_files.add("image", "generated.png", "image/png", data, source=prompt)
     return json.dumps({"kind": "image", "id": entry.id, "url": f"/api/generated/{entry.id}", "prompt": prompt})
 
@@ -801,8 +806,8 @@ async def _generate_audio(args: dict, ctx: ToolContext) -> str:
     if piper_cfg and piper_cfg.voice_model_path and piper_tts.is_installed():
         try:
             data = await piper_tts.generate(text, piper_cfg.voice_model_path)
-        except RuntimeError as e:
-            return f"error: {e}"
+        except MAKING_ERRORS as e:
+            return making_failed(e, "Piper", "audio")
         entry = ctx.generated_files.add("audio", "generated.wav", "audio/wav", data, source=text[:200])
         return json.dumps({"kind": "audio", "id": entry.id, "url": f"/api/generated/{entry.id}"})
 
@@ -813,8 +818,8 @@ async def _generate_audio(args: dict, ctx: ToolContext) -> str:
     base_url, api_key = found
     try:
         data = await media_generation.generate_audio(text, base_url, api_key, args.get("voice", "alloy"))
-    except RuntimeError as e:
-        return f"error: {e}"
+    except MAKING_ERRORS as e:
+        return making_failed(e, "OpenAI", "audio")
     entry = ctx.generated_files.add("audio", "generated.mp3", "audio/mpeg", data, source=text[:200])
     return json.dumps({"kind": "audio", "id": entry.id, "url": f"/api/generated/{entry.id}"})
 
@@ -836,14 +841,14 @@ async def _generate_video(args: dict, ctx: ToolContext) -> str:
     comfy_cfg = ctx.comfyui_config.get() if ctx.comfyui_config else None
     base_url = comfy_cfg.base_url if comfy_cfg else COMFYUI_DEFAULT_BASE_URL
     if not await comfyui_client.detect(base_url):
-        return f"error: ComfyUI is not reachable at {base_url}"
+        return making_failed(httpx.ConnectError(f"ComfyUI is not reachable at {base_url}"), "ComfyUI", "video")
 
     try:
         files = await comfyui_client.run_custom_workflow(
             base_url, workflow.workflow, workflow.prompt_node_id, workflow.prompt_input_key, prompt,
         )
-    except RuntimeError as e:
-        return f"error: {e}"
+    except MAKING_ERRORS as e:
+        return making_failed(e, "ComfyUI", "video")
 
     saved = []
     for filename, data in files:

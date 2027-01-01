@@ -12,6 +12,11 @@ const KILL_GRACE_MS = 5000;
 const METHOD_NOT_FOUND = -32601;
 const CANCELLED = { outcome: { outcome: 'cancelled' } };
 const STOPPED = 'ArtyCode was stopped.';
+const MAY_BE_OLD = ' It ended before it answered. If it is an older ArtyCode, update it, then open the folder again.';
+
+function saysItKeepsTheMark({ agentCapabilities }) {
+  return agentCapabilities?._meta?.arty?.keepsByteOrderMark === true;
+}
 
 function createHelperClient({
   command, args, cwd, env, onUpdate, onPermission, onEnd, onActivity = () => {}, spawn = nodeChildProcess.spawn, platform = process.platform,
@@ -28,6 +33,7 @@ function createHelperClient({
   let endedWith = null;
   let killTimer = null;
   let markEnded = null;
+  let hasAnswered = false;
   const ended = new Promise((resolve) => { markEnded = resolve; });
 
   function end(reason, isCrash) {
@@ -38,7 +44,7 @@ function createHelperClient({
       reject(endedWith);
     });
     waiting.clear();
-    onEnd({ reason, isCrash, detail: isCrash ? plainText(stderrTail).trim() : '' });
+    onEnd({ reason, isCrash, detail: isCrash ? plainText(stderrTail.replaceAll('\r\n', '\n')).trim() : '' });
   }
 
   function write(message) {
@@ -84,6 +90,7 @@ function createHelperClient({
     const asked = waiting.get(message.id);
     if (!asked) return;
     waiting.delete(message.id);
+    hasAnswered = true;
     clearTimeout(asked.timer);
     if (message.error) asked.reject(new Error(plainText(message.error.message || 'ArtyCode refused the request.').slice(0, 1000)));
     else asked.resolve(message.result);
@@ -128,7 +135,7 @@ function createHelperClient({
     });
     child.on('close', (code, signal) => {
       clearTimeout(killTimer);
-      end(`ArtyCode ended by itself (${signal || `code ${code}`}).`, true);
+      end(`ArtyCode ended by itself (${signal || `code ${code}`}).${hasAnswered ? '' : MAY_BE_OLD}`, true);
       markEnded();
     });
   }
@@ -142,6 +149,7 @@ function createHelperClient({
     sessionId = opened.sessionId;
     earlyUpdates.filter((params) => params.sessionId === sessionId).forEach((params) => onUpdate(params.update));
     earlyUpdates = [];
+    return { keepsMark: saysItKeepsTheMark(greeting) };
   }
 
   function hasPrinted(text, timeoutMs) {

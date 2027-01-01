@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ import agent_loop
 import builtin_tools
 import chat_stream
 import reply_runs
+from told_failures import answer_sentence
 
 USER_TURN = [{"role": "user", "content": "go"}]
 
@@ -89,12 +91,13 @@ def test_a_tool_that_fails_tells_the_model_why_and_the_reply_carries_on(model, t
     assert events[-2:] == [{"delta": "Sorry, the search failed."}, {"done": True}]
 
 
-def test_a_model_error_ends_the_reply_with_that_error_and_never_says_done(model, tools):
+def test_a_model_error_ends_the_reply_with_that_error_and_never_says_done(model, tools, caplog):
     calls = tools(lambda *args: None)
     model([("delta", "Half an ans"), ("error", "500: the model server is overloaded")])
     events = run_agent({"search_web"})
 
-    assert events == [{"delta": "Half an ans"}, {"error": "500: the model server is overloaded"}]
+    assert events == [{"delta": "Half an ans"}, {"error": answer_sentence("unknown", "m")}]
+    assert "m failed: 500: the model server is overloaded" in caplog.text
     assert calls == []
 
 
@@ -111,7 +114,7 @@ def test_a_model_error_after_a_tool_round_stops_without_running_more_tools(model
     assert not any("error" in event for event in events)
 
 
-def test_a_model_error_after_a_tool_result_ends_the_turn_with_a_saved_visible_note(model, tools):
+def test_a_model_error_after_a_tool_result_ends_the_turn_with_a_saved_visible_note(model, tools, caplog):
     async def ok(name, arguments, ctx):
         return "found it"
 
@@ -120,7 +123,8 @@ def test_a_model_error_after_a_tool_result_ends_the_turn_with_a_saved_visible_no
     events = run_agent({"search_web"})
 
     assert events[-3] == {"delta": agent_loop.FAILED_AFTER_TOOLS_NOTE}
-    assert events[-2] == {"failed_after_tools": "Ollama 400: m does not support images"}
+    assert events[-2] == {"failed_after_tools": answer_sentence("unknown", "m")}
+    assert "m failed: Ollama 400: m does not support images" in caplog.text
     assert events[-1] == {"done": True}
     saved = reply_runs.finished_reply([chat_stream._sse_line(event) for event in events], "m")
     assert saved["content"] == "The page s" + agent_loop.FAILED_AFTER_TOOLS_NOTE
@@ -133,7 +137,7 @@ def test_a_collected_answer_still_raises_a_model_error_that_came_after_a_tool(mo
 
     tools(ok)
     model([tool_call("search_web")], [("error", "the model went away")])
-    with pytest.raises(RuntimeError, match="the model went away"):
+    with pytest.raises(RuntimeError, match=re.escape(answer_sentence("unknown", "m"))):
         asyncio.run(agent_loop.run_chat_collected(
             "http://model", None, "m", USER_TURN, enabled_builtin_tools={"search_web"}, ctx=admin_context()))
 
@@ -247,7 +251,7 @@ def test_a_collected_answer_joins_the_streamed_words_and_passes_thinking_through
 
 def test_a_collected_answer_raises_the_model_error_instead_of_returning_half_an_answer(model):
     model([("delta", "Half"), ("error", "401: bad api key")])
-    with pytest.raises(RuntimeError, match="401: bad api key"):
+    with pytest.raises(RuntimeError, match="did not accept starfire's sign-in or key"):
         asyncio.run(agent_loop.run_chat_collected("http://model", None, "m", USER_TURN))
 
 
@@ -265,7 +269,7 @@ def test_a_collected_answer_with_tools_keeps_only_the_answer_text(model, tools):
 def test_a_collected_answer_with_tools_raises_a_model_error(model, tools):
     tools(lambda *args: None)
     model([("error", "the model went away")])
-    with pytest.raises(RuntimeError, match="the model went away"):
+    with pytest.raises(RuntimeError, match=re.escape(answer_sentence("unknown", "m"))):
         asyncio.run(agent_loop.run_chat_collected(
             "http://model", None, "m", USER_TURN, enabled_builtin_tools={"search_web"}, ctx=admin_context()))
 

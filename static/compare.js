@@ -27,7 +27,7 @@ function addCompareColumn() {
   col.className = 'compare-column';
   col.innerHTML =
     `<div class="compare-column-header">` +
-      `<select class="compare-model-select">${compareModelOptionsHtml()}</select>` +
+      `<select class="compare-model-select" aria-label="Model of this column">${compareModelOptionsHtml()}</select>` +
       `<button class="btn ghost compare-remove" type="button" title="Remove column" aria-label="Remove column">×</button>` +
     `</div>` +
     `<div class="compare-column-output line ai" data-empty="${COMPARE_EMPTY_TEXT}"></div>`;
@@ -44,6 +44,7 @@ function openCompare() {
     addCompareColumn();
     addCompareColumn();
   }
+  compareEls.input.focus();
 }
 function closeCompare() { compareEls.modal.hidden = true; }
 
@@ -53,6 +54,14 @@ compareEls.closeBtn.onclick = closeCompare;
 compareEls.addColumnBtn.onclick = addCompareColumn;
 compareEls.modal.addEventListener('click', e => { if (e.target === compareEls.modal) closeCompare(); });
 
+function compareFailure(failure) {
+  const line = document.createElement('div');
+  line.className = 'line err';
+  line.textContent = plainFailure(failure);
+  addOriginal(line, failure.original);
+  return line;
+}
+
 async function runCompareColumn(col, prompt) {
   const select = col.querySelector('.compare-model-select');
   const output = col.querySelector('.compare-column-output');
@@ -60,17 +69,24 @@ async function runCompareColumn(col, prompt) {
   if (!opt) { output.textContent = 'no model selected'; return; }
   output.textContent = '';
   output.dataset.empty = COMPARE_WAITING_TEXT;
+  const shownLine = () => col.querySelector('.steps-line');
+  if (shownLine()) shownLine().remove();
+  const model = models.find(entry => entry.id === opt.value && entry.endpoint_id === opt.dataset.endpointId);
+  const liveSteps = showLiveSteps(document.createElement('div'), null, 0, () => !!model && isAnsweredByArty(model), shownLine);
+  liveSteps.moveInto(col, output);
   let full = '';
   let plugins = null;
+  let failure = null;
   try {
     const r = await fetch('/api/chat_stream', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         endpoint_id: opt.dataset.endpointId, model: opt.value,
         messages: [{ role: 'user', content: prompt }],
+        show_steps: true,
       }),
     });
-    if (!r.ok) { output.textContent = 'error: server ' + r.status; return; }
+    if (!r.ok) throw failedRequest(await r.json().catch(() => ({})));
     const reader = r.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -87,16 +103,20 @@ async function runCompareColumn(col, prompt) {
         try {
           const obj = JSON.parse(line.slice(5).trim());
           if (obj.delta) { full += obj.delta; output.textContent = full; }
+          else if (obj.step || obj.steps) liveSteps.take(obj);
           else if (obj.plugins) plugins = obj.plugins;
-          else if (obj.error) { full += '\n[error: ' + obj.error + ']'; output.textContent = full; }
+          else if (obj.error) failure = failedReply(obj);
         } catch (_) {}
       }
     }
     renderAiContent(output, full);
     if (plugins) output.append(pluginNoteElement({ plugins }));
   } catch (e) {
-    output.textContent = 'error: ' + e.message;
+    failure = e;
+  } finally {
+    liveSteps.end();
   }
+  if (failure) output.append(compareFailure(failure));
 }
 
 compareEls.form.addEventListener('submit', e => {

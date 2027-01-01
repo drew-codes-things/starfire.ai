@@ -2,8 +2,7 @@
 .threads-list { list-style: none; display: flex; flex-direction: column; gap: var(--s-3); }
 .thread-card { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--s-3); min-width: 0; }
 .thread-title { font-size: var(--fs-md); overflow-wrap: anywhere; }
-.thread-status, .thread-note, .thread-steps { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.thread-steps { padding-left: var(--s-5); }
+.thread-status, .thread-note { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .thread-question { white-space: pre-wrap; overflow-wrap: anywhere; }
 .thread-answer {
   max-height: 30vh;

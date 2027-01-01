@@ -4,6 +4,16 @@ const MAX_TAGS = 3;
 const MAX_TAG_CHARS = 24;
 const MAX_FOLLOW_UPS = 3;
 const MAX_FOLLOW_UP_CHARS = 140;
+const WRITTEN_WITHOUT_SPACES = '\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Hangul}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmer}\\p{scx=Myanmar}';
+const BOLD_WORDS = wordsBetween('\\*\\*', '*');
+const CODE_WORDS = wordsBetween('`', '`');
+
+function wordsBetween(mark, sign) {
+  const partOfAWord = `[\\p{L}\\p{N}${sign}]`;
+  const before = `(^|[^\\p{L}\\p{N}${sign}]|[${WRITTEN_WITHOUT_SPACES}])`;
+  const after = `(?!(?![${WRITTEN_WITHOUT_SPACES}])${partOfAWord})`;
+  return new RegExp(`${before}${mark}(?![\\s${sign}])(.*?[^\\s${sign}])${mark}${after}`, 'gu');
+}
 
 async function askHelper(model, prompt, conversation) {
   const r = await fetch('/api/quick-complete', {
@@ -36,11 +46,15 @@ async function updateSession(sessionId, fields) {
   refreshSidebar();
 }
 
+function withoutMarkdownMarks(text) {
+  return text.replace(/^#+\s+/, '').replace(BOLD_WORDS, '$1$2').replace(CODE_WORDS, '$1$2');
+}
+
 async function generateSessionTitle(sessionId, model) {
   try {
     const text = await askHelper(model,
       'Give this conversation a short title (3-6 words, no quotes, no trailing punctuation):', latestConversation(2));
-    const title = text.replace(/^["']|["']$/g, '').replace(/[.!?]+$/, '').slice(0, 60);
+    const title = withoutMarkdownMarks(text).replace(/^["']|["']$/g, '').replace(/[.!?]+$/, '').slice(0, 60);
     if (title) await updateSession(sessionId, { title });
   } catch (e) {
     console.warn('starfire.ai: no title generated', e);
@@ -68,7 +82,7 @@ async function generateSessionTags(sessionId, model) {
 
 function parseFollowUps(text) {
   return text.split('\n')
-    .map(line => line.replace(/^[\s\-*•\d.)]+/, '').replace(/^["']|["']$/g, '').trim())
+    .map(line => withoutMarkdownMarks(line).replace(/^[\s\-*•\d.)]+/, '').replace(/^["']|["']$/g, '').trim())
     .filter(line => line.length > 3 && line.length <= MAX_FOLLOW_UP_CHARS)
     .slice(0, MAX_FOLLOW_UPS);
 }

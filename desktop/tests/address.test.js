@@ -50,6 +50,15 @@ test('hosts that only look local are public and refused over http', () => {
   }
 });
 
+test('with the box ticked an address without a scheme at home is taken as http, anywhere else as https', () => {
+  const cases = [
+    ['localhost:8080', 'http://localhost:8080'], ['10.0.0.5:443', 'http://10.0.0.5:443'], ['mybox.local', 'http://mybox.local'], ['[::1]:8080', 'http://[::1]:8080'],
+    ['https://10.0.0.5:8443', 'https://10.0.0.5:8443'], ['starfire.example.com', 'https://starfire.example.com'], ['10.0.0.1.nip.io', 'https://10.0.0.1.nip.io'],
+  ];
+  for (const [typed, origin] of cases) assert.deepEqual(normalizeAddress(typed, { allowInsecure: true }), { ok: true, origin }, typed);
+  assert.equal(normalizeAddress('localhost:8080').origin, 'https://localhost:8080');
+});
+
 test('isLocalNetworkHost agrees with the http rule', () => {
   assert.equal(isLocalNetworkHost('localhost'), true);
   assert.equal(isLocalNetworkHost('192.168.0.2'), true);
@@ -101,6 +110,13 @@ test('an unreachable host gives a could-not-reach message', async () => {
   const result = await checkStarfire('https://nothing.example.com', { fetchImpl });
   assert.equal(result.ok, false);
   assert.match(result.error, /reach/i);
+});
+
+test('only a home address that cannot be reached over https gets the hint about http', async () => {
+  const errorFor = async (origin) => (await checkStarfire(origin, { fetchImpl: fakeFetch(() => { throw new TypeError('fetch failed'); }) })).error;
+  assert.match(await errorFor('https://10.0.0.5:8080'), /without https.*http:\/\/.*tick the box/i);
+  assert.doesNotMatch(await errorFor('http://10.0.0.5:8080'), /tick the box/i);
+  assert.doesNotMatch(await errorFor('https://starfire.example.com'), /tick the box/i);
 });
 
 test('a timeout says so', async () => {

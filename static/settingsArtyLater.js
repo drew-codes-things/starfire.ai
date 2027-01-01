@@ -25,9 +25,9 @@ function artyLaterRow(item) {
       cancel.disabled = true;
       try {
         const r = await fetch(`/api/arty-live/later/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-        if (!r.ok) throw new Error(await failureMessage(r, `Arty could not cancel that (error ${r.status})`));
+        if (!r.ok) throw await artyFailure(r, `Arty could not cancel that (error ${r.status})`);
       } catch (e) {
-        showArtyLaterNote(e.message, true);
+        showArtyLaterNote(e.message, !e.isQuiet);
         cancel.disabled = false;
         return;
       }
@@ -44,11 +44,11 @@ async function refreshArtyLater() {
   let items = [];
   try {
     const r = await fetch('/api/arty-live/later');
-    if (!r.ok) throw new Error(await failureMessage(r, `could not load Arty's answers for later (error ${r.status})`));
+    if (!r.ok) throw await artyFailure(r, `could not load Arty's answers for later (error ${r.status})`);
     ({ items = [] } = await r.json());
   } catch (e) {
     list.replaceChildren();
-    showArtyLaterNote(e.message, true);
+    showArtyLaterNote(e.message, !e.isQuiet);
     return;
   }
   showArtyLaterNote('', false);

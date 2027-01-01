@@ -85,6 +85,7 @@ $('plusBtn').onclick = e => {
   closeAllMenus();
   if (opening) renderPlusMenuTools();
   menu.hidden = !opening;
+  placeMenu(menu);
   $('plusBtn').setAttribute('aria-expanded', String(opening));
   if (opening) { const first = plusMenuItems()[0]; if (first) first.focus(); }
 };

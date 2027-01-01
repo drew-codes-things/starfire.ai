@@ -52,10 +52,15 @@ function installedPrograms({ env, platform }) {
   return home && path.isAbsolute(home) ? [path.join(home, 'venv', 'Scripts', WINDOWS_PROGRAM)] : [];
 }
 
+function homePrograms({ home, platform }) {
+  const { isWindows, path } = contextFor(platform);
+  return isWindows && path.isAbsolute(home) ? [path.join(home, '.local', 'bin', WINDOWS_PROGRAM)] : [];
+}
+
 function findHelper({ env, home, folder, platform = process.platform, fs = nodeFs }) {
   const { isWindows, path } = contextFor(platform);
   const places = searchFolders({ env, home, platform }).map((place) => path.join(place, isWindows ? WINDOWS_PROGRAM : PROGRAM));
-  for (const candidate of [...installedPrograms({ env, platform }), ...places]) {
+  for (const candidate of [...installedPrograms({ env, platform }), ...places, ...homePrograms({ home, platform })]) {
     try {
       const real = fs.realpathSync.native(candidate);
       if (!fs.statSync(real).isFile() || isInside(path, folder, real) || isInside(path, folder, candidate)) continue;

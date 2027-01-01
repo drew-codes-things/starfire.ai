@@ -142,8 +142,9 @@ def test_a_file_upload_refusal_is_read_with_ordinary_encodings_only(monkeypatch,
     path.write_bytes(b"x")
     attachment = SimpleNamespace(id="f", name="f.pdf", mime="application/pdf", size=1, kind="pdf", remote_ids={})
     store = SimpleNamespace(data_path=lambda attachment_id: str(path))
-    with pytest.raises(attachments.AttachmentError, match=WORDS):
+    with pytest.raises(attachments.FileRefused) as refused:
         asyncio.run(attachments.upload_to_endpoint(store, attachment, "https://files.example/v1", None, "server"))
+    assert refused.value.original == f"400: {WORDS}"
 
 
 @pytest.mark.parametrize("charset", ODD_CHARSETS)

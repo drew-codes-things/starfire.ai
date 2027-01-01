@@ -51,7 +51,7 @@ async function build(t, entries, { more = {}, server = {}, options = {}, archive
 }
 
 function everythingIn(folder) {
-  return fs.readdirSync(folder, { recursive: true }).map(String).sort();
+  return fs.readdirSync(folder, { recursive: true }).map((name) => name.split(path.sep).join('/')).sort();
 }
 
 test('the list that ships with the app is valid and holds no voice parts yet', () => {

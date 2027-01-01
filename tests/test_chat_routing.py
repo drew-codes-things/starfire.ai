@@ -22,6 +22,7 @@ from api_key_manager import APIKeyManager
 from auth import SessionStore, UserStore
 from config import config
 from model_endpoints import ModelEndpointStore
+from told_failures import answer_sentence
 
 pytestmark = pytest.mark.usefixtures("unreadable_model_lists")
 
@@ -120,14 +121,14 @@ def test_an_unreachable_model_server_is_reported_once_and_the_stream_ends(model_
     _, reply = model_server
     reply["status"] = None
     events = stream("https://models.example.com/v1", None, HELLO)
-    assert len(events) == 1 and "connection refused" in events[0]["error"]
+    assert events == [{"error": answer_sentence("unreachable", "the-model")}]
 
 
 def test_an_error_in_the_middle_of_a_stream_stops_it(model_server):
     _, reply = model_server
     reply["body"] = "\n".join([
         'data: {"choices": [{"delta": {"content": "partial"}}]}', 'data: {"error": {"message": "rate limited"}}'])
-    assert stream("https://models.example.com/v1", None, HELLO) == [{"delta": "partial"}, {"error": "rate limited"}]
+    assert stream("https://models.example.com/v1", None, HELLO) == [{"delta": "partial"}, {"error": answer_sentence("too_many", "the-model")}]
 
 
 def test_openai_tool_calls_arrive_whole_even_when_split_across_chunks(model_server):
@@ -168,13 +169,13 @@ def test_anthropic_tool_calls_are_built_from_their_json_pieces(model_server):
 def test_an_anthropic_stream_error_is_shown(model_server):
     _, reply = model_server
     reply["body"] = "\n".join(["event: error", 'data: {"error": {"message": "overloaded"}}', ""])
-    assert stream("https://api.anthropic.com", "k", HELLO) == [{"error": "overloaded"}]
+    assert stream("https://api.anthropic.com", "k", HELLO) == [{"error": answer_sentence("unknown", "the-model")}]
 
 
 def test_an_ollama_error_line_is_shown(model_server):
     _, reply = model_server
     reply["body"] = json.dumps({"error": "model not loaded"})
-    assert stream("http://localhost:11434", None, HELLO) == [{"error": "Ollama: model not loaded"}]
+    assert stream("http://localhost:11434", None, HELLO) == [{"error": answer_sentence("unknown", "the-model")}]
 
 
 def test_tool_turns_are_rewritten_for_each_provider():

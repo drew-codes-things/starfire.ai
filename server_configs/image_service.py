@@ -33,7 +33,10 @@ NOT_A_PICTURE = "the image service sent back something that is not a picture"
 
 
 class ImageServiceError(RuntimeError):
-    pass
+
+    def __init__(self, text: str, status: int | None = None):
+        super().__init__(text)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -111,7 +114,7 @@ async def generate_image(service: ImageService, prompt: str, size: str | None = 
         logger.warning("could not reach the image service: %s", type(error).__name__)
         raise ImageServiceError(UNREACHABLE) from error
     if response.status_code == httpx.codes.UNAUTHORIZED:
-        raise ImageServiceError(KEY_REFUSED)
+        raise ImageServiceError(KEY_REFUSED, response.status_code)
     if response.status_code != httpx.codes.OK:
-        raise ImageServiceError(REFUSED.format(status=response.status_code, reason=reason_in(response)))
+        raise ImageServiceError(REFUSED.format(status=response.status_code, reason=reason_in(response)), response.status_code)
     return picture_in(response)
