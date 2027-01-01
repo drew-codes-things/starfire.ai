@@ -286,7 +286,7 @@ def test_the_title_of_a_new_chat_stays_here_while_a_plugin_blocks_messages(admin
     admin.post("/api/chat/sessions", json={"title": "my card is 411"})
     assert settled(admin, webhook, 3)
     assert [body["data"].get("title") for body in receiver.bodies("chat.created")] == [None] * 3
-    assert not [body for _, body in receiver.calls if b"411" in body]
+    assert not [body for _, body in receiver.calls if b"my card" in body]
 
 
 def test_the_title_of_a_new_chat_stays_here_while_a_rule_cannot_be_used(admin, receiver, tmp_path):
