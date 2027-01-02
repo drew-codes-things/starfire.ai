@@ -93,8 +93,14 @@ test('a short limit is handed on with its waiting time and told in one plain lin
   assert.deepEqual(told, ['starfire is at a limit for the moment. This waits 12 seconds, then it goes on by itself.']);
 });
 
+test('a limit of a whole minute is still waited for', async (t) => {
+  const answered = await (await startedRelay(t, { complete: limited('20 model replies a minute', '60') })).post(QUESTION);
+  assert.equal(answered.status, 429);
+  assert.equal(answered.headers.get('retry-after'), '60');
+});
+
 test('a limit without a readable waiting time stays a limit', async (t) => {
-  for (const retryAfter of ['', 'soon', '-5']) {
+  for (const retryAfter of ['', 'soon', '-5', '1.5', '5 s', 'in 5', '1e1', '12345678', 'Sat, 02 Jan 2027 10:00:00 GMT']) {
     const answered = await (await startedRelay(t, { complete: limited('too many replies', retryAfter) })).post(QUESTION);
     assert.equal(answered.status, 429);
     assert.equal(answered.headers.get('retry-after'), null);
@@ -103,7 +109,7 @@ test('a limit without a readable waiting time stays a limit', async (t) => {
 });
 
 test('a daily limit is not waited for and says when it goes on', async (t) => {
-  for (const [seconds, wanted] of [['61', '2 minutes'], ['3600', '1 hour'], ['18660', '5 hours 11 minutes']]) {
+  for (const [seconds, wanted] of [['61', '2 minutes'], ['3600', '1 hour'], ['18660', '5 hours 11 minutes'], ['9999999', '2777 hours 47 minutes']]) {
     const answered = await (await startedRelay(t, { complete: limited('the count starts again at midnight UTC', seconds) })).post(QUESTION);
     assert.equal(answered.status, 403);
     assert.equal(answered.headers.get('retry-after'), null);
@@ -128,7 +134,8 @@ test('a step names the reply it carries on, whatever ids the model gave its call
   await (await post(result(second))).text();
   await (await post(result('call_made_up'))).text();
   await (await post({ ...QUESTION, messages: [...result(first).messages, { role: 'user', content: 'more' }] })).text();
-  assert.deepEqual(carriedOn, ['', '', 'reply-1', 'reply-2', '', '']);
+  await (await post({ ...QUESTION, messages: [...QUESTION.messages, { role: 'user', content: 'more', tool_call_id: first }] })).text();
+  assert.deepEqual(carriedOn, ['', '', 'reply-1', 'reply-2', '', '', '']);
 });
 
 test('the start of every answer is told once', async (t) => {

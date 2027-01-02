@@ -433,8 +433,8 @@ class CountedReply:
 
 
 def count_reply(key: AppKey, given: carried_on_replies.GivenReply, messages: list[dict], token: str) -> CountedReply:
-    carries_on = carried_on.take(key.id, given.model_id, messages, token)
     given.question = carried_on_replies.question_in(messages)
+    carries_on = carried_on.take(key.id, given.model_id, messages, token, given.question)
     if carries_on is None:
         take_replies(key)
     else:

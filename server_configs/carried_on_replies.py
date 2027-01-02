@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import secrets
 import time
 from collections import OrderedDict, deque
@@ -26,6 +27,7 @@ ASSISTANT_ROLE = "assistant"
 USER_ROLE = "user"
 CALLS_MARK = b"tool_calls"
 LINE_END = b"\n"
+NOT_ATTACHED = frozenset({"type", "text", "cache_control"})
 
 
 def digest_of(text) -> str:
@@ -41,9 +43,16 @@ def name_in(call) -> str:
     return digest_of(function.get("name")) if isinstance(function, dict) else ""
 
 
+def attached_to(message: dict) -> list:
+    parts = [part for part in listed(message.get("content")) if isinstance(part, dict)]
+    attached = [{name: value for name, value in part.items() if name not in NOT_ATTACHED} for part in parts]
+    return [part for part in (*attached, *listed(message.get("images"))) if part]
+
+
 def question_in(messages: list[dict]) -> str:
     asked = next((message for message in reversed(messages) if message.get("role") == USER_ROLE), {})
-    return digest_of("\n".join(texts_in(asked.get("content"))))
+    digests = [digest_of(json.dumps(part, sort_keys=True)) for part in attached_to(asked)]
+    return digest_of("\n".join([digest_of("\n".join(texts_in(asked.get("content")))), *digests]))
 
 
 @dataclass
@@ -113,10 +122,10 @@ class CarriedOnReplies:
         replies.append(reply)
         self._keep(reply.key_id, replies)
 
-    def take(self, key_id: str, model_id: str, messages: list[dict], token: str) -> GivenReply | None:
+    def take(self, key_id: str, model_id: str, messages: list[dict], token: str, question: str) -> GivenReply | None:
         if messages[-1].get("role") != TOOL_ROLE:
             return None
-        replies, question = self._still_good(key_id), question_in(messages)
+        replies = self._still_good(key_id)
         found = next((reply for reply in reversed(replies) if (reply.model_id, reply.question) == (model_id, question)
                       and (reply.token == token or reply.is_answered_by(messages))), None)
         if found is not None:

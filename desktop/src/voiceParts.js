@@ -4,7 +4,7 @@ const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const zlib = require('node:zlib');
 const { clearFolder, closeToOthers, inFolder, isPlainPath, openToWrite, PRIVATE_FOLDER_MODE, removeOwn } = require('./ownFolder');
-const { allEnded, areFilesUnchanged, changedModels, checksumOf, describeFiles } = require('./partsCheck');
+const { allEnded, areFilesUnchanged, changedModels, checksumOf, describeFiles, stopperFor } = require('./partsCheck');
 const { safeSegments, unpackTar } = require('./tarReader');
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -154,10 +154,10 @@ function createVoiceParts({ folder, parts, fetchImpl = fetch, freeBytes = readFr
     }
   }
 
-  async function isProgramUnchanged(files, signal) {
+  async function isProgramUnchanged(files, stopper) {
     const program = safeSegments(parts.program).join('/');
     if (files === null || files[program]?.sha256 !== parts.programSha256) return false;
-    return areFilesUnchanged(installed, files, { program, fullCheckBytes, signal });
+    return areFilesUnchanged(installed, files, { program, fullCheckBytes, stopper });
   }
 
   async function checkedCommand(signal) {
@@ -165,11 +165,13 @@ function createVoiceParts({ folder, parts, fetchImpl = fetch, freeBytes = readFr
     if (!parts) throw new Error(NO_PARTS);
     await closeToOthers(folder);
     const { files, aboutModels } = await readFileList();
+    const stopper = stopperFor(signal);
     const [isProgramWhole, changed] = await allEnded([
-      isInstalled() && isProgramUnchanged(files, signal),
-      changedModels(folder, knownModels(), aboutModels, { fullCheckBytes, signal }),
-    ]);
-    signal?.throwIfAborted();
+      isInstalled() && isProgramUnchanged(files, stopper),
+      changedModels(folder, knownModels(), aboutModels, { fullCheckBytes, stopper }),
+    ], undefined, stopper);
+    stopper.signal.throwIfAborted();
+    stopper.stop();
     if (isProgramWhole && changed.length === 0) return command();
     await inOwnFolder(() => saveRecord(isProgramWhole ? parts.sha256 : '', knownModels().filter((model) => !changed.includes(model))));
     throw new Error(WAS_CHANGED);

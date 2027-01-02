@@ -164,7 +164,7 @@ shown.
 | 403 | `model_not_allowed` | The key, the account's model rules or the Arty rule above do not allow that model |
 | 404 | `model_not_found` | The id is not `<connection>/<model>`, there is no such connection, or the connection does not offer that model |
 | 404 | `not_found` | Any other path under `/v1/` |
-| 413 | | The request body is over 16 MB |
+| 413 | | The request body is over 4 MB |
 | 429 | `rate_limit_exceeded` | The key's requests a minute, the key's daily limit, the account's reply limits, or too many wrong keys from one address; `Retry-After` says how many seconds to wait |
 | 500 | `server_error` | starfire itself failed |
 | 502 | `upstream_error` | The model server did not answer, refused starfire's key for it (its own 401 or 403 never shows as a bad app key), answered with a redirect (3xx, never followed or passed on) or failed |
@@ -187,13 +187,14 @@ when its key is revoked or its account is disabled.
 - **Steps of one reply.** A request whose last message is the result of a tool call that starfire gave this key for the same
   question and model in the last 10 minutes carries that reply on. It uses no reply and none of the requests a minute. Each
   reply can be carried on once, up to 12 times in a row and 60 times a minute; past that, and with an id starfire did
-  not give, the request counts as a new reply.
+  not give, the request counts as a new reply. The pictures and files of the question are part of it: with another one
+  the request counts as a new reply too.
 - **Wrong keys.** Ten wrong keys (an `Authorization: Bearer` with a key that is wrong, revoked or
   expired) from one address within 15 minutes make that address's wrong keys answer 429 for 15
   minutes. A right key is looked up first and always works; a request without an `Authorization`
   header gets 401 and is not counted. The address is the visitor's real address behind the proxies
   in `TRUSTED_PROXIES`, the same as for sign-in.
-- **Size.** Request bodies over 16 MB are refused before they are read.
+- **Size.** Request bodies over 4 MB are refused before they are read.
 - **Log.** Each request logs the key's name, the model and the status. The key itself, the prompt,
   the reply and model server error text are never logged.
 

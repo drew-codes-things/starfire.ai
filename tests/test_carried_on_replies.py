@@ -96,6 +96,61 @@ def test_what_the_client_only_claims_counts_as_a_new_reply(app, admin, remote_a,
     assert ask(app, secret, messages).status_code == 429
 
 
+def picture(data="one", **more):
+    return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}, **more}
+
+
+def asked_with(*parts, **more):
+    return {"role": "user", "content": [{"type": "text", "text": PROMPT}, *parts], **more}
+
+
+PAPER = {"type": "file", "file": {"filename": "a.pdf", "file_data": "one"}}
+SOUND = {"type": "input_audio", "input_audio": {"data": "one", "format": "wav"}}
+
+
+@pytest.mark.parametrize("first, then", [
+    (asked_with(picture()), asked_with(picture("two"))),
+    (asked_with(picture()), QUESTION),
+    (QUESTION, asked_with(picture())),
+    (asked_with(picture()), asked_with(picture(), picture())),
+    (asked_with(picture(), picture("two")), asked_with(picture("two"), picture())),
+    (asked_with(PAPER), asked_with({**PAPER, "file": {**PAPER["file"], "file_data": "two"}})),
+    (asked_with(SOUND), asked_with({**SOUND, "input_audio": {**SOUND["input_audio"], "data": "two"}})),
+    (asked_with(images=["one"]), asked_with(images=["two"])),
+    (asked_with(picture(text="a")), asked_with(picture("two", text="a"))),
+], ids=["another picture", "no picture", "a new picture", "one more", "another order", "another file", "another sound",
+        "another picture beside the text", "another picture with words"])
+def test_a_step_with_other_pictures_or_files_counts_as_a_new_reply(app, admin, remote_a, monkeypatch, first, then):
+    one_reply_a_day(monkeypatch)
+    secret = make_key(admin)["key"]
+    assert ask(app, secret, [first]).status_code == 200
+    assert ask(app, secret, answering("call_1", question=then)).status_code == 429
+
+
+@pytest.mark.parametrize("first, then", [
+    (asked_with(picture(), PAPER, SOUND), asked_with(picture(), PAPER, SOUND)),
+    (asked_with(images=["one"]), asked_with(images=["one"])),
+    (asked_with(picture(cache_control={"type": "ephemeral"})), asked_with(picture())),
+    (QUESTION, asked_with()),
+], ids=["pictures and files", "pictures beside the text", "a mark for the cache that moved on", "text as a part"])
+def test_a_step_with_the_same_pictures_and_files_is_no_new_reply(app, admin, remote_a, monkeypatch, first, then):
+    one_reply_a_day(monkeypatch)
+    secret = make_key(admin)["key"]
+    assert ask(app, secret, [first]).status_code == 200
+    assert [ask(app, secret, answering("call_1", question=then)).status_code for _ in range(2)] == [200, 200]
+
+
+def test_the_pictures_of_a_question_are_read_once_and_not_kept(app, admin, remote_a, steps, monkeypatch):
+    read, question_in = [], carried_on_replies.question_in
+    monkeypatch.setattr(carried_on_replies, "question_in", lambda messages: read.append(1) or question_in(messages))
+    secret = make_key(admin)["key"]
+    question = asked_with(picture("x" * 100_000))
+    ask(app, secret, [question])
+    assert ask(app, secret, answering("call_1", question=question)).status_code == 200
+    [kept] = steps._open[auth_routes.app_keys.find(secret).id]
+    assert len(read) == 2 and len(kept.question) == 64
+
+
 def test_a_made_up_result_before_any_reply_counts(app, admin, remote_a):
     secret = make_key(admin, daily_limit=1)["key"]
     assert [ask(app, secret, answering("made_up")).status_code for _ in range(2)] == [200, 429]
@@ -107,7 +162,7 @@ def test_the_id_given_to_another_key_or_by_another_model_counts(app, admin, remo
     ask(app, second, stream=False)
     assert ask(app, second, answering("call_1")).status_code == 429
     [reply] = steps._open[auth_routes.app_keys.find(first).id]
-    assert steps.take(reply.key_id, f"{remote_a['id']}/another-model", answering("call_1"), reply.token) is None
+    assert steps.take(reply.key_id, f"{remote_a['id']}/another-model", answering("call_1"), reply.token, reply.question) is None
     assert ask(app, first, answering("call_1")).status_code == 200
 
 
@@ -175,6 +230,45 @@ def test_a_reply_that_failed_or_only_wrote_about_a_call_gives_no_step(app, admin
     servers.remote_chat = streamed(*events)
     ask(app, secret)
     assert ask(app, secret, answering("call_1")).status_code == 429
+
+
+async def noted(pieces, reply, opened):
+    async def sent():
+        for piece in pieces:
+            yield piece
+    return b"".join([piece async for piece in carried_on_replies.noting_calls(sent(), reply, opened.append)])
+
+
+@pytest.mark.parametrize("events", [
+    [{**chunk([{**CALL, "index": 0}], "tool_calls"), "error": {"message": "fell over"}}],
+    [chunk([{**CALL, "index": 0}]), {"error": {"message": "fell over"}}, chunk(finish="tool_calls")],
+], ids=["in the last event", "before the last event"])
+def test_a_failure_in_a_stream_gives_no_step_even_if_the_stream_ends_well(events):
+    opened = []
+    sent = [b"data: " + json.dumps(event).encode() + b"\n\n" for event in events]
+    assert asyncio.run(noted(sent, carried_on_replies.GivenReply("k", "m"), opened)) == b"".join(sent)
+    assert opened == []
+
+
+@pytest.mark.parametrize("breaks", ["the model server", "starfire"])
+def test_a_step_that_failed_at_once_in_a_translated_stream_can_be_sent_again(app, admin, servers, monkeypatch, breaks):
+    routes.endpoints.add("http://localhost:11434", kind="ollama")
+    call = {"id": "call_1", "function": {"name": "read_file", "arguments": {}}}
+    usual = [{"message": {"role": "assistant", "content": "", "tool_calls": [call]}, "done": True}]
+    secret = make_key(admin, email="admin@example.com", daily_limit=1)["key"]
+
+    def step():
+        return ask(app, secret, answering("call_1"), model="local-ollama:8b")
+    servers.ollama_lines = usual
+    assert ask(app, secret, model="local-ollama:8b").status_code == 200
+    with monkeypatch.context() as patch:
+        if breaks == "starfire":
+            patch.setattr(app_key_api, "translated_events", test_app_keys.events_that_break())
+        servers.ollama_lines = [{"error": "down"}]
+        assert '"error"' in step().text
+    assert test_app_keys.replies_used_today() == 1
+    servers.ollama_lines = usual
+    assert step().status_code == 200
 
 
 def test_an_ollama_reply_carries_on_with_the_id_starfire_made(app, admin, servers):

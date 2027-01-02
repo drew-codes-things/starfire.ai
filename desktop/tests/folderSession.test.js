@@ -44,6 +44,13 @@ test('a second answer without a step before it is told as one of its own', async
   ]);
 });
 
+test('only the first piece of an answer is told as its start', async (t) => {
+  const rig = createFolderRig(t, { behaviour: { tellsInPieces: true }, replies: [says('All over.')] });
+  await rig.session.open(CHOICE);
+  await rig.ask();
+  assert.deepEqual(rig.seen.events.filter((event) => event.kind === 'text'), [{ kind: 'text', text: 'All ', startsAnswer: true }, { kind: 'text', text: 'over.' }]);
+});
+
 test('an edit waits for Allow, shows the whole change and is then made', async (t) => {
   let before = '';
   const rig = createFolderRig(t, { replies: [calls(EDIT)], allows: () => { before = rig.fileText('a.txt'); return true; } });

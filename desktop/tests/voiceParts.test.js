@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getEventListeners } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -350,6 +351,66 @@ test('a reader that hangs on a blocked file holds a stop up for a moment only', 
   assert.ok(Date.now() - startedAt < 2000);
 });
 
+const LIMIT_NOTICED_MS = 5000;
+
+function readersThatHang(t) {
+  const readers = [];
+  const askedToEnd = [];
+  const note = (reader) => readers.push(reader);
+  process.on('worker', note);
+  const { terminate } = Worker.prototype;
+  const mocks = [
+    t.mock.method(Worker.prototype, 'postMessage', () => {}),
+    t.mock.method(Worker.prototype, 'terminate', function neverEnd() { askedToEnd.push(this); return new Promise(() => {}); }),
+  ];
+  const letGo = () => { process.off('worker', note); mocks.forEach(({ mock }) => mock.restore()); };
+  t.after(() => { letGo(); return Promise.all(readers.map((reader) => terminate.call(reader))); });
+  return { readers, askedToEnd, letGo };
+}
+
+for (const [what, endCheck, told] of [
+  ['Stop is pressed', ({ stopper }) => stopper.abort(), /^Error: The check of the voice parts was stopped\.$/],
+  ['one reader fails', ({ readers }) => readers[0].emit('error', new Error('a reader broke')), /a reader broke/],
+]) {
+  test(`when every reader hangs and ${what}, the check ends after a moment and a new one starts clean`, { timeout: 20000 }, async (t) => {
+    const rig = await buildWithModels(t);
+    await rig.install();
+    const { readers, askedToEnd, letGo } = readersThatHang(t);
+    const stopper = new AbortController();
+    const checking = assert.rejects(rig.files.checkedCommand(stopper.signal), told);
+    await until(() => readers.length === 2, 'the program and the models are read');
+    const endedAt = Date.now();
+    endCheck({ stopper, readers });
+    assert.deepEqual(new Set(askedToEnd), new Set(readers));
+    await Promise.race([checking, delay(LIMIT_NOTICED_MS, undefined, { ref: false }).then(() => assert.fail('the check goes on'))]);
+    assert.ok(Date.now() - endedAt < LIMIT_NOTICED_MS);
+    letGo();
+    for (const reader of [...readers]) {
+      reader.emit('message', ['bin/arty']);
+      reader.emit('error', new Error('too late'));
+    }
+    assert.deepEqual(await rig.files.checkedCommand(new AbortController().signal), rig.files.command());
+    assert.equal(rig.files.isInstalled(), true);
+  });
+}
+
+test('when the folder of the program cannot be listed, a hanging reader of the models is ended too', { timeout: 20000 }, async (t) => {
+  const rig = await buildWithModels(t);
+  await rig.install();
+  const { readers, askedToEnd } = readersThatHang(t);
+  t.mock.method(fs.promises, 'readdir', async () => {
+    await until(() => readers.length === 1, 'the models are read');
+    throw new Error('EIO: made up');
+  });
+  await assert.rejects(rig.files.checkedCommand(), /EIO: made up/);
+  assert.deepEqual(askedToEnd, readers);
+});
+
+test('once the others have ended too, nothing of the limit holds the app up', () => {
+  const script = `require(${JSON.stringify(require.resolve('../src/partsCheck'))}).allEnded([Promise.reject(new Error('switched off')), Promise.resolve()], 60000).catch((error) => console.log(error.message))`;
+  assert.equal(execFileSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 20000, windowsHide: true }).trim(), 'switched off');
+});
+
 test('of two failures the first one is told', async () => {
   const late = delay(30).then(() => { throw new Error('the later one'); });
   await assert.rejects(allEnded([late, Promise.reject(new Error('the first one'))]), /the first one/);
@@ -357,6 +418,14 @@ test('of two failures the first one is told', async () => {
 
 test('works that all end give their results in order', async () => {
   assert.deepEqual(await allEnded([delay(20, 'slow'), Promise.resolve('quick')]), ['slow', 'quick']);
+});
+
+test('a good check leaves nothing waiting for a later stop', async (t) => {
+  const rig = await build(t, [PROGRAM]);
+  await rig.install();
+  const { signal } = new AbortController();
+  assert.deepEqual(await rig.files.checkedCommand(signal), rig.files.command());
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
 });
 
 test('a stopped check ends only when the readers of the program and of the models are gone', { timeout: 20000 }, async (t) => {

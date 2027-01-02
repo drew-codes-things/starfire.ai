@@ -140,7 +140,8 @@ async function runPrompt(id, text) {
     const reply = readReply(answered.text);
     if (behaviour.readsWrittenCalls && reply.calls.length === 0) reply.calls = writtenCalls(reply.content);
     note({ status: answered.status, reply });
-    if (reply.content) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.content } });
+    const pieces = behaviour.tellsInPieces ? reply.content.split(/(?<= )/) : [reply.content];
+    pieces.filter(Boolean).forEach((text) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }));
     if (reply.calls.length === 0 && behaviour.asksAgain && !isCancelled) {
       behaviour.asksAgain = false;
       messages.push({ role: 'assistant', content: reply.content }, { role: 'user', content: 'Look again.' });

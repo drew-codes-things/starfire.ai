@@ -1,7 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { ChildProcess, spawn } = require('node:child_process');
 const fs = require('node:fs');
+const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { endTree } = require('../src/endTree');
 const { endMarked, isMarkedAlive, markOf } = require('../src/processMark');
@@ -63,5 +64,22 @@ for (const [what, options, useProcess] of [['asked about', {}, markOf], ['ended 
     await delay(HELPER_RUNS_MS);
     fs.rmdirSync(folder);
     await done;
+  });
+}
+
+for (const [what, program, work] of [
+  ['the start time is read by PowerShell', 'powershell.exe', async (child) => assert.match((await markOf(child.pid)).startedAt, /^\d+$/)],
+  ['a tree is ended by taskkill', 'taskkill.exe', async (child) => {
+    endTree(child.pid, assert.ifError);
+    await until(() => !isAlive(child.pid), 'it is gone');
+  }],
+]) {
+  test(`${what}, which runs in its own folder of the system`, WINDOWS_ONLY, async (t) => {
+    const child = sleeper(t);
+    const started = t.mock.method(ChildProcess.prototype, 'spawn');
+    await work(child);
+    assert.deepEqual(started.mock.calls.map(({ arguments: [{ file }] }) => path.basename(file)), [program]);
+    const [{ file, cwd }] = started.mock.calls[0].arguments;
+    assert.equal(cwd, path.dirname(file));
   });
 }
