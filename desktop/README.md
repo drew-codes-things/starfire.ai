@@ -315,6 +315,9 @@ What to know:
   Markdown file in `.arty` in the same folder is fine. This is checked again before everything sent to the model, and for a folder below when
   a file in it is used. A program on this computer that puts such a link there and takes it away again between two checks
   is not noticed.
+- **Limits.** The steps of an answer count as one reply, up to 12 in a row; a longer answer uses another reply for every 13
+  requests. At the limit of a minute the chat says how long it waits, goes on by itself, and Stop ends the wait. At the limit of
+  a day it does not wait and says when it goes on.
 - **One chat, one folder.** ArtyCode keeps its own memory of the work, so it does not see what was said before the folder
   was opened, nor the chat's system prompt. Pictures cannot be sent to it, and **Regenerate** and **Continue** answer
   without the folder.

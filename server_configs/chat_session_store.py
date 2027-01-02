@@ -4,6 +4,7 @@ import copy
 import hashlib
 import os
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
@@ -60,6 +61,7 @@ class ChatSession:
 class ChatSessionStore:
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "chat_sessions.json")
+        self.before_saving_messages: Callable[[list[dict]], None] = lambda messages: None
 
     def _load(self) -> list[ChatSession]:
         raw = read_json_store(self.path, list)
@@ -132,6 +134,7 @@ class ChatSessionStore:
 
     @holds_file_lock()
     def add_many(self, items: list[dict]) -> list[ChatSession]:
+        self.before_saving_messages([item.get("messages") for item in items])
         sessions = self._load()
         created = []
         for item in items:
@@ -161,6 +164,8 @@ class ChatSessionStore:
         found = False
         for s in sessions:
             if s.id == session_id:
+                if fields.get("messages"):
+                    self.before_saving_messages(fields["messages"])
                 for k, v in fields.items():
                     if v is not None and hasattr(s, k):
                         setattr(s, k, v)
@@ -200,6 +205,7 @@ class ChatSessionStore:
         session = next((s for s in sessions if s.id == session_id), None)
         if not session:
             return False
+        self.before_saving_messages([message])
         session.messages.append(message)
         session.untrusted_content = session.untrusted_content or untrusted_content
         session.updated = datetime.now(timezone.utc).isoformat()
@@ -219,6 +225,7 @@ class ChatSessionStore:
         asked = session.messages[reply_index - 1]
         if not isinstance(asked, dict) or asked.get("role") != "user":
             return False
+        self.before_saving_messages([reply])
         session.messages[reply_index:reply_index + 1] = [reply]
         if trusted:
             session.starfire_replies = [*session.starfire_replies, reply_digest(str(reply.get("content") or ""))][

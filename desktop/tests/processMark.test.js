@@ -1,8 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const { setTimeout: delay } = require('node:timers/promises');
+const { endTree } = require('../src/endTree');
 const { endMarked, isMarkedAlive, markOf } = require('../src/processMark');
-const { isAlive, until } = require('./fixtures/artyRig');
+const { isAlive, scratchFolder, until } = require('./fixtures/artyRig');
 
 function sleeper(t) {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -45,3 +48,20 @@ test('a Mac is asked with ps and Windows with PowerShell', async () => {
 test('a process that is there but cannot be read is an error, not a process that is gone', async () => {
   await assert.rejects(markOf(process.pid, { platform: 'darwin', run: async () => '' }), /start time/);
 });
+
+const HELPER_RUNS_MS = 50;
+const WINDOWS_ONLY = { skip: process.platform !== 'win32' };
+
+for (const [what, options, useProcess] of [['asked about', {}, markOf], ['ended with its tree', WINDOWS_ONLY, endTree]]) {
+  test(`while a process is ${what}, the folder that was the current one can be removed`, options, async (t) => {
+    const child = sleeper(t);
+    const folder = scratchFolder(t);
+    const before = process.cwd();
+    process.chdir(folder);
+    const done = useProcess(child.pid, assert.ifError);
+    process.chdir(before);
+    await delay(HELPER_RUNS_MS);
+    fs.rmdirSync(folder);
+    await done;
+  });
+}

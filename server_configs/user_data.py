@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -23,6 +24,7 @@ from preset_store import PresetStore
 from project_store import ProjectStore
 from prompt_store import PromptStore
 from task_store import TaskRunStore, TaskStore
+from temporary_files import keep_files_used_in
 from thread_store import ThreadStore
 from tool_selection import ToolSelectionStore
 from usage_store import UsageStore
@@ -44,7 +46,7 @@ class NoUserContext(RuntimeError):
 
 
 def build_stores(data_dir: str) -> SimpleNamespace:
-    return SimpleNamespace(
+    stores = SimpleNamespace(
         chat_sessions=ChatSessionStore(data_dir),
         chat_folders=FolderStore(data_dir),
         projects=ProjectStore(data_dir),
@@ -68,6 +70,9 @@ def build_stores(data_dir: str) -> SimpleNamespace:
         channel_marks=ChannelMarkStore(data_dir),
         withheld=WithheldStore(data_dir),
     )
+    stores.chat_sessions.before_saving_messages = functools.partial(
+        keep_files_used_in, (stores.attachment_store, stores.generated_files))
+    return stores
 
 
 def _every_account_is_open(user_id: str) -> bool:

@@ -108,15 +108,15 @@ function createFolderChat({ bridge, onChange, onNote }) {
         let hasStepSinceText = false;
         const send = (value) => controller.enqueue(folderFrame(value));
         const stop = () => { bridge.stop(); };
-        const sayText = (words) => {
-          if (hasText && hasStepSinceText) send({ delta: '\n\n' });
+        const sayText = ({ text: words, startsAnswer }) => {
+          if (hasText && (hasStepSinceText || startsAnswer === true)) send({ delta: '\n\n' });
           hasText = true;
           hasStepSinceText = false;
           send({ delta: words });
         };
         listener = (event) => {
           if (signal.aborted) return;
-          if (event.kind === 'text') sayText(event.text);
+          if (event.kind === 'text') sayText(event);
           else if (event.kind === 'note') send({ folder_step: event.text });
           else if (event.kind === 'waiting' && event.isWaiting) send({ folder_step: FOLDER_WAITING });
           else if (event.kind === 'tool' && folderStepText(event)) {

@@ -184,7 +184,7 @@ def _may_read_originals(user_id: str | None) -> bool:
 
 def told_and_logged(who: str, original: str) -> str:
     scrubbed = original_to_show(original)
-    logger.warning("%s failed: %s", who, scrubbed)
+    logger.warning("%s failed: %s", who, work_scope.words_for_the_log(scrubbed))
     return scrubbed if _may_read_originals(user_data.current_user_id.get()) else ""
 
 

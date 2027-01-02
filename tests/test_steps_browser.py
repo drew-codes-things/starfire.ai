@@ -281,6 +281,21 @@ def test_the_words_can_be_read_in_both_themes(page):
     assert len({*dark}) == 4 and len({*light}) == 4 and dark != light
 
 
+def test_only_a_step_that_did_not_work_is_red(page):
+    page.run(f"messages = [{{ role: 'assistant', content: 'a', stepList: {json.dumps({'ms': 3000, 'steps': [{**FAILED, 'state': 'done'}]})} }}]; rerenderAll(); els.input.focus(); 0")
+    page.press("Tab", 9)
+    page.run("document.querySelector('.steps-line').focus(); 0")
+    left, top = page.run("(({ x, y }) => [x + 9, y + 9])(document.querySelector('.steps-line').getBoundingClientRect())")
+    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=left, y=top)
+    line, text = page.run("""(() => { const line = getComputedStyle(document.querySelector('.steps-line'));
+      const plain = document.body.appendChild(document.createElement('i'));
+      plain.style.cssText = 'background: var(--hover); color: var(--text)';
+      const { color, backgroundColor } = getComputedStyle(plain);
+      return [[line.outlineStyle, line.outlineColor, line.backgroundColor, line.color], ['solid', color, backgroundColor, color]]; })()""")
+    assert page.run("document.querySelector('.steps-line').textContent") == "Thought for 3s"
+    assert line == text
+
+
 def test_a_click_hands_only_this_chat_to_artybox_in_a_new_tab(page, site):
     artybox = ArtyBoxStandIn()
     steps = {"ms": 1, "steps": [SEARCH]}

@@ -453,6 +453,40 @@ def test_failures_past_the_limit_are_counted_once_also_after_saving():
         assert sum(step.get("unworked", step["state"] in ("failed", "refused")) for step in listed) == 40
 
 
+@pytest.mark.parametrize("ending, unworked", [({"error": "the model server stopped"}, 1), ({"done": True}, 0)])
+def test_a_reply_that_ends_inside_a_tool_counts_the_tool_and_not_its_search_beside_it(ending, unworked):
+    asked = step_log.tool_event("deep_research", {"query": "lighthouses"})
+    steps = last_steps([{"step_round": 0}, {"tool_start": "deep_research"}, asked, step_notes.search_note("lighthouses"), ending])["steps"]
+    assert [step["state"] for step in steps][1:] == ["failed" if unworked else "stopped"] * 2
+    assert sum(map(reply_steps._failures_in, steps)) == unworked
+
+
+def test_a_search_that_failed_inside_a_tool_that_worked_is_counted():
+    asked = step_log.tool_event("deep_research", {"query": "lighthouses"})
+    searched = step_notes.search_note("lighthouses")
+    failed = {step_notes.NOTE_EVENT: {**searched[step_notes.NOTE_EVENT], "state": "failed"}}
+    steps = last_steps([{"step_round": 0}, {"tool_start": "deep_research"}, asked, searched, failed,
+                        {"tool_result": {"name": "deep_research", "result": "a report"}}, {"done": True}])["steps"]
+    assert [(step["state"], step.get("unworked")) for step in steps][1:] == [("done", None), ("failed", None)]
+
+
+@pytest.mark.parametrize("told", [reply_steps.MAX_UNWORKED + 1, -1, 1.5, True, "3", None, [3], float("nan")])
+def test_a_count_of_failures_of_a_wrong_type_or_size_is_not_believed(told):
+    assert "unworked" not in reply_steps.clean_step(step(unworked=told))
+    saved = reply_steps.saved_steps({"steps": [step(state="failed", unworked=told)], "ms": 1})["steps"]
+    assert sum(map(reply_steps._failures_in, saved)) == 1
+
+
+def test_a_count_of_failures_in_range_is_kept():
+    for told in (0, reply_steps.MAX_UNWORKED):
+        assert reply_steps.clean_step(step(unworked=told))["unworked"] == told
+
+
+def test_arty_cannot_say_how_many_failures_a_step_stands_for():
+    shown = last_steps([arty_steps(step(state="failed", unworked=0), step(id=2, unworked=400)), {"done": True}])["steps"]
+    assert sum(map(reply_steps._failures_in, shown)) == 1
+
+
 def test_the_joined_rest_runs_while_its_last_step_runs():
     steps = [{**step(), "id": number} for number in range(61)] + [{**step(state="running", ms=None), "id": 61}]
     assert [reply_steps.limited(steps)[-1][name] for name in ("label", "state", "ms")] == ["3 more steps", "running", None]

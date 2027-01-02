@@ -3,10 +3,16 @@ const nodeFs = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
+const { setTimeout: delay } = require('node:timers/promises');
+const { Worker } = require('node:worker_threads');
 
+const READER = path.join(__dirname, 'partsReader.js');
 const FULL_CHECK_BYTES = 100 * 1000 * 1000;
 const FULL_CHECK_FILES = 3000;
 const AT_ONCE = 8;
+const FILES_IN_A_TURN = 64;
+const OWN_TURN_BYTES = 1000 * 1000;
+const OTHERS_END_MS = 1000;
 const SCRIPT = /\.(py|pyw|pyc|pth|js|mjs|cjs|sh|bat|cmd|ps1)$/i;
 
 async function checksumOf(file, options = {}) {
@@ -35,12 +41,6 @@ async function aboutFile(file) {
   return { size, mtimeMs, ctimeMs };
 }
 
-async function isFileUnchanged(file, known, isReadWhole) {
-  const about = await fs.lstat(file);
-  const isSameInTime = about.mtimeMs === known.mtimeMs && about.ctimeMs === known.ctimeMs;
-  return about.isFile() && about.size === known.size && ((isSameInTime && !isReadWhole) || await checksumOf(file) === known.sha256);
-}
-
 async function describeFiles(folder, checksums) {
   const files = {};
   await forEachFile(Object.keys(checksums), async (name) => {
@@ -49,26 +49,81 @@ async function describeFiles(folder, checksums) {
   return files;
 }
 
-async function areFilesUnchanged(folder, files, { program, fullCheckBytes = FULL_CHECK_BYTES }) {
+function turnsOf(files) {
+  const hasOwnTurn = (file) => file.isReadWhole && file.size > OWN_TURN_BYTES;
+  const turns = files.filter(hasOwnTurn).sort((one, other) => other.size - one.size).map((file) => [file]);
+  const others = files.filter((file) => !hasOwnTurn(file));
+  for (let from = 0; from < others.length; from += FILES_IN_A_TURN) turns.push(others.slice(from, from + FILES_IN_A_TURN));
+  return turns;
+}
+
+function workOffTurns(folder, waiting, signal) {
+  return new Promise((resolve, reject) => {
+    const changed = [];
+    const reader = new Worker(READER, { workerData: { folder } });
+    let settle = null;
+    const end = (outcome) => {
+      if (settle) return;
+      settle = outcome;
+      reader.terminate();
+    };
+    const stop = () => end(() => reject(signal.reason));
+    const giveNext = () => {
+      const { done, value } = waiting.next();
+      if (done) end(() => resolve(changed));
+      else reader.postMessage(value);
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+    reader.on('message', (names) => {
+      changed.push(...names);
+      if (!settle) giveNext();
+    });
+    reader.on('error', (error) => end(() => reject(error)));
+    reader.on('exit', () => {
+      signal?.removeEventListener('abort', stop);
+      if (settle) settle();
+      else reject(new Error('The check of the voice parts ended too early.'));
+    });
+    giveNext();
+  });
+}
+
+async function allEnded(works, waitMs = OTHERS_END_MS) {
+  try {
+    return await Promise.all(works);
+  } catch (error) {
+    const waiting = new AbortController();
+    await Promise.race([Promise.allSettled(works), delay(waitMs, undefined, { signal: waiting.signal })]);
+    waiting.abort();
+    throw error;
+  }
+}
+
+async function changedFiles(folder, files, signal) {
+  signal?.throwIfAborted();
+  const turns = turnsOf(files);
+  const waiting = turns.values();
+  const changed = await allEnded(Array.from({ length: Math.min(AT_ONCE, turns.length) }, () => workOffTurns(folder, waiting, signal)));
+  return new Set(changed.flat());
+}
+
+async function areFilesUnchanged(folder, files, { program, fullCheckBytes = FULL_CHECK_BYTES, signal }) {
   const names = Object.keys(files);
   const present = await filesIn(folder);
   if (present.length !== names.length || !present.every((name) => Object.hasOwn(files, name))) return false;
   const isSmall = names.length <= FULL_CHECK_FILES && names.reduce((total, name) => total + files[name].size, 0) <= fullCheckBytes;
-  let isUnchanged = true;
-  await forEachFile(names, async (name) => {
-    if (isUnchanged && !(await isFileUnchanged(path.join(folder, name), files[name], isSmall || name === program || SCRIPT.test(name)))) isUnchanged = false;
-  });
-  return isUnchanged;
+  const known = names.map((name) => ({ ...files[name], name, isReadWhole: isSmall || name === program || SCRIPT.test(name) }));
+  return (await changedFiles(folder, known, signal)).size === 0;
 }
 
-async function changedModels(folder, models, known, { fullCheckBytes = FULL_CHECK_BYTES }) {
+async function changedModels(folder, models, known, { fullCheckBytes = FULL_CHECK_BYTES, signal }) {
   const isSmall = models.reduce((total, model) => total + model.bytes, 0) <= fullCheckBytes;
-  const changed = [];
-  for (const model of models) {
+  const files = models.map((model) => {
     const { mtimeMs, ctimeMs } = known[model.path] || {};
-    if (!(await isFileUnchanged(path.join(folder, model.path), { sha256: model.sha256, size: model.bytes, mtimeMs, ctimeMs }, isSmall))) changed.push(model);
-  }
-  return changed;
+    return { name: model.path, sha256: model.sha256, size: model.bytes, mtimeMs, ctimeMs, isReadWhole: isSmall };
+  });
+  const changed = await changedFiles(folder, files, signal);
+  return models.filter((model) => changed.has(model.path));
 }
 
-module.exports = { areFilesUnchanged, changedModels, checksumOf, describeFiles };
+module.exports = { allEnded, areFilesUnchanged, changedModels, checksumOf, describeFiles };

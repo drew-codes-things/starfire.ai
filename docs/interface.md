@@ -26,7 +26,7 @@ tokens (colours, radii, spacing, shadows) in `static/style.css`, with a dark and
   reopens on the model it was last used with.
 - **Message box**: grows with its text up to a cap. `/` inserts a saved prompt, `#` attaches a
   Knowledge document, `@` sends the next message to a different model. **+** uploads files
-  (text files are attached inline; PDFs are added to Knowledge and attached) and toggles tools
+  (text files are attached inline; PDFs are added to Knowledge and attached, or only read in a temporary or side chat) and toggles tools
   - web search, deep research, image generation and the rest - with the active ones shown as
   chips. Files can also be dropped or pasted in. The microphone dictates; the waveform button
   is a hands-free voice conversation (browser speech recognition and speech synthesis). The
@@ -40,7 +40,7 @@ tokens (colours, radii, spacing, shadows) in `static/style.css`, with a dark and
 - **Side chats**: type `/side` or `/btw` (with or without a question) to ask something on the
   side. The side chat sees the chat so far, nothing in it is saved, and the main chat is left
   as it was; "Back to chat" (or "Toggle side chat" in the command palette) returns to it.
-- **Header buttons**: temporary chat (never saved to history), compare models, download the
+- **Header buttons**: temporary chat (never saved to history, see [what stays](chat.md#temporary-and-side-chats)), compare models, download the
   current chat as .json (re-importable), .md or .txt, and chat controls (system prompt plus
   temperature, top p, top k, max tokens, context length, repeat penalty and seed; Ollama takes
   all of them, OpenAI-compatible APIs and Anthropic take the ones they support). Controls are

@@ -91,7 +91,8 @@ A marked message and its notice are also left out of everything that is made of 
 regenerating), a clone, an export, a rating, a webhook, and the chat as an app with a key reads it. You still see it in the
 chat itself. The title of a new chat is made before any check, so a webhook gets no title while a plugin with a `block` step is
 on. An app cannot replace the messages of such a chat, because it would delete what it does not see. Temporary
-chats, imported files and apps that use the `/v1` API have no marks: there, a message is kept out only while the plugin is on.
+chats, imported files and apps that use the `/v1` API have no marks: there, a message is kept out only while the plugin is on. A side chat follows the marks of the chat it was opened
+from, and its own messages get none.
 
 When the marks of an account cannot be read, nothing of its saved chats is sent, copied, rated or exported, and the chat says
 why. **Settings → Plugins** shows the account. Repair `withheld_messages.json`, or select **let these chats go on**: the

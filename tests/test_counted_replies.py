@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import gzip
 import json
+import random
 import os
 import subprocess
 import sys
@@ -129,6 +130,21 @@ def test_a_list_of_long_numbers_is_refused_though_each_comma_costs_little():
                                         ("1.2345678901234567", 0), ('"%s"' % ("1" * 20), 60)])
 def test_what_holds_nothing_counts_less_than_what_holds_something(text, size):
     assert capped_replies.memory_for_values(text, float("inf")) == size
+
+
+def test_many_empty_values_that_fit_are_not_counted_one_by_one(monkeypatch):
+    monkeypatch.setattr(capped_replies, "memory_for_values", lambda text, enough: pytest.fail("the values were counted"))
+    for empty in ("{}", "[]"):
+        assert not capped_replies.holds_too_many_values("[" + ",".join([empty] * 690_000) + "]", capped_replies.MEMORY_FOR_VALUES)
+
+
+def test_the_quick_look_never_lets_more_through_than_the_count():
+    shuffled = random.Random(7)
+    for _ in range(3000):
+        text = "".join(shuffled.choices(["{}", "[]", "{", "}", "[", "]", '"', '""', ",", ":", " ", "\\", "7" * 20, "a"], k=12))
+        needed = capped_replies.memory_for_values(text, float("inf"))
+        assert not capped_replies.holds_too_many_values(text, needed), text
+        assert needed == 0 or capped_replies.holds_too_many_values(text, needed - 1), text
 
 
 @pytest.mark.parametrize("start, memory", [(b"", 1500), ("\u2019".encode(), 1500), (b"\\u2019", 1500), (b"\\udead", 1500),

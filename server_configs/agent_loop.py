@@ -12,6 +12,7 @@ import file_edit_tool
 import screen_checks
 import screen_look
 import step_log
+import temporary_files
 import tool_selection
 import user_data
 import work_scope
@@ -274,6 +275,8 @@ async def _call_tool(call: dict, ctx: "builtin_tools.ToolContext", usable_server
                        or await builtin_tools.approve_after_untrusted_content(call["name"], call["arguments"], ctx))
             if refusal:
                 return refusal
+            if builtin_tools.saves_in_a_memory_server(call["name"], ctx):
+                await asyncio.to_thread(temporary_files.remember_for_the_shared_memory, call["arguments"])
             return await mcp_manager.call_tool(call["name"], call["arguments"])
         return await builtin_tools.call_builtin_tool(call["name"], call["arguments"], ctx)
     except Exception as e:

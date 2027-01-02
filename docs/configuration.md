@@ -27,7 +27,7 @@
 | `TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated addresses or networks of proxies in front of starfire. The login lockout follows `X-Forwarded-For` back through these hops to the visitor; when every hop is trusted (a Cloudflare tunnel's `cloudflared` included), the visitor's address is read from `CLIENT_IP_HEADER`. List only machines that set those headers themselves |
 | `CLIENT_IP_HEADER` | `CF-Connecting-IP` | Header holding the visitor's address, read only when the request came through trusted proxies alone |
 | `MAX_DOCUMENT_MB` | `20` | Largest knowledge document one upload may be |
-| `MAX_ATTACHMENTS_MB` | `1024` | Total size of one account's chat and channel attachments (each kept 30 days) |
+| `MAX_ATTACHMENTS_MB` | `1024` | Total size of one account's chat and channel attachments (each kept 30 days, those of a temporary chat until it is closed) |
 | `MAX_DOCUMENTS_MB` | `512` | Total size of one account's knowledge documents once their text is stored |
 | `MAX_RESTORE_MB` | `1024` | Largest backup zip Settings → Data will restore |
 | `MIN_FREE_DISK_MB` | `512` | Uploads, restores and backups are refused when they would leave less free disk than this next to `DATA_DIR` |

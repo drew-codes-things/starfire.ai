@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 
 import auth
 import auth_routes
+import model_capabilities
 import routes
 import user_data
 from api_key_manager import APIKeyManager
@@ -87,3 +88,18 @@ def test_each_listed_model_says_whether_it_brings_its_own_tools(app, monkeypatch
     listed = login(app, "admin@example.com").get("/api/models").json()["models"]
     assert {m["id"]: m["own_tools"] for m in listed} == {"Arty": True, "arty/voice": True, "gpt-4o": False}
     assert all("base_url" not in m for m in listed)
+
+
+@pytest.mark.parametrize("measured", [None, model_capabilities.CAREFUL, model_capabilities.FULL])
+def test_the_list_marks_a_model_that_only_gets_the_careful_tools(app, monkeypatch, measured):
+    real_client = httpx.AsyncClient
+    listed = httpx.Response(200, json={"data": [{"id": "Arty"}, {"id": "home-made"}]})
+    monkeypatch.setattr(routes.httpx, "AsyncClient", lambda *args, **kwargs: real_client(
+        *args, transport=httpx.MockTransport(lambda request: listed), **kwargs))
+    monkeypatch.setattr(routes.model_checks, "measured_tier", lambda *_: measured)
+    monkeypatch.setattr(routes, "_is_arty_with_own_tools", lambda endpoint, model: model == "Arty")
+    routes.endpoints.add("http://home.example:8081/v1", kind="local")
+    models = login(app, "admin@example.com").get("/api/models").json()["models"]
+    at_home = [m for m in models if m["endpoint_id"] == routes.endpoints.find_by_url("http://home.example:8081/v1").id]
+    marked = {m["id"] for m in at_home if m.get("careful")}
+    assert marked == (set() if measured == model_capabilities.FULL else {"home-made"})

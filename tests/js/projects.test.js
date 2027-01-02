@@ -60,6 +60,7 @@ function openPage({ answers = {}, scripts = [] } = {}) {
     },
     refreshSidebar: async () => { state.refreshed += 1; },
     clearChat: () => { state.cleared += 1; },
+    temporaryChatId: () => '',
     FormData,
     encodeURIComponent,
     escapeHtml: String,

@@ -218,6 +218,8 @@ the entry invalid. The program runs in `arty-parts/installed`, so it finds them 
 - Up to 100 MB and 3,000 files, every file is read, which takes under half a second. Above that the program and the
   scripts (`.py`, `.pyc`, `.pth`, `.js`, `.sh` and the like) are read, and every other file only when its size or one of
   its two times differs from the list. Reading all of 900 MB took 1.2 to 2.4 seconds on a laptop.
+- The files are read beside the window, in up to eight threads, and each only once. Parts of 590 MB with 7,754 files take about a
+  second on a busy laptop, and 1 to 4 seconds when nothing of them is in memory yet. Turning Arty off or closing the app ends the check.
 - Models are fetched, checked and resumed like the archive. Before every start they are checked too: up
   to 100 MB together all are read, above that only one whose times differ from the list. Without all of them Arty does
   not start, the switch names the missing ones, and only those and changed ones are fetched again.

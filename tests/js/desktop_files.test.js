@@ -56,6 +56,19 @@ test('an answer becomes the same kind of stream the server sends', async () => {
   assert.deepEqual(calls.at(-1), ['ask', 'hi', 'home', 'little-model', 'ask']);
 });
 
+test('two answers without a step between them stand apart, the pieces of one do not', async () => {
+  const { chat } = rig({ during: (tell) => {
+    tell({ kind: 'text', text: 'All ', startsAnswer: true });
+    tell({ kind: 'text', text: 'over.' });
+    tell({ kind: 'text', text: 'There is ', startsAnswer: true });
+    tell({ kind: 'text', text: 'more.' });
+    tell({ kind: 'tool', id: '1', title: 'Read a.txt', status: 'completed' });
+    tell({ kind: 'text', text: 'Done.', startsAnswer: true });
+  } });
+  const said = (await framesOf(ask(chat))).map((frame) => frame.delta || '').join('');
+  assert.equal(said, 'All over.\n\nThere is more.\n\nDone.');
+});
+
 test('a problem is an error, silence is said, and pictures are refused before anything is asked', async () => {
   const failing = rig({ answer: { ok: false, error: 'No folder is open.' } });
   assert.deepEqual(await framesOf(ask(failing.chat)), [{ error: 'No folder is open.' }]);

@@ -31,6 +31,7 @@ MAX_TITLE_CHARS = 1000
 MAX_URL_CHARS = 4000
 MAX_SNIPPET_CHARS = 5000
 MAX_RESULT_CHARS = 20_000
+MAX_ENTRIES_LOOKED_AT = 1000
 
 _RESULT_START = '<a rel="nofollow" class="result__a" href="'
 _SNIPPET_START = 'class="result__snippet"'
@@ -147,7 +148,7 @@ async def _results_of_the_server(address: str, query: str, max_results: int) -> 
         raise SearchFailed(SERVER_SENT_NO_LIST) from error
     if not isinstance(told, dict) or not isinstance(told.get("results"), list):
         raise SearchFailed(SERVER_SENT_NO_LIST)
-    results = list(islice(filter(None, map(_result_of_the_server, told["results"])), max_results))
+    results = list(islice(filter(None, map(_result_of_the_server, told["results"][:MAX_ENTRIES_LOOKED_AT])), max_results))
     if not results and told.get("unresponsive_engines"):
         raise SearchFailed(SERVER_ENGINES_SILENT)
     return results

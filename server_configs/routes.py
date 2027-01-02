@@ -1,6 +1,7 @@
 import asyncio
 import fnmatch
 import functools
+import itertools
 import json
 import logging
 import os
@@ -10,13 +11,14 @@ import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from types import SimpleNamespace
 from typing import Annotated
 from urllib.parse import urlencode, urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Path, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 import access
 import account_work
@@ -63,10 +65,11 @@ import screen_look
 import server_events
 import shell_tool
 import task_scheduler
+import temporary_files
 import thread_tracking
 from agent_loop import run_chat_with_tools
 from connection_words import connection_reason
-from attachments import Attachment, AttachmentError, AttachmentNoRoom, FileRefused, expand_attachments
+from attachments import Attachment, AttachmentError, AttachmentNoRoom, FileRefused, expand_attachments, without_gone_files
 from api_key_manager import APIKeyManager
 from approval_policy import ApprovalPolicy
 from connection_health import BAD_ANSWER, FAILURE_WORDS, OLLAMA_PROVIDER, ConnectionHealth, models_or_failure
@@ -75,6 +78,7 @@ import ask_user
 import reply_keeping
 import reply_steps
 import step_log
+from documents_store import NO_TEXT_IN_THE_FILE, extract_pages
 from project_store import Project, ProjectDocuments, with_instructions
 from withheld_messages import MarkedChat, checked_conversation, what_may_leave
 from reply_runs import (ChatHold, ChatIsBusy, ReplyRuns, TooManyReplies, TurnStopped, answered_reply,
@@ -471,6 +475,13 @@ def _tool_tier(endpoint, model: str) -> str:
     _want_a_check(endpoint, facts)
     return model_capabilities.tool_tier(facts)
 
+def _careful_mark(model: dict) -> dict:
+    endpoint = endpoints.get(model.get("endpoint_id") or "")
+    if endpoint is None or _is_a_trusted_connection(endpoint):
+        return {}
+    is_careful = model_capabilities.tool_tier(_model_facts(endpoint, model["id"])) == model_capabilities.CAREFUL
+    return {"careful": True} if is_careful else {}
+
 ARTY_IS_NOT_CHECKED = "Arty brings its own tools and keeps its own memory, so starfire does not check it"
 
 def _reason_not_to_check(endpoint) -> str:
@@ -756,7 +767,8 @@ async def list_models():
         return arty is not None and model.get("endpoint_id") == arty.id
 
     online = [{**m, "own_tools": _brings_own_tools(m["id"]), "is_arty": is_arty(m), "offline": False,
-               "connection": labels.get(m.get("endpoint_id"), ""), "remote": remote.get(m.get("endpoint_id"), False)}
+               "connection": labels.get(m.get("endpoint_id"), ""), "remote": remote.get(m.get("endpoint_id"), False),
+               **_careful_mark(m)}
               for m in usable + _models_behind_unreadable_lists(failures)]
     offline = [{**m, "own_tools": _brings_own_tools(m["id"]), "is_arty": is_arty(m), "remote": remote.get(m.get("endpoint_id"), False)}
                for m in _offline_models(failures)]
@@ -1280,11 +1292,15 @@ async def list_documents():
 
 DOCUMENT_STORAGE_FACTOR = 3
 
-async def _store_document(store, file: UploadFile) -> dict:
+async def _document_bytes(file: UploadFile) -> bytes:
     limit = config.max_document_mb * MIB
     raw = await file.read(limit + 1)
     if len(raw) > limit:
         raise too_large(file.filename or "that document", limit)
+    return raw
+
+async def _store_document(store, file: UploadFile) -> dict:
+    raw = await _document_bytes(file)
     require_room(config.data_dir, len(raw) * DOCUMENT_STORAGE_FACTOR, config.min_free_disk_mb, "that document")
     if documents.stored_bytes() + projects.stored_document_bytes() + len(raw) > config.max_documents_mb * MIB:
         raise HTTPException(413, f"knowledge documents for one account are limited to {config.max_documents_mb} MB - "
@@ -1313,27 +1329,54 @@ def _attached_bytes() -> int:
     in_channels = ChannelStore(config.data_dir).used_bytes(user_data.current_user_id.get())
     return attachment_store.used_bytes() + in_channels
 
-async def save_upload(store, file: UploadFile) -> Attachment:
+async def save_upload(store, file: UploadFile, **more) -> Attachment:
     quota_left = config.max_attachments_mb * MIB - _attached_bytes()
     disk_left = room_on_disk(config.data_dir, config.min_free_disk_mb)
     if min(quota_left, disk_left) <= 0:
         raise _attachment_refusal(quota_left, disk_left)
     try:
         return await store.save(file.filename or "attachment", file.content_type or "",
-                                _upload_chunks(file), room_bytes=min(quota_left, disk_left))
+                                _upload_chunks(file), room_bytes=min(quota_left, disk_left), **more)
     except AttachmentNoRoom:
         raise _attachment_refusal(quota_left, disk_left)
     except AttachmentError as e:
         raise HTTPException(400, str(e))
 
+TEMPORARY_FILES_RECHECK_SECONDS = 3600
+TEMPORARY_CHAT_ID = "[0-9a-f]{32}"
+IN_NO_TEMPORARY_CHAT = ""
+TemporaryChat = Annotated[str, Field(pattern=f"^({TEMPORARY_CHAT_ID})?$")]
+
 @router.post("/attachments")
-async def add_attachment(file: UploadFile):
-    return (await save_upload(attachment_store, file)).public()
+async def add_attachment(file: UploadFile, temporary_chat: Annotated[TemporaryChat, Form()] = IN_NO_TEMPORARY_CHAT):
+    return (await save_upload(attachment_store, file, temporary_chat=temporary_chat)).public()
+
+@router.delete("/chat/temporary/{chat}")
+def end_temporary_chat(chat: Annotated[str, Path(pattern=f"^{TEMPORARY_CHAT_ID}$")]):
+    return {"removed": attachment_store.end_temporary_chat(chat) + generated_files.end_temporary_chat(chat)}
+
+def forget_old_temporary_files(now: float) -> None:
+    for user_id, store in itertools.product(registry.user_ids(), (attachment_store, generated_files)):
+        with user_data.run_as(user_id):
+            try:
+                store.prune_temporary(now)
+            except Exception as error:
+                logger.warning("old files of temporary chats of account %s could not be removed: %r", user_id, error)
+
+async def forget_old_temporary_files_hourly() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(forget_old_temporary_files, time.time())
+        except Exception:
+            logger.exception("old files of temporary chats could not be removed, the next try is in an hour")
+        await asyncio.sleep(TEMPORARY_FILES_RECHECK_SECONDS)
 
 VIEWER_TYPES_THAT_BREAK_IN_A_SANDBOX = frozenset({"application/pdf"})
 
-def _stored_file_headers(content_type: str) -> dict:
+def _stored_file_headers(content_type: str, temporary_chat: str = "") -> dict:
     headers = {"X-Content-Type-Options": "nosniff"}
+    if temporary_chat:
+        headers["Cache-Control"] = "private, no-store"
     if content_type.lower() not in VIEWER_TYPES_THAT_BREAK_IN_A_SANDBOX:
         headers["Content-Security-Policy"] = "sandbox"
     return headers
@@ -1346,7 +1389,7 @@ async def get_attachment(attachment_id: str):
         raise HTTPException(404, str(e))
     return FileResponse(attachment_store.data_path(attachment.id), media_type=attachment.mime,
                         filename=attachment.name, content_disposition_type="inline",
-                        headers=_stored_file_headers(attachment.mime))
+                        headers=_stored_file_headers(attachment.mime, attachment.temporary_chat))
 
 MAX_DOCUMENT_CONTEXT_CHARS = 60_000
 
@@ -1354,9 +1397,23 @@ def _document_text(store, document_id: str) -> dict:
     found = store.full_text(document_id)
     if not found:
         raise HTTPException(404, "document not found")
-    filename, text = found
+    return _text_for_a_chat(*found)
+
+def _text_for_a_chat(filename: str, text: str) -> dict:
     truncated = len(text) > MAX_DOCUMENT_CONTEXT_CHARS
     return {"filename": filename, "text": text[:MAX_DOCUMENT_CONTEXT_CHARS], "truncated": truncated}
+
+@router.post("/documents/read")
+async def read_document_without_keeping_it(file: UploadFile):
+    name = file.filename or "untitled"
+    try:
+        pages = await asyncio.to_thread(extract_pages, name, await _document_bytes(file))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    text = "\n\n".join(pages)
+    if not text.strip():
+        raise HTTPException(400, NO_TEXT_IN_THE_FILE)
+    return _text_for_a_chat(name, text)
 
 @router.get("/documents/{document_id}/text")
 async def get_document_text(document_id: str):
@@ -1453,6 +1510,7 @@ def _task_chat_fn(endpoint_id, model, prompt, enabled_mcp_servers, enabled_built
         ctx = _tool_context(base_url=endpoint.base_url, api_key=api_key, model=model, endpoint_id=endpoint.id,
                             policy=_policy_for_tier(approval_policy.get(), tier))
         ctx.untrusted_read = woken
+        ctx.memory_servers = frozenset(filter(_keeps_memory_for_every_chat, enabled_mcp_servers))
         ctx.asks_before_changes = tier == model_capabilities.CAREFUL
         return ctx
 
@@ -2084,6 +2142,14 @@ class ChatBody(BaseModel):
     names_a_model: bool = False
     turn_id: str = Field(default="", max_length=MAX_TURN_ID_CHARS)
     show_steps: bool = False
+    temporary_chat: TemporaryChat = IN_NO_TEMPORARY_CHAT
+    temporary_attachments: list[str] = []
+
+    @model_validator(mode="after")
+    def a_saved_chat_is_not_temporary(self):
+        if self.session_id:
+            self.temporary_chat = IN_NO_TEMPORARY_CHAT
+        return self
 
     @field_validator("messages")
     @classmethod
@@ -2643,8 +2709,8 @@ async def _reason_a_plugin_stops(text: str) -> str | None:
     refusal = await _plugins_of_this_account().refusal_of(text)
     return refusal.reason if refusal else None
 
-def _marked_chat(chat_id: str) -> MarkedChat:
-    return MarkedChat(withheld, chat_id if chat_id and chat_sessions.get(chat_id) else "")
+def _marked_chat(chat_id: str, is_only_read: bool = False) -> MarkedChat:
+    return MarkedChat(withheld, chat_id if chat_id and chat_sessions.get(chat_id) else "", is_only_read)
 
 def _mark_the_answer(chat_id: str, answer: str, refusal: plugin_turn.Refusal) -> None:
     session = chat_sessions.get(chat_id)
@@ -2707,7 +2773,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
                                    project: Project | None = None,
                                    hold: ChatHold | None = None,
                                    plugins: plugin_turn.PluginRun | None = None,
-                                   changed_body: ChatBody | None = None) -> StreamingResponse:
+                                   changed_body: ChatBody | None = None,
+                                   gone_files: list[str] | None = None) -> StreamingResponse:
     sent = changed_body or body
     plugins = plugins or _plugins_of_this_account()
     before_plugins = _with_system_and_messages(body) if plugins.changed_request else None
@@ -2767,6 +2834,11 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
             _scope_to_project(ctx, project)
         ctx.untrusted_read = _turn_starts_with_untrusted_content(body)
         ctx.chat_session_id = body.session_id
+        ctx.memory_servers = frozenset(filter(_keeps_memory_for_every_chat, enabled_mcp_servers))
+        if body.temporary_chat:
+            ctx.in_temporary_chat = True
+            ctx.generated_files = SimpleNamespace(
+                add=functools.partial(generated_files.add, temporary_chat=body.temporary_chat))
         ctx.tells_steps = body.show_steps
         ctx.exchanged = exchanged
         ctx.check_answer = _check_for_answers(sent, endpoint, model, asked_messages, ruled_connection, ruled, ctx,
@@ -2812,6 +2884,8 @@ async def _answer_after_the_checks(body: ChatBody, pick, endpoint, model: str, m
     generator = _track_usage(generator, endpoint.provider, model, input_text)
     if pick:
         generator = _with_first_events([{"model_choice": pick.event()}], generator)
+    if gone_files:
+        generator = _with_first_events([{"files_gone": gone_files}], generator)
     owner = user_data.current_user_id.get()
     if not sign_in.is_current():
         await generator.aclose()
@@ -2894,6 +2968,7 @@ def _sign_in_of(request: Request) -> reply_keeping.SignIn:
 
 @router.post("/chat_stream")
 async def chat_stream_endpoint(body: ChatBody, request: Request):
+    work_scope.in_temporary_chat.set(bool(body.temporary_chat))
     model_activity.activity.somebody_writes()
     try:
         return await _unless_the_account_ends(_answer_or_remember(body, _sign_in_of(request)))
@@ -2916,10 +2991,32 @@ def _names_of_files(message: dict) -> list[str]:
             logger.info("the name of an attachment could not be checked, and it cannot be sent either: %s", error)
     return names
 
+def keep_files_used_in(kept) -> None:
+    temporary_files.keep_files_used_in((attachment_store, generated_files), kept)
+
+def _keep_files_of_a_saved_question(body: ChatBody) -> None:
+    keep_files_used_in(body.messages)
+
+def _use_files_in_the_temporary_chat(body: ChatBody) -> None:
+    if not body.temporary_chat:
+        return
+    for attachment_id in body.temporary_attachments:
+        try:
+            attachment_store.give_to_temporary_chat(attachment_id, body.temporary_chat)
+        except AttachmentError as error:
+            logger.info("an attachment of a temporary chat is gone already: %s", error)
+    used = temporary_files.file_ids_in(body.messages)
+    for store in (attachment_store, generated_files):
+        try:
+            store.note_use(body.temporary_chat, used, temporary_files.seconds_now())
+        except OSError as error:
+            logger.warning("the last use of the files of a temporary chat could not be noted: %s", error)
+
 async def _answer_or_remember(body: ChatBody, sign_in: reply_keeping.SignIn) -> StreamingResponse:
+    await asyncio.to_thread(_use_files_in_the_temporary_chat, body)
     plugins = _plugins_of_this_account()
     checked = await checked_conversation(
-        body.messages, plugins, _marked_chat(body.session_id or body.source_session_id),
+        body.messages, plugins, _marked_chat(body.session_id or body.source_session_id, bool(body.temporary_chat)),
         with_instructions(_project_of_turn(body), body.system) or "", _names_of_files)
     if body.session_id and checked.withheld:
         chat_sessions.forget_a_title_taken_from(body.session_id, checked.withheld)
@@ -2937,6 +3034,7 @@ async def _answer_or_remember(body: ChatBody, sign_in: reply_keeping.SignIn) -> 
         return await _answer_turn(body, None, sign_in, plugins)
     hold = _hold_open_chat(body)
     try:
+        await asyncio.to_thread(_keep_files_of_a_saved_question, body)
         return await _answer_turn(body, hold, sign_in, plugins)
     finally:
         if not hold.outlives_the_request:
@@ -3015,6 +3113,8 @@ async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_kee
     if ruled_connection and any(_attachment_kinds(m) - {IMAGE_KIND} for m in messages):
         raise HTTPException(400, REMOTE_RULES_FILES)
     try:
+        belongs_to_a_chat = bool(body.session_id or body.temporary_chat)
+        messages, gone_files = without_gone_files(messages, attachment_store) if belongs_to_a_chat else (messages, [])
         messages = await expand_attachments(messages, attachment_store, endpoint.base_url, api_key,
                                             _connection_label(endpoint))
     except FileRefused as refused:
@@ -3025,7 +3125,7 @@ async def _answer_turn(body: ChatBody, hold: ChatHold | None, sign_in: reply_kee
 
     answering = asyncio.ensure_future(_unless_the_account_ends(_answer_after_the_checks(
         body, pick, endpoint, model, messages, api_key, options, input_text, ruled_connection, sign_in, project, hold,
-        plugins, sent)))
+        plugins, sent, gone_files)))
     if hold:
         reply_runs.release_chat_after(hold, answering)
     return await _response_or_heartbeats(answering, keeps_going=bool(hold))
@@ -3573,6 +3673,7 @@ class QuickCompleteBody(BaseModel):
     messages: list[dict] | None = None
     helper: bool = False
     source_session_id: str = ""
+    temporary_chat: TemporaryChat = IN_NO_TEMPORARY_CHAT
 
 QUICK_EXCERPT_CHARS = 2000
 
@@ -3601,6 +3702,7 @@ async def _quick_target(body: QuickCompleteBody):
 
 @router.post("/quick-complete")
 async def quick_complete(body: QuickCompleteBody):
+    work_scope.in_temporary_chat.set(bool(body.temporary_chat))
     return await _unless_the_account_ends(_quickly_completed(body))
 
 async def _quickly_completed(body: QuickCompleteBody) -> dict:
@@ -4223,7 +4325,7 @@ async def get_generated_file(file_id: str):
     if not os.path.exists(path):
         raise HTTPException(404, "file data missing on disk")
     return FileResponse(path, media_type=entry.content_type, filename=entry.filename,
-                        content_disposition_type="inline", headers=_stored_file_headers(entry.content_type))
+                        content_disposition_type="inline", headers=_stored_file_headers(entry.content_type, entry.temporary_chat))
 
 @router.delete("/generated/{file_id}")
 async def delete_generated_file(file_id: str):

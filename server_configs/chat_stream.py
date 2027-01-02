@@ -712,7 +712,7 @@ def reason_for_the_reader(error: Exception) -> str:
 def failed_connection(error: Exception) -> str:
     reason = reason_for_the_reader(error)
     logger.info("a model server failed: %s: %s", type(error).__name__,
-                original_to_show(error))
+                work_scope.words_for_the_log(original_to_show(error)))
     if isinstance(error, CONNECT_TIMEOUTS):
         return NeverReachedInTime(f"{NOT_REACHED}: {reason}")
     if isinstance(error, NEVER_SENT_ERRORS):
@@ -721,10 +721,11 @@ def failed_connection(error: Exception) -> str:
     return TimedOut(stopped) if isinstance(error, httpx.TimeoutException) else BrokenOffAfterSending(stopped)
 
 def announce_model_error(account_id: str | None, provider: str, model: str, facts: dict, detail: str) -> None:
+    told = work_scope.words_for_the_log(detail)
     server_events.publish(server_events.MODEL_ERROR,
                           {"account_id": account_id, "provider": provider, "model": model[:MAX_MODEL_ID_CHARS],
                            **facts},
-                          lambda: {"error": original_to_show(detail)})
+                          lambda: {"error": original_to_show(told)})
 
 def _announce_failed_call(base_url: str, model: str, failure) -> None:
     if failure != arty_account.OWNER_ONLY and not work_scope.refusal_to_go_on():
@@ -753,7 +754,8 @@ async def _stream_waiting_out_a_busy_card(base_url: str, api_key: str | None, mo
             yield (kind, payload)
         if busy is None:
             return
-        logger.info("%s: the card was busy (%s); asking again in %s seconds", model, busy, BUSY_CARD_WAIT_SECONDS)
+        logger.info("%s: the card was busy (%s); asking again in %s seconds", model,
+                    work_scope.words_for_the_log(busy), BUSY_CARD_WAIT_SECONDS)
         await wait_for_a_busy_card(BUSY_CARD_WAIT_SECONDS)
         if refusal := work_scope.refusal_to_go_on():
             yield ("error", OwnSentence(refusal))
@@ -773,7 +775,7 @@ async def stream_chat_once(base_url: str, api_key: str | None, model: str, messa
             _announce_failed_call(base_url, model, payload)
         if kind == "error" and is_the_main and not heard_output and is_a_model_failure(payload):
             logger.warning("%s failed before writing anything (%s); no other model answers in its place", model,
-                           original_to_show(payload))
+                           work_scope.words_for_the_log(original_to_show(payload)))
             yield (kind, main_down_text(payload))
             return
         heard_output = heard_output or kind in OUTPUT_KINDS

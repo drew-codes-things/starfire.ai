@@ -453,6 +453,8 @@ STATE_CHANGING_ACTIONS = {
     "manage_notes": frozenset({"add", "update", "delete", "toggle_item"}),
 }
 PRIVATE_READ_TOOLS = frozenset({"manage_email", "manage_notes", "manage_memory", "manage_tasks", "search_documents"})
+TOOLS_THAT_SAVE_FOR_LATER = frozenset({"manage_notes", "manage_memory", "manage_tasks"})
+READS_OF_THE_MEMORY_SERVER = frozenset({"read_graph", "search_nodes", "open_nodes"})
 INTERNET_TOOLS = frozenset({"search_web", "deep_research", "find_image", "generate_audio"})
 TOOLS_NEVER_IN_A_WOKEN_RUN = frozenset({IMAGE_TOOL, VIDEO_TOOL, "github_cli"})
 TOOLS_THAT_ASK_FOR_THEMSELVES = frozenset({"run_shell", "edit_file", "github_cli", SCREEN_TOOL, BROWSER_TOOL, CONTROL_TOOL})
@@ -512,6 +514,8 @@ class ToolContext:
     ends_reply_with: str = ""
     tells_steps: bool = False
     asks_before_changes: bool = False
+    in_temporary_chat: bool = False
+    memory_servers: frozenset[str] = frozenset()
 
     async def emit(self, event: dict) -> None:
         if self.events is not None:
@@ -600,7 +604,8 @@ async def wait_for_approval(ctx: ToolContext, tool: str, shown: str, what: str, 
     ctx.waiting_on_the_person = getattr(ctx, "waiting_on_the_person", 0) + 1
     try:
         await ctx.emit({"shell_pending": {"pending_id": pending_id, "command": shown, "cwd": cwd or "",
-                                          "tool": tool, "untrusted": untrusted, "unsandboxed": unsandboxed}})
+                                          "tool": tool, "untrusted": untrusted, "unsandboxed": unsandboxed,
+                                          **({"temporary": True} if _outlives_a_temporary_chat(tool, ctx) else {})}})
         decision = await shell_tool.wait_for_decision(pending_id)
     finally:
         ctx.waiting_on_the_person -= 1
@@ -622,8 +627,17 @@ async def wait_for_approval(ctx: ToolContext, tool: str, shown: str, what: str, 
 def _asks_before_changes(ctx: ToolContext) -> bool:
     return has_read_untrusted_content(ctx) or getattr(ctx, "asks_before_changes", False)
 
+def saves_in_a_memory_server(name: str, ctx: ToolContext) -> bool:
+    return any(name.startswith(f"{MCP_TOOL_PREFIX}{server_id}__") for server_id in getattr(ctx, "memory_servers", ())) \
+        and name.rpartition("__")[2] not in READS_OF_THE_MEMORY_SERVER
+
+def _outlives_a_temporary_chat(name: str, ctx: ToolContext) -> bool:
+    return getattr(ctx, "in_temporary_chat", False) and (
+        name in TOOLS_THAT_SAVE_FOR_LATER or saves_in_a_memory_server(name, ctx))
+
 async def approve_after_untrusted_content(name: str, arguments: dict, ctx: ToolContext) -> str | None:
-    if not _asks_before_changes(ctx) or not changes_state(name, arguments):
+    must_ask = _asks_before_changes(ctx) or _outlives_a_temporary_chat(name, ctx)
+    if not must_ask or not changes_state(name, arguments):
         return None
     shown = _approval_summary(name, arguments)
     if shown is None:

@@ -274,6 +274,30 @@ and has a delete-all (you type "delete all" to confirm). A conversation you have
 message in yet is also kept as a local draft (browser `localStorage`) so a crash or an
 offline moment before the first backend save doesn't lose it.
 
+## Temporary and side chats
+
+A temporary chat (the switch in the header) and a side chat (`/side` or `/btw`) are not saved: they are in no list, search, export or
+thread, and are gone when you start a new chat, open another one, close the side chat, reload or close the page. A reply that
+still runs ends then too. This is what stays behind and why:
+
+| What | Stays | Why |
+|---|---|---|
+| The messages, the steps, ratings, follow-ups, what you typed | no | They are only in the open page, not in the browser's storage, cache, address or history. No title or tags are made |
+| Pictures, audio and video you attach | until the chat is closed, or a day after its last message | The model has to read them. The server removes them when the page closes the chat, or a day after the last message when the page could not say so (a crash, no connection). When you go on later, the chat says once which files are gone and answers without them |
+| Pictures, sound, video and documents made by a tool | the same | They are shown in the chat. Download what you want to keep |
+| A file that something you keep points to: a saved chat, a note, memory, Knowledge, a project, a scheduled task, a channel (messages, topic, name), the shared memory server | yes | It is then kept like any other file |
+| A PDF you attach | no | It is read and not added to Knowledge |
+| A file attached before you switched to a temporary chat | a picture, audio or video as above; a PDF stays in Knowledge | The PDF was added before the chat was temporary |
+| Memory, notes and scheduled tasks | only after your yes | A tool that wants to save, change or remove something there asks first with a card. `remember:` does nothing here |
+| Sent mail, changed files, commands that ran, what a connected tool did | yes | You asked for it, under the same approvals as in a saved chat |
+| A file change that waits for your answer | until you answer or the server restarts | Otherwise a reload would lose a change you asked for |
+| Chat controls and the chosen model | yes | They are your settings, without words of the chat. A system prompt you enter there is your default for new chats |
+| Usage figures | the model, the number of requests and tokens | Costs and limits count every request |
+| The server's log and the `model.error` webhook | the model and the kind of error | What a model server answered can quote the chat, so it is left out. An unexpected fault of starfire itself is logged in full, because it has to be repaired |
+| Marks of a [plugin](plugins.md) that blocks a message | no | A side chat follows the marks of the chat it was opened from and adds none |
+| A backup made while the chat was open | files attached or made until then | A backup copies all files of the accounts |
+| The model server, Arty, the search site, a read page, a connected tool | what they keep themselves | They receive the words or addresses, and starfire cannot remove them there |
+
 ## Threads
 
 **Threads** in the sidebar lists handed-off work for your account: replies the server is writing in saved chats,

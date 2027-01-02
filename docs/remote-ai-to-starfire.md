@@ -184,6 +184,10 @@ when its key is revoked or its account is disabled.
 - **The key's own rules** come on top: its connections and models, its daily limit, its expiry,
   and `APP_KEY_REQUESTS_PER_MINUTE` (30 by default) requests a minute for every key, admin accounts
   included, `GET /v1/models` counted.
+- **Steps of one reply.** A request whose last message is the result of a tool call that starfire gave this key for the same
+  question and model in the last 10 minutes carries that reply on. It uses no reply and none of the requests a minute. Each
+  reply can be carried on once, up to 12 times in a row and 60 times a minute; past that, and with an id starfire did
+  not give, the request counts as a new reply.
 - **Wrong keys.** Ten wrong keys (an `Authorization: Bearer` with a key that is wrong, revoked or
   expired) from one address within 15 minutes make that address's wrong keys answer 429 for 15
   minutes. A right key is looked up first and always works; a request without an `Authorization`

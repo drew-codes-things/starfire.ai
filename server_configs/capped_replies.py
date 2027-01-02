@@ -21,6 +21,7 @@ MAX_WAIT_SECONDS = 30.0
 MEMORY_FOR_VALUES = 96 * 1024 * 1024
 MEMORY_KEPT_FOR = {"{": 240, "[": 150, '"': 60, ",": 40}
 MEMORY_KEPT_FOR_KIND = {"no_values": 60, "no_text": 0, "long_number": 40}
+HOLDING_NOTHING = ("{}", "[]")
 FEWEST_DIGITS_OF_A_LONG_NUMBER = 19
 PART_OF_JSON = re.compile(r'(?P<no_values>\{\s*+\}|\[\s*+\])|(?P<no_text>"")|"(?:[^"\\]++|\\.)*+"?|[\[{,]'
                           r'|(?P<long_number>(?:\d{20}|9[2-9]\d{17})\d*+)', re.DOTALL)
@@ -74,7 +75,9 @@ def holds_too_many_values(text: str, memory: float) -> bool:
     if memory < 0:
         return True
     long_numbers = len(text) // FEWEST_DIGITS_OF_A_LONG_NUMBER * MEMORY_KEPT_FOR_KIND["long_number"]
-    at_most = long_numbers + sum(text.count(sign) * size for sign, size in MEMORY_KEPT_FOR.items())
+    saved_by_holding_nothing = sum(text.count(empty) * (MEMORY_KEPT_FOR[empty[0]] - MEMORY_KEPT_FOR_KIND["no_values"])
+                                   for empty in HOLDING_NOTHING)
+    at_most = long_numbers + sum(text.count(sign) * size for sign, size in MEMORY_KEPT_FOR.items()) - saved_by_holding_nothing
     return at_most > memory and memory_for_values(text, memory) > memory
 
 

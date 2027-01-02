@@ -19,6 +19,7 @@ MAX_SITE_CHARS = 100
 MAX_URL_CHARS = 500
 MAX_PAGES = 8
 MAX_COUNT = 1_000_000
+MAX_UNWORKED = 1000
 MAX_MILLISECONDS = 7 * 24 * 60 * 60 * 1000
 PRIVATE_RUN_WORDS = 4
 MAX_HOST_CHARS = 253
@@ -200,6 +201,10 @@ def _whole(value, most: int) -> int | None:
     return int(value)
 
 
+def _believed_failures(value) -> int | None:
+    return _whole(value, MAX_UNWORKED) if isinstance(value, int) else None
+
+
 def _clean_pages(value, private: PrivateText) -> list[dict]:
     if not isinstance(value, list):
         return []
@@ -216,7 +221,8 @@ def clean_step(raw, private: PrivateText = NOTHING_PRIVATE) -> dict | None:
     label = "" if private.is_in(raw.get("label")) else shown_text(raw.get("label"), MAX_LABEL_CHARS)
     detail = "" if private.is_in(raw.get("detail")) else shown_text(raw.get("detail"), MAX_DETAIL_CHARS)
     pages = _clean_pages(raw.get("pages"), private)
-    counts = {name: _whole(raw.get(name), MAX_COUNT) for name in ("count", "results", UNWORKED_FIELD)}
+    counts = {**{name: _whole(raw.get(name), MAX_COUNT) for name in ("count", "results")},
+              UNWORKED_FIELD: _believed_failures(raw.get(UNWORKED_FIELD))}
     return {
         "kind": kind, "label": label or PLAIN_LABELS[kind], "state": state,
         "start_ms": _whole(raw.get("start_ms"), MAX_MILLISECONDS) or 0,

@@ -9,10 +9,16 @@ MAY_OUTLIVE_A_STOP = frozenset({"manage_email", "github_cli", "generate_image", 
 MCP_TOOL_PREFIX = "mcp__"
 MAX_KEPT_STEPS = 100
 RUNNING = "running"
+LEFT_OUT_OF_THE_LOG = "(words of a temporary chat, left out)"
 NO_LONGER_ALLOWED = "this account's role no longer allows this run, so it was stopped"
 
 current_user_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("starfire_user_id", default=None)
 current: contextvars.ContextVar["WorkScope | None"] = contextvars.ContextVar("starfire_work", default=None)
+in_temporary_chat: contextvars.ContextVar[bool] = contextvars.ContextVar("starfire_temporary_chat", default=False)
+
+
+def words_for_the_log(text: str) -> str:
+    return LEFT_OUT_OF_THE_LOG if in_temporary_chat.get() else text
 
 
 def may_outlive_a_stop(tool: str) -> bool:

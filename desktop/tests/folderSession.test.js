@@ -35,6 +35,15 @@ test('a question reaches the chosen model through ArtyCode and the answer comes 
   assert.deepEqual(rig.seen.prompts, []);
 });
 
+test('a second answer without a step before it is told as one of its own', async (t) => {
+  const rig = createFolderRig(t, { behaviour: { asksAgain: true }, replies: [says('All over.'), says('There is more.')] });
+  await rig.session.open(CHOICE);
+  await rig.ask();
+  assert.deepEqual(rig.seen.events.filter((event) => event.kind === 'text'), [
+    { kind: 'text', text: 'All over.', startsAnswer: true }, { kind: 'text', text: 'There is more.', startsAnswer: true },
+  ]);
+});
+
 test('an edit waits for Allow, shows the whole change and is then made', async (t) => {
   let before = '';
   const rig = createFolderRig(t, { replies: [calls(EDIT)], allows: () => { before = rig.fileText('a.txt'); return true; } });

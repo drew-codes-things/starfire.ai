@@ -105,7 +105,7 @@ async function requestCodeFix(model, block, check) {
     `Reply with only the corrected ${block.lang} code in one fenced code block and nothing else.`;
   const r = await fetch('/api/quick-complete', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ endpoint_id: model.endpoint_id, model: model.id, prompt }),
+    body: JSON.stringify({ endpoint_id: model.endpoint_id, model: model.id, prompt, ...temporaryChatField() }),
   });
   if (!r.ok) return null;
   const { text, changed_by_plugins: changedByPlugins } = await r.json();

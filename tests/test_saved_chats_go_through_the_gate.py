@@ -40,6 +40,12 @@ STAYS_WITH_THE_PERSON = {
     "routes.py:update_chat_session": {"fields.get('messages')", "fields['messages']"},
     "user_data.py:": {"'chat_sessions.json'"},
 }
+ONLY_LOOKED_THROUGH_FOR_FILE_IDS = {
+    "chat_session_store.py:ChatSessionStore.add_many": {"item.get('messages')"},
+    "chat_session_store.py:ChatSessionStore.update": {"fields.get('messages')", "fields['messages']"},
+    "routes.py:_keep_files_of_a_saved_question": {"body.messages"},
+    "routes.py:_use_files_in_the_temporary_chat": {"body.messages"},
+}
 READ_AGAIN_BESIDE_THE_GATE = {
     "routes.py:_compacted": {"session.messages"},
     "routes.py:_exported_chat": {"asdict(session)", "session.compactions"},
@@ -47,6 +53,7 @@ READ_AGAIN_BESIDE_THE_GATE = {
 }
 SENT_BY_AN_APP = {
     "app_key_api.py:answer": {"sent['messages']"},
+    "app_key_api.py:answer_counted": {"body['messages']"},
     "app_key_api.py:arty_rules": {"body['messages']"},
     "app_key_api.py:caller_of": {"body['messages']"},
     "app_key_api.py:check_request_shape": {"body.get('messages')"},
@@ -76,7 +83,7 @@ MADE_UP_QUESTIONS = {
     "model_checks.py:ask": {"question.messages"},
 }
 KNOWN = {**THE_STORE, **STAYS_WITH_THE_PERSON, **READ_AGAIN_BESIDE_THE_GATE, **SENT_BY_AN_APP, **AFTER_THE_GATE,
-         **MADE_UP_QUESTIONS}
+         **MADE_UP_QUESTIONS, **ONLY_LOOKED_THROUGH_FOR_FILE_IDS}
 
 
 def _called(node: ast.AST) -> str:

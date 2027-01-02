@@ -10,7 +10,7 @@ const STATE_AT = 0;
 const START_TIME_AT = 19;
 
 async function runQuietly(file, args) {
-  const { stdout } = await promisify(execFile)(file, args, { env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' }, timeout: ASK_MS, windowsHide: true });
+  const { stdout } = await promisify(execFile)(file, args, { cwd: path.dirname(file), env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' }, timeout: ASK_MS, windowsHide: true });
   return stdout;
 }
 

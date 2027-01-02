@@ -68,9 +68,10 @@ def _places_counted(number: int, times_said: int) -> list[str]:
 
 class MarkedChat:
 
-    def __init__(self, store: WithheldStore, chat_id: str = ""):
+    def __init__(self, store: WithheldStore, chat_id: str = "", is_only_read: bool = False):
         self._store = store
         self._chat_id = chat_id
+        self._is_only_read = is_only_read
 
     def require_readable_marks(self) -> None:
         if self._chat_id:
@@ -113,10 +114,12 @@ class MarkedChat:
             self._store.withhold(copied_chat_id, copied[index][0], plugins[marks[0]])
 
     def withhold(self, messages: list[dict], index: int, refusal: Refusal) -> None:
-        if self._chat_id and refusal.plugin_id:
+        if self._chat_id and refusal.plugin_id and not self._is_only_read:
             self._store.withhold(self._chat_id, self._marks_in(messages)[index][0], refusal.plugin_id)
 
     def release(self, messages: list[dict], index: int) -> None:
+        if self._is_only_read:
+            return
         for mark in self._held_marks_in(messages).get(index, []):
             self._store.release(self._chat_id, mark)
 

@@ -21,7 +21,7 @@ function chatPage(messages, putAnswer = { ok: true, kept_answers: [] }) {
   const page = {
     messages, currentSessionId: 'c1', removedAnswers: new Set(), puts: [], printed: [], redrawn: 0,
     localStorage: { setItem: nothing, removeItem: nothing }, els: { output: {} }, prefs: {}, window: {}, performance,
-    leavingPage: false, activeSpeaker: null, currentModel: () => null, isTemporaryChat: () => false,
+    leavingPage: false, activeSpeaker: null, currentModel: () => null, isTemporaryChat: () => false, temporaryChatField: () => ({}),
     sideChat: null, toolsSwitchedOnHere: new Set(), currentProjectId: () => '',
     currentChatControls: () => ({}), refreshSidebar: nothing, onChatChanged: nothing, takePendingFolderId: () => '', chosenFolderId: () => '',
     rerenderAll: () => { page.redrawn += 1; }, rerenderInPlace: () => { page.redrawn += 1; }, addKeptAnswers: logic.addKeptAnswers,

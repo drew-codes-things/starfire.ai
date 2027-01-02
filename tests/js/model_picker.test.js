@@ -31,7 +31,7 @@ function fakeElement() {
     get: () => [...classes].join(' '),
     set: value => { classes.clear(); String(value).split(/\s+/).filter(Boolean).forEach(name => classes.add(name)); },
   });
-  Object.defineProperty(element, 'innerHTML', { get: () => '', set: () => { element.children = []; } });
+  Object.defineProperty(element, 'innerHTML', { get: () => '', set: value => { element.children = []; element.html = value; } });
   return element;
 }
 
@@ -121,4 +121,13 @@ test('an older model list answer never overwrites a newer one', async () => {
   answers[0]({ models: ONLINE, auto_everyday: null });
   await older;
   assert.equal(vm.runInContext('models', context).find(m => m.id === 'beta').offline, true);
+});
+
+test('the list says in words which model only gets the careful tools', () => {
+  const { context } = loadPicker();
+  const option = model => context.modelMenuOption({ ...ONLINE[0], ...model }, null);
+  const careful = option({ careful: true });
+  assert.match(careful.html, /alpha<\/span><span class="model-option-mark">careful<span class="sr-only">: only looks things up, changes wait for approval<\/span><\/span>/);
+  assert.equal(careful.title, 'careful: only looks things up, changes wait for approval');
+  for (const model of [{}, { careful: false }, { careful: true, offline: true }]) assert.doesNotMatch(option(model).html, /careful/);
 });

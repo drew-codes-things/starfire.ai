@@ -2,6 +2,9 @@
 
 const MODEL_HEALTH_REFRESH_MS = 60000;
 
+const CAREFUL_WORD = 'careful';
+const CAREFUL_MEANING = ': only looks things up, changes wait for approval';
+
 function modelKey(m) { return m.endpoint_id + '\u0000' + m.id; }
 
 function modelOptionMeta(m) {
@@ -144,14 +147,20 @@ function renderModelPicker() {
   if (!$('modelMenu').hidden) renderModelMenu();
 }
 
+function carefulMark() {
+  return `<span class="model-option-mark">${CAREFUL_WORD}<span class="sr-only">${CAREFUL_MEANING}</span></span>`;
+}
+
 function modelMenuOption(m, current) {
   const li = document.createElement('li');
   const down = isOfflineModel(m);
   li.className = 'model-option' + (isAutoModel(m) ? ' auto-option' : '') + (down ? ' offline' : '') + (current && modelKey(current) === modelKey(m) ? ' selected' : '');
   li.setAttribute('role', 'option');
   li.dataset.key = modelKey(m);
+  const isCareful = m.careful === true && !down;
   const shownName = down ? modelDisplayName(m) : modelPickerText(m);
-  li.innerHTML = `<span class="model-option-name">${escapeHtml(shownName)}</span><span class="model-option-meta">${escapeHtml(modelOptionMeta(m))}</span>`;
+  if (isCareful) li.title = CAREFUL_WORD + CAREFUL_MEANING;
+  li.innerHTML = `<span class="model-option-name">${escapeHtml(shownName)}</span>${isCareful ? carefulMark() : ''}<span class="model-option-meta">${escapeHtml(modelOptionMeta(m))}</span>`;
   if (down) {
     li.setAttribute('aria-disabled', 'true');
     li.title = offlineTooltip(m, Date.now() / 1000);

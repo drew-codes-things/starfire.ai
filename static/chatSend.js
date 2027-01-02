@@ -264,6 +264,8 @@ async function sendWhileBusy(text, model, extra) {
     memory_commands: !isTemporaryChat(),
     project_id: currentProjectId(),
     ...switchedOnToolsField(toolsSwitchedOnHere),
+    ...temporaryChatField(),
+    ...(chat.isTemporary && extra.attachments ? { temporary_attachments: extra.attachments.map(a => a.id) } : {}),
   };
   await persistSession(chat);
   if (turn.stopped) return endTurnStoppedBeforeReply(model, chat);
@@ -424,6 +426,18 @@ function leaveRunningReply() {
   hideArtyWait();
 }
 
+function leaveOutGoneFiles(chat, ids) {
+  const names = [];
+  for (const message of [...(chat.sideChat ? chat.sideChat.mainMessages : []), ...chat.messages]) {
+    const gone = (message.attachments || []).filter(a => ids.includes(a.id));
+    if (!gone.length) continue;
+    names.push(...gone.map(a => a.name));
+    message.attachments = message.attachments.filter(a => !gone.includes(a));
+    message.files = [...new Set([...(message.files || []), ...gone.map(a => a.name)])];
+  }
+  if (names.length && isShown(chat)) printLine(goneFilesNote([...new Set(names)]), 'info');
+}
+
 const EVENTS_FOR_A_SHOWN_CHAT = ['question', 'question_closed', 'tool_start', 'tool_result', 'shell_pending', 'screen_request',
   'browser_request', 'control_request'];
 
@@ -470,7 +484,9 @@ async function streamReply({ turn, chat = openChat(), model, aiIdx, startsNewCha
   const onEvent = obj => {
     if (turn.stopped) return;
     if (!isShown(chat) && EVENTS_FOR_A_SHOWN_CHAT.some(name => obj[name])) return;
-    if (obj.done) {
+    if (obj.files_gone) {
+      leaveOutGoneFiles(chat, obj.files_gone);
+    } else if (obj.done) {
       sawDone = true;
     } else if (obj.stopped) {
       stoppedElsewhere = true;
@@ -703,6 +719,7 @@ async function continueResponse(idx) {
         options: chatOptions(),
         project_id: currentProjectId(),
         source_session_id: sourceSessionId(),
+        ...temporaryChatField(),
       }),
     });
     if (!r.ok) {
@@ -712,6 +729,7 @@ async function continueResponse(idx) {
       if (obj.error) { streamError = failedReply(obj); return; }
       if (obj.usage) noteRoundUsage(continueMeter, obj.usage);
       if (obj.plugins) plugins = obj.plugins;
+      if (obj.files_gone) leaveOutGoneFiles(chat, obj.files_gone);
       if (!obj.delta) return;
       noteText(continueMeter, obj.delta.length, performance.now());
       if (isShown(chat)) liveChatStats.follow(continueMeter);
@@ -785,6 +803,7 @@ function downloadChatAs(format, chat) {
 function clearChat() {
   leaveRunningReply();
   discardSideChat();
+  endTemporaryChat('chat');
   takePendingFolderId();
   toolsSwitchedOnHere.clear();
   messages = [];
@@ -814,6 +833,7 @@ function enterSideChat() {
   messages = [];
   currentSessionId = null;
   $('sideBanner').hidden = false;
+  setWhetherTypedTextComesBack();
   rerenderAll();
   closePreview();
 }
@@ -827,6 +847,8 @@ function startSideChat(question, overrideModel, extra) {
 function discardSideChat() {
   sideChat = null;
   $('sideBanner').hidden = true;
+  endTemporaryChat('side');
+  setWhetherTypedTextComesBack();
 }
 
 function leaveSideChat() {
@@ -971,6 +993,7 @@ async function openSession(id) {
     currentSessionId = id;
     try { localStorage.setItem('sf_current_session', id); } catch (_) {}
     discardSideChat();
+    endTemporaryChat('chat');
     toolsSwitchedOnHere.clear();
     messages = session.messages || [];
     showSessionControls(session);

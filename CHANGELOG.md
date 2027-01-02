@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Changed
+- **Steps in a folder or through an app key** no longer count as replies of their own: a request that carries on a reply starfire
+  just gave is part of it. A short limit is waited out and told in the chat, a daily limit says when it goes on. Two answers after
+  one another stand apart, and the line **Thought for 12s** no longer gets a red ring. See [the API](docs/remote-ai-to-starfire.md).
 - **No more "calling" and "done" lines** in chats: the line above the reply and its Summary say it. The line counts steps that
   did not work, and the Summary gives the reason while the reply is on the page. See [the steps of a reply](docs/chat.md#the-steps-of-a-reply).
 - **The Summary of a reply** is a timeline: a mark for each step on a thin line, results and seconds beside its name, pages as cards that
@@ -135,6 +138,15 @@
   chats and other accounts' thumbs never are.
 
 ### Fixed
+- **Temporary and side chats leave nothing behind unasked**: attached pictures, audio and video and files made by tools go when the
+  chat is closed, or a day after its last message when the page vanished, unless a saved chat, note or channel uses them. An attached PDF is read without joining Knowledge. A tool asks before
+  it changes memory, notes or tasks. The server's log and the `model.error` webhook leave out what a model server said, a side chat adds no
+  plugin marks to its main chat, and the browser does not bring back typed words. See
+  [what stays](docs/chat.md#temporary-and-side-chats).
+- **A file that is no longer kept** does not stop a chat: the reply says once which file is gone, leaves it out and goes on.
+- **The list of models** says **careful** beside a model that only gets the careful tools.
+- **The steps of a reply** count one step that failed once when the reply ended inside it.
+- **Search servers** that answer with a huge list no longer hold the search up: a thousand entries are looked at.
 - **Temporary chats are never kept in the browser**: after a reload such a chat came back as an ordinary one, and the next message saved
   it to the history. A chat left behind by an older version is removed once.
 - **Web search** no longer says "no results found" when the search site refuses starfire, wants a check that a person is there or

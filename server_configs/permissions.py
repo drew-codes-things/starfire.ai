@@ -103,9 +103,9 @@ ROUTES_BY_NEED = {
     (MODELS_API,): ("GET /v1/models", "POST /v1/chat/completions"),
     (CHAT,): (
         "GET /api/models", "POST /api/warm", "POST /api/speak", "GET /api/mcp/repository", "GET /api/mcp/servers",
-        "GET /api/mcp/sign-in-services", "POST /api/attachments", "GET /api/attachments/{attachment_id}",
+        "GET /api/mcp/sign-in-services", "POST /api/attachments", "POST /api/documents/read", "GET /api/attachments/{attachment_id}",
         "POST /api/chat_stream", "GET /api/chat/replies/{run_id}/events", "POST /api/chat/replies/{run_id}/stop",
-        "POST /api/chat/turns/{turn_id}/stop", "POST /api/quick-complete", "POST /api/code-check",
+        "POST /api/chat/turns/{turn_id}/stop", "DELETE /api/chat/temporary/{chat}", "POST /api/quick-complete", "POST /api/code-check",
         "GET /api/model-capabilities", "GET /api/model-choice", "PUT /api/model-choice", "GET /api/approval-policy",
         "GET /api/artybox", "POST /api/artybox/chat",
         "GET /api/pending-shell", "POST /api/pending-shell/{pending_id}/approve",

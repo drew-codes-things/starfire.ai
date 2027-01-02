@@ -83,6 +83,7 @@ test('starfire is asked with the signed-in session, never following a redirect',
   const models = createStarfireModels({ getAddress: () => ADDRESS, session: { fetch: async (url, options) => { asked.push([url, options]); return Response.json({ local: true, model: 'little-model' }); } } });
   assert.equal((await models.describeModel(CHOICE)).local, true);
   await models.complete({ a: 1 });
+  await models.complete({ a: 1 }, undefined, 'reply-1');
   assert.equal(asked[0][0], `${ADDRESS}/api/desktop-files/model?endpoint_id=home&model=little-model`);
   assert.equal(asked[1][0], `${ADDRESS}/api/desktop-files/chat/completions`);
   for (const [, options] of asked) {
@@ -90,6 +91,7 @@ test('starfire is asked with the signed-in session, never following a redirect',
     assert.equal(options.credentials, 'include');
     assert.equal(options.headers['X-Starfire-Client'], '1');
   }
+  assert.deepEqual(asked.map(([, options]) => options.headers['X-Starfire-Carries-On']), [undefined, undefined, 'reply-1']);
 });
 
 test('a server that does not say where the model runs is never taken as local', async () => {

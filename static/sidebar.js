@@ -4,6 +4,47 @@ const tempChatToggle = $('tempChatToggle');
 
 function isTemporaryChat() { return tempChatToggle.checked || isSideChatOpen(); }
 
+const temporaryChatIds = { chat: '', side: '' };
+
+function temporaryChatId() {
+  if (!isTemporaryChat()) return '';
+  const kind = isSideChatOpen() ? 'side' : 'chat';
+  temporaryChatIds[kind] = temporaryChatIds[kind] || newTurnId(crypto);
+  return temporaryChatIds[kind];
+}
+
+function temporaryChatField() {
+  const id = temporaryChatId();
+  return id ? { temporary_chat: id } : {};
+}
+
+function isTemporaryChatOpen(id) {
+  return Object.values(temporaryChatIds).includes(id);
+}
+
+function removeFilesOfTemporaryChat(id) {
+  fetch(`/api/chat/temporary/${id}`, { method: 'DELETE', keepalive: true })
+    .catch(e => console.warn('starfire.ai: the files of a temporary chat go within a day', e));
+}
+
+function endTemporaryChat(kind) {
+  const id = temporaryChatIds[kind];
+  if (!id) return;
+  temporaryChatIds[kind] = '';
+  dropAttachmentsOfTemporaryChat(id);
+  removeFilesOfTemporaryChat(id);
+}
+
+function setWhetherTypedTextComesBack() {
+  els.input.autocomplete = isTemporaryChat() ? 'off' : '';
+}
+
+window.addEventListener('pagehide', event => {
+  if (event.persisted) return;
+  endTemporaryChat('side');
+  endTemporaryChat('chat');
+});
+
 tempChatToggle.addEventListener('change', () => {
   $('tempBanner').hidden = !tempChatToggle.checked;
   clearChat();

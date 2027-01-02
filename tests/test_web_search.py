@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(ROOT, "server_configs"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import builtin_tools
+import capped_replies
 import citations
 import deep_research
 import search_server
@@ -241,6 +242,41 @@ def test_of_twenty_thousand_results_only_the_wanted_ones_are_cleaned(outside, mo
     with answers_within(0.5):
         assert len(asyncio.run(web_search.ask_the_search_server(SERVER, "x", 5))) == 5
     assert len(cleaned) == 10
+
+
+def test_a_list_of_empty_entries_is_looked_through_only_to_a_limit(outside, monkeypatch):
+    looked_at = []
+    real = web_search._result_of_the_server
+    monkeypatch.setattr(web_search, "_result_of_the_server", lambda found: looked_at.append(1) or real(found))
+    monkeypatch.setattr(capped_replies, "memory_for_values", lambda text, enough: pytest.fail("the values were counted"))
+    outside.answers["server"] = server_list(*[{}] * (web_search.MAX_ENTRIES_LOOKED_AT - 1), FOUND, *[{}] * 400_000)
+    assert [each["url"] for each in asyncio.run(web_search.ask_the_search_server(SERVER, "x", 5))] == [FOUND["url"]]
+    assert len(looked_at) == web_search.MAX_ENTRIES_LOOKED_AT
+
+
+def test_a_result_of_the_site_ends_where_the_next_one_starts(outside):
+    without_words = RESULT_START + "First</a>"
+    outside.answers["site"] = httpx.Response(200, text=without_words + RESULT)
+    found = asyncio.run(web_search.ask_the_search_site("x", 5))
+    assert [(each["title"], each["snippet"]) for each in found] == [("First", ""), ("Site", "words")]
+
+
+def test_the_last_result_of_the_site_is_read_to_the_last_sign_of_the_page(outside):
+    outside.answers["site"] = httpx.Response(200, text=RESULT_START + "Last</a>")
+    assert [each["title"] for each in asyncio.run(web_search.ask_the_search_site("x", 5))] == ["Last"]
+
+
+def test_a_result_of_the_site_is_read_only_to_its_limit(outside):
+    far_away = "x" * web_search.MAX_RESULT_CHARS + '<a class="result__snippet">words</a>'
+    outside.answers["site"] = httpx.Response(200, text=RESULT_START + "Far</a>" + far_away)
+    [found] = asyncio.run(web_search.ask_the_search_site("x", 5))
+    assert (found["title"], found["snippet"]) == ("Far", "")
+
+
+@pytest.mark.parametrize("broken", ['<a rel="nofollow" class="result__a" href="">No link</a>', RESULT_START + "No end"])
+def test_a_result_of_the_site_without_a_link_or_an_end_is_left_out(outside, broken):
+    outside.answers["site"] = httpx.Response(200, text=broken + RESULT)
+    assert [each["title"] for each in asyncio.run(web_search.ask_the_search_site("x", 5))] == ["Site"]
 
 
 def test_a_result_whose_link_is_too_long_is_left_out_and_never_points_elsewhere(outside):

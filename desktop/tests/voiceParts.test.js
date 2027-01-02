@@ -4,12 +4,15 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { createVoiceParts, partsFor } = require('../src/voiceParts');
+const { execFileSync } = require('node:child_process');
 const { Readable } = require('node:stream');
+const { setTimeout: delay } = require('node:timers/promises');
+const { Worker } = require('node:worker_threads');
 const zlib = require('node:zlib');
 const { unpackTar } = require('../src/tarReader');
 const { entryFor, sha256Of, tarball } = require('./fixtures/tarball');
 const { scratchFolder, until } = require('./fixtures/artyRig');
-const { areFilesUnchanged, describeFiles } = require('../src/partsCheck');
+const { allEnded, areFilesUnchanged, describeFiles } = require('../src/partsCheck');
 
 const PROGRAM = { name: 'bin/arty', content: 'made up program', mode: 0o755 };
 const PLENTY = async () => 1e12;
@@ -199,6 +202,7 @@ test('a program that was changed after it was installed is not started and has t
 
 const SCRIPT = { name: 'server/parts.py', content: 'print("one")' };
 const LIBRARY = { name: 'lib/voice.so', content: 'library one' };
+const OTHERS = [{ name: 'server/other.py', content: 'print("six")' }, { name: 'lib/other.so', content: 'library six' }];
 const CHECKS = { 'every file by its checksum': undefined, 'libraries by size and time': 0 };
 
 function changeInPlace(file, content) {
@@ -207,9 +211,18 @@ function changeInPlace(file, content) {
   fs.utimesSync(file, atime, mtime);
 }
 
+function changePlaces(one, other) {
+  fs.renameSync(one, `${one}.was`);
+  fs.renameSync(other, one);
+  fs.renameSync(`${one}.was`, other);
+}
+
 const CHANGES = {
   'a changed script': (at) => changeInPlace(at('server/parts.py'), 'print("two")'),
   'a changed library': (at) => changeInPlace(at('lib/voice.so'), 'library two'),
+  'a changed program': (at) => changeInPlace(at('bin/arty'), 'made up progrem'),
+  'two scripts that changed places': (at) => changePlaces(at('server/parts.py'), at('server/other.py')),
+  'two libraries that changed places': (at) => changePlaces(at('lib/voice.so'), at('lib/other.so')),
   'a library of another size': (at) => fs.appendFileSync(at('lib/voice.so'), 'x'),
   'a script beside the others': (at) => fs.writeFileSync(at('server/json.py'), ''),
   'a script in a new folder': (at) => { fs.mkdirSync(at('server/json')); fs.writeFileSync(at('server/json/__init__.py'), ''); },
@@ -220,7 +233,7 @@ const CHANGES = {
 for (const [how, fullCheckBytes] of Object.entries(CHECKS)) {
   for (const [what, change] of Object.entries(CHANGES)) {
     test(`with ${how}, ${what} is found before the start`, async (t) => {
-      const rig = await build(t, [PROGRAM, SCRIPT, LIBRARY], { options: { fullCheckBytes } });
+      const rig = await build(t, [PROGRAM, SCRIPT, LIBRARY, ...OTHERS], { options: { fullCheckBytes } });
       await rig.install();
       assert.deepEqual(await rig.files.checkedCommand(), rig.files.command());
       change((name) => path.join(rig.files.command().cwd, name), rig);
@@ -243,12 +256,147 @@ for (const [how, fullCheckBytes] of Object.entries(CHECKS)) {
   });
 }
 
-test('a script is read again although its size and times are the known ones, a library is not', async (t) => {
+test('a changed program is found although the list of files was changed with it', async (t) => {
+  const rig = await build(t, [PROGRAM]);
+  await rig.install();
+  const { program, cwd } = rig.files.command();
+  fs.writeFileSync(program, 'made up progrem');
+  const files = await describeFiles(cwd, { [PROGRAM.name]: sha256Of('made up progrem') });
+  fs.writeFileSync(`${rig.folder}.files.json`, JSON.stringify({ sha256: rig.parts.sha256, files }));
+  await assert.rejects(rig.files.checkedCommand(), /changed after it was installed/);
+});
+
+for (const [how, fullCheckBytes] of Object.entries(CHECKS)) {
+  test(`with ${how}, a link to the same content in place of a file is found before the start`, { skip: process.platform === 'win32' }, async (t) => {
+    for (const { name } of [PROGRAM, SCRIPT, LIBRARY]) {
+      const rig = await build(t, [PROGRAM, SCRIPT, LIBRARY], { options: { fullCheckBytes } });
+      await rig.install();
+      const file = path.join(rig.files.command().cwd, name);
+      fs.renameSync(file, path.join(rig.place, 'copy'));
+      fs.symlinkSync(path.join(rig.place, 'copy'), file);
+      await assert.rejects(rig.files.checkedCommand(), /changed after it was installed/, name);
+    }
+  });
+}
+
+test('a file larger than the piece that is read at once is read to its end', async (t) => {
   const folder = scratchFolder(t);
-  for (const [name, isUnchanged] of [['parts.py', false], ['voice.so', true]]) {
+  const content = 'x'.repeat(2.5 * 1024 * 1024);
+  fs.writeFileSync(path.join(folder, 'voice.so'), content);
+  const check = async (known) => areFilesUnchanged(folder, await describeFiles(folder, { 'voice.so': sha256Of(known) }), { program: 'voice.so' });
+  assert.equal(await check(content), true);
+  assert.equal(await check(`${content.slice(0, -1)}y`), false);
+});
+
+function onNextReader(t, work) {
+  process.once('worker', work);
+  t.after(() => process.off('worker', work));
+}
+
+test('a stop ends the check and a reader that is not done, and the parts stay installed', { timeout: 20000 }, async (t) => {
+  const rig = await build(t, [PROGRAM, SCRIPT, LIBRARY]);
+  await rig.install();
+  const stopper = new AbortController();
+  let reader = null;
+  t.after(() => reader?.terminate());
+  const withoutWork = t.mock.method(Worker.prototype, 'postMessage', () => {});
+  onNextReader(t, (started) => {
+    reader = started;
+    stopper.abort(new Error('switched off'));
+  });
+  await assert.rejects(rig.files.checkedCommand(stopper.signal), /switched off/);
+  assert.equal(reader.threadId, -1);
+  withoutWork.mock.restore();
+  assert.equal(rig.files.isInstalled(), true);
+  await assert.rejects(rig.files.checkedCommand(stopper.signal), /switched off/);
+  assert.deepEqual(await rig.files.checkedCommand(), rig.files.command());
+});
+
+function readersThatEndOneByOne(t) {
+  const readers = [];
+  const note = (reader) => readers.push(reader);
+  process.on('worker', note);
+  t.after(() => process.off('worker', note));
+  const end = Worker.prototype.terminate;
+  t.mock.method(Worker.prototype, 'postMessage', () => {});
+  t.mock.method(Worker.prototype, 'terminate', async function endInTurn() {
+    await delay(readers.indexOf(this) * 50);
+    return end.call(this);
+  });
+  return readers;
+}
+
+async function stopWithReaders(readers, count, check) {
+  const stopper = new AbortController();
+  const checking = assert.rejects(check(stopper.signal), /switched off/);
+  await until(() => readers.length === count, 'all readers were started');
+  stopper.abort(new Error('switched off'));
+  await checking;
+  assert.deepEqual(readers.map(({ threadId }) => threadId), readers.map(() => -1));
+}
+
+test('a stopped check of many files ends only when every reader is gone', { timeout: 20000 }, async (t) => {
+  const folder = scratchFolder(t);
+  const names = Array.from({ length: 150 }, (unused, index) => `part${index}.py`);
+  names.forEach((name) => fs.writeFileSync(path.join(folder, name), name));
+  const files = await describeFiles(folder, Object.fromEntries(names.map((name) => [name, sha256Of(name)])));
+  await stopWithReaders(readersThatEndOneByOne(t), 3, (signal) => areFilesUnchanged(folder, files, { signal }));
+});
+
+test('a reader that hangs on a blocked file holds a stop up for a moment only', { timeout: 20000 }, async () => {
+  const blocked = new Promise(() => {});
+  const startedAt = Date.now();
+  await assert.rejects(allEnded([blocked, Promise.reject(new Error('switched off'))], 100), /switched off/);
+  assert.ok(Date.now() - startedAt < 2000);
+});
+
+test('of two failures the first one is told', async () => {
+  const late = delay(30).then(() => { throw new Error('the later one'); });
+  await assert.rejects(allEnded([late, Promise.reject(new Error('the first one'))]), /the first one/);
+});
+
+test('works that all end give their results in order', async () => {
+  assert.deepEqual(await allEnded([delay(20, 'slow'), Promise.resolve('quick')]), ['slow', 'quick']);
+});
+
+test('a stopped check ends only when the readers of the program and of the models are gone', { timeout: 20000 }, async (t) => {
+  const rig = await buildWithModels(t);
+  await rig.install();
+  await stopWithReaders(readersThatEndOneByOne(t), 2, rig.files.checkedCommand);
+});
+
+test('a reader that ends before its work is done does not count as a passed check', async (t) => {
+  const rig = await build(t, [PROGRAM, SCRIPT, LIBRARY]);
+  await rig.install();
+  onNextReader(t, (reader) => reader.terminate());
+  await assert.rejects(rig.files.checkedCommand(), /ended too early/);
+  assert.equal(rig.files.isInstalled(), true);
+});
+
+function readsDuringCheck(rig) {
+  const log = path.join(rig.place, 'reads');
+  const script = `require(${JSON.stringify(require.resolve('../src/voiceParts'))}).createVoiceParts(${JSON.stringify({ folder: rig.folder, parts: rig.parts, fullCheckBytes: 0 })}).checkedCommand()`;
+  execFileSync(process.execPath, ['--require', path.join(__dirname, 'fixtures', 'countReads.js'), '-e', script], { env: { ...process.env, READS_LOG: log } });
+  const installed = `${rig.files.command().cwd}${path.sep}`;
+  return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter(({ file }) => file.startsWith(installed))
+    .map((read) => ({ ...read, file: read.file.slice(installed.length).split(path.sep).join('/') }));
+}
+
+test('a check opens the program and each script once, reads each in one go off the main thread, and opens no known library', async (t) => {
+  const scripts = Array.from({ length: 200 }, (unused, index) => ({ name: `server/part${index}.py`, content: `print(${index})` }));
+  const rig = await build(t, [PROGRAM, LIBRARY, ...scripts]);
+  await rig.install();
+  const reads = readsDuringCheck(rig);
+  assert.deepEqual(reads.map(({ file }) => file).sort(), [PROGRAM, ...scripts].map(({ name }) => name).sort());
+  assert.deepEqual(reads.filter(({ times, isMainThread }) => times !== 1 || isMainThread), []);
+});
+
+test('the program and a script are read again although their size and times are the known ones, a library is not', async (t) => {
+  const folder = scratchFolder(t);
+  for (const [name, isUnchanged] of [['arty', false], ['parts.py', false], ['voice.so', true]]) {
     fs.writeFileSync(path.join(folder, name), 'print("two")');
     const files = await describeFiles(folder, { [name]: sha256Of('print("one")') });
-    assert.equal(await areFilesUnchanged(folder, files, { program: 'bin/arty', fullCheckBytes: 0 }), isUnchanged, name);
+    assert.equal(await areFilesUnchanged(folder, files, { program: 'arty', fullCheckBytes: 0 }), isUnchanged, name);
     fs.rmSync(path.join(folder, name));
   }
 });

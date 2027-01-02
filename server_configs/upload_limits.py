@@ -10,6 +10,7 @@ KIB = 1024
 MIB = 1024 * 1024
 ATTACHMENT_BODY_MB = 301
 DOCUMENT_PATH = "/api/documents"
+DOCUMENT_READ_PATH = "/api/documents/read"
 ATTACHMENT_PATH = "/api/attachments"
 RESTORE_PATH = "/api/restore"
 CHAT_IMPORT_PATH = "/api/chat/sessions/import"
@@ -47,6 +48,7 @@ def too_large(what: str, limit_bytes: int) -> HTTPException:
 def body_caps(settings) -> dict[str, int]:
     return {
         DOCUMENT_PATH: (settings.max_document_mb + 1) * MIB,
+        DOCUMENT_READ_PATH: (settings.max_document_mb + 1) * MIB,
         ATTACHMENT_PATH: ATTACHMENT_BODY_MB * MIB,
         RESTORE_PATH: (settings.max_restore_mb + 1) * MIB,
     }

@@ -7,15 +7,17 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from urllib.parse import quote
 
 import httpx
 
-from atomic_io import atomic_write_json, make_folder, open_new_file
+from atomic_io import atomic_write_json, holds_file_lock, lock_for, make_folder, open_new_file
 from capped_replies import asked_with_a_cap
 from providers import _detect_provider, build_headers, build_models_url
 from remote_text import with_ordinary_encoding
+from temporary_files import KEEP_TEMPORARY_SECONDS, ids_something_kept_names, is_a_number, remove_unless_kept
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,18 @@ class Attachment:
     size: int
     created: float
     remote_ids: dict = field(default_factory=dict)
+    temporary_chat: str = ""
+    used: float = 0
+
+    def as_record(self) -> dict:
+        record = asdict(self)
+        if not self.temporary_chat:
+            del record["temporary_chat"], record["used"]
+        return record
+
+    def is_sound(self, expected_id: str) -> bool:
+        return self.id == expected_id and isinstance(self.temporary_chat, str) \
+            and is_a_number(self.created) and is_a_number(self.used)
 
     def public(self) -> dict:
         return {"id": self.id, "name": self.name, "mime": self.mime, "kind": self.kind, "size": self.size}
@@ -77,6 +91,7 @@ def safe_name(name: str) -> str:
 class AttachmentStore:
 
     def __init__(self, data_dir: str):
+        self.data_dir = data_dir
         self.root = os.path.join(data_dir, "attachments")
         make_folder(self.root)
 
@@ -89,13 +104,14 @@ class AttachmentStore:
     def used_bytes(self) -> int:
         return sum(entry.stat().st_size for entry in os.scandir(self.root) if entry.is_file())
 
-    async def save(self, name: str, mime: str, chunks, room_bytes: int | None = None) -> Attachment:
+    async def save(self, name: str, mime: str, chunks, room_bytes: int | None = None,
+                   temporary_chat: str = "") -> Attachment:
         kind = kind_of(mime)
         if not kind:
             raise AttachmentError(f"{mime or 'this file type'} can't be attached - use PNG, JPEG, GIF or WebP "
                                   "images, audio or video")
         attachment = Attachment(id=uuid.uuid4().hex, name=safe_name(name), mime=mime.lower(), kind=kind,
-                                size=0, created=time.time())
+                                size=0, created=time.time(), temporary_chat=temporary_chat)
         data_path, meta_path = self._paths(attachment.id)
         limit = MAX_BYTES[kind]
         try:
@@ -115,7 +131,7 @@ class AttachmentStore:
         if not attachment.size:
             os.remove(data_path)
             raise AttachmentError(f"{attachment.name} is empty")
-        atomic_write_json(meta_path, asdict(attachment))
+        atomic_write_json(meta_path, attachment.as_record())
         return attachment
 
     def get(self, attachment_id: str) -> Attachment:
@@ -132,32 +148,104 @@ class AttachmentStore:
         with open(self.data_path(attachment.id), "rb") as f:
             return f.read()
 
+    def _save_record(self, attachment: Attachment) -> None:
+        atomic_write_json(self._paths(attachment.id)[1], attachment.as_record())
+
+    @holds_file_lock("root")
     def remember_remote_id(self, attachment: Attachment, base_url: str, remote_id: str) -> None:
         attachment.remote_ids[base_url] = {"id": remote_id, "at": time.time()}
-        atomic_write_json(self._paths(attachment.id)[1], asdict(attachment))
+        current = self.get(attachment.id)
+        current.remote_ids = attachment.remote_ids
+        self._save_record(current)
+
+    def is_gone(self, attachment_id: str) -> bool:
+        return not all(os.path.exists(path) for path in self._paths(attachment_id))
 
     def remove(self, attachment_id: str) -> None:
         for path in self._paths(attachment_id):
             if os.path.exists(path):
                 os.remove(path)
 
-    def prune(self, now: float | None = None) -> int:
-        now = now or time.time()
-        removed = 0
+    def give_to_temporary_chat(self, attachment_id: str, chat: str) -> None:
+        if self.get(attachment_id).temporary_chat == chat:
+            return
+        searched = {}
+        if ids_something_kept_names(self.data_dir, {attachment_id}, searched):
+            return
+        with lock_for(self.root):
+            if ids_something_kept_names(self.data_dir, {attachment_id}, searched):
+                return
+            attachment = self.get(attachment_id)
+            attachment.temporary_chat = chat
+            self._save_record(attachment)
+
+    @holds_file_lock("root")
+    def keep(self, ids: set[str]) -> None:
+        for attachment_id in ids:
+            if not ID_RE.match(attachment_id) or self.is_gone(attachment_id):
+                continue
+            try:
+                attachment = self.get(attachment_id)
+            except (ValueError, TypeError) as error:
+                logger.warning("could not read attachment %s, so its mark stays: %s", attachment_id, error)
+                continue
+            if attachment.temporary_chat:
+                attachment.temporary_chat = ""
+                self._save_record(attachment)
+
+    @holds_file_lock("root")
+    def note_use(self, chat: str, ids: set[str], now: float) -> None:
+        for attachment in self._readable():
+            if attachment.temporary_chat and (attachment.temporary_chat == chat or attachment.id in ids):
+                attachment.used = now
+                self._save_record(attachment)
+
+    def _readable(self) -> list[Attachment]:
+        found = []
         for entry in os.listdir(self.root):
             if not entry.endswith(".json"):
                 continue
             attachment_id = entry[:-5]
             try:
                 attachment = self.get(attachment_id)
+                if not attachment.is_sound(attachment_id):
+                    raise ValueError("its record is damaged")
+                found.append(attachment)
             except (AttachmentError, ValueError, OSError, TypeError) as error:
                 logger.warning("could not read attachment %s while pruning, so it is kept: %s", attachment_id, error)
-                continue
-            if now - attachment.created < KEEP_SECONDS:
-                continue
-            self.remove(attachment_id)
-            removed += 1
-        return removed
+        return found
+
+    def _remove_all(self, over: list[Attachment]) -> int:
+        for attachment in over:
+            self.remove(attachment.id)
+        return len(over)
+
+    def _remove_temporary(self, is_over: Callable[[Attachment], bool]) -> int:
+        def marked() -> list[Attachment]:
+            return [attachment for attachment in self._readable() if attachment.temporary_chat and is_over(attachment)]
+        return remove_unless_kept(self.data_dir, lock_for(self.root), marked, self.keep, self._remove_all)
+
+    def end_temporary_chat(self, chat: str) -> int:
+        return self._remove_temporary(lambda attachment: attachment.temporary_chat == chat)
+
+    def prune_temporary(self, now: float) -> int:
+        return self._remove_temporary(
+            lambda attachment: now - max(attachment.created, attachment.used) >= KEEP_TEMPORARY_SECONDS)
+
+    def prune(self, now: float | None = None) -> int:
+        now = now or time.time()
+        return self._remove_all([attachment for attachment in self._readable()
+                                 if not attachment.temporary_chat and now - attachment.created >= KEEP_SECONDS])
+
+
+def without_gone_files(messages: list[dict], store: AttachmentStore) -> tuple[list[dict], list[str]]:
+    gone = [attachment_id for attachment_id in dict.fromkeys(
+        attachment_id for message in messages for attachment_id in message.get("attachments") or [])
+        if store.is_gone(attachment_id)]
+    if not gone:
+        return messages, []
+    return [{**message, "attachments": [kept for kept in message["attachments"] if kept not in gone]}
+            if message.get("attachments") else message for message in messages], gone
 
 
 def files_url(base_url: str) -> str:

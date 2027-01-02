@@ -48,6 +48,7 @@ def split_into_chunks(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CH
     return chunks
 
 MAX_PDF_PAGES = 2000
+NO_TEXT_IN_THE_FILE = "no extractable text in this file"
 
 def is_pdf(filename: str) -> bool:
     return os.path.splitext(filename)[1].lower() == ".pdf"
@@ -210,7 +211,7 @@ class DocumentStore:
         page_starts = [sum(len(page) + 2 for page in pages[:i]) for i in range(len(pages))]
         pieces = split_into_chunks(text)
         if not pieces:
-            raise ValueError("no extractable text in this file")
+            raise ValueError(NO_TEXT_IN_THE_FILE)
 
         from datetime import datetime, timezone
         data = self._load_raw()

@@ -182,15 +182,18 @@ class StepLog:
         self._done_label = raw["done_label"]
         self._tool = self._add({"kind": raw["kind"], "label": raw["label"], "detail": raw["detail"], "state": RUNNING})
 
+    def _end_notes(self, has_failed: bool) -> None:
+        for note in self._notes.values():
+            self._close(note, FAILED if has_failed else DONE)
+            if has_failed:
+                note[reply_steps.UNWORKED_FIELD] = 0
+
     def finish_tool(self, name: str, result: str) -> None:
         if not self._tool:
             return
         state, label = _edit_outcome(result) if name == EDIT_TOOL else ("", "")
         state = state or _state_of(name, result)
-        for note in self._notes.values():
-            self._close(note, FAILED if state != DONE else DONE)
-            if state != DONE:
-                note[reply_steps.UNWORKED_FIELD] = 0
+        self._end_notes(has_failed=state != DONE)
         if state == DONE:
             self._tool["label"] = label or self._done_label
             if result in NOTHING_FOUND:
@@ -234,6 +237,7 @@ class StepLog:
                 return None
             held = self._arty[number] = self._add({})
         kept = {"id": held["id"]}
+        step.pop(reply_steps.UNWORKED_FIELD, None)
         held.clear()
         held.update(kept, **{**step, "start_ms": step["start_ms"] + self._round_started})
         return held
@@ -259,6 +263,8 @@ class StepLog:
 
     def finish(self, failed: bool) -> None:
         self._close(self._own, FAILED if failed else DONE)
+        if failed and self._tool and self._tool["state"] in OPEN_STATES:
+            self._end_notes(has_failed=True)
         for step in self._steps:
             self._close(step, FAILED if failed else STOPPED)
 

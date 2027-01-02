@@ -17,6 +17,7 @@ import citations
 import reply_steps
 import step_notes
 import web_search
+import work_scope
 from mcp_oauth import is_public_address
 from public_fetch import public_only_client
 from remote_text import piecewise_encoding
@@ -111,7 +112,7 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
     try:
         page, _ = await _read_page(client, url)
     except UNREADABLE_PAGE as error:
-        logger.info("could not fetch a research source: %r", error)
+        logger.info("could not fetch a research source: %s", work_scope.words_for_the_log(repr(error)))
         return ""
     return page[:MAX_CHARS_PER_SOURCE]
 
@@ -155,7 +156,7 @@ async def page_status(url: str, passage: str) -> str:
     except UNREADABLE_PAGE as error:
         if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in GONE_STATUSES:
             return "gone"
-        logger.info("could not check a cited page: %r", error)
+        logger.info("could not check a cited page: %s", type(error).__name__)
         return "unreachable"
     if await asyncio.to_thread(_holds_passage, page, passage):
         return "same"

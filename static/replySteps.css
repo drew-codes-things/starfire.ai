@@ -14,8 +14,8 @@
   font-size: var(--fs-sm);
   cursor: pointer;
 }
-.steps-line:hover { background: var(--accent-tint); color: var(--text); }
-.steps-line:focus-visible { outline: 2px solid var(--focus); }
+.steps-line:hover { background: var(--hover); color: var(--text); }
+.steps-line:focus-visible { outline: 2px solid var(--text); }
 .steps-line.running .steps-words { animation: steps-pulse 1.6s ease-in-out infinite; }
 .steps-line.running .steps-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steps-seconds { flex: none; font-variant-numeric: tabular-nums; }

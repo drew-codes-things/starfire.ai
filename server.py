@@ -144,13 +144,14 @@ async def lifespan(app: FastAPI):
                 logger.info("account %s was not tidied: %s", user_id, error)
     pruned += tidy_channels()
     if pruned:
-        print(f"  starfire.ai  ->  removed {pruned} attachment(s) older than 30 days")
+        print(f"  starfire.ai  ->  removed {pruned} expired attachment(s)")
 
     webhook_sender.sender.start()
     scheduler_task = asyncio.create_task(routes.scheduler.run_loop())
     email_rule_task = asyncio.create_task(routes.email_rule_checker.run_loop())
     connection_check_task = asyncio.create_task(routes.connection_health.run_loop())
     model_check_task = asyncio.create_task(routes.checks.run_loop())
+    temporary_files_task = asyncio.create_task(routes.forget_old_temporary_files_hourly())
 
     yield
 
@@ -162,7 +163,8 @@ async def lifespan(app: FastAPI):
     connection_check_task.cancel()
     routes.checks.stop()
     model_check_task.cancel()
-    for task in (scheduler_task, email_rule_task, connection_check_task, model_check_task):
+    temporary_files_task.cancel()
+    for task in (scheduler_task, email_rule_task, connection_check_task, model_check_task, temporary_files_task):
         try:
             await task
         except asyncio.CancelledError:

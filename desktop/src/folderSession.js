@@ -129,8 +129,10 @@ function createFolderSession({
   function takeUpdate(session, update) {
     if (open !== session) return;
     if (update.sessionUpdate === 'agent_message_chunk' && update.content && typeof update.content.text === 'string') {
-      if (session.isAsking) emit({ kind: 'text', text: restoredText(update.content.text) });
-      else if (!session.isReady) session.notes.push(update.content.text);
+      if (session.isAsking) {
+        emit({ kind: 'text', text: restoredText(update.content.text), ...(session.startsAnswer ? { startsAnswer: true } : {}) });
+        session.startsAnswer = false;
+      } else if (!session.isReady) session.notes.push(update.content.text);
     } else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       showToolUpdate(session, update);
     } else if (update.sessionUpdate === 'plan' && Array.isArray(update.entries)) {
@@ -299,7 +301,7 @@ function createFolderSession({
     const session = {
       guard, choice, mode: MODES.ask, sentMode: MODES.ask, modelName: about.model, agreedOnline: new Set(about.isLocal ? [] : [onlineKey(choice, about)]),
       hasAllowRules: hasSavedAllowRules({ settingsFolder: helperSettingsFolder({ env, home, platform }), folder, platform }),
-      isAsking: false, isStopping: false, isReady: false, isClosed: false, isSandboxed: false, keepsMark: false, failure: '', notesProblem: '', openPrompts: 0, lastActivity: now(), notes: [], titles: new Map(),
+      isAsking: false, startsAnswer: false, isStopping: false, isReady: false, isClosed: false, isSandboxed: false, keepsMark: false, failure: '', notesProblem: '', openPrompts: 0, lastActivity: now(), notes: [], titles: new Map(),
       toldLeftOut: new Set(), runningTools: new Set(), allowedCommands: new Map(), allowedEdit: null, client: null, watch: null, stopTimer: null,
     };
     session.relay = createModelRelay({
@@ -311,6 +313,7 @@ function createFolderSession({
       getChoice: () => (open === session && session.isAsking && !session.isStopping ? session.choice : null),
       complete: starfire.complete,
       onActivity: () => { session.lastActivity = now(); },
+      onAnswer: () => { session.startsAnswer = true; },
       onToolsLeftOut: (level) => tellToolsLeftOut(session, level),
       onProblem: (text) => { if (open === session) emit({ kind: 'note', text: plainText(text) }); },
     });

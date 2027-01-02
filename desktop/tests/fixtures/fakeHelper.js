@@ -141,6 +141,11 @@ async function runPrompt(id, text) {
     if (behaviour.readsWrittenCalls && reply.calls.length === 0) reply.calls = writtenCalls(reply.content);
     note({ status: answered.status, reply });
     if (reply.content) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.content } });
+    if (reply.calls.length === 0 && behaviour.asksAgain && !isCancelled) {
+      behaviour.asksAgain = false;
+      messages.push({ role: 'assistant', content: reply.content }, { role: 'user', content: 'Look again.' });
+      continue;
+    }
     if (reply.calls.length === 0 || isCancelled) break;
     messages.push({ role: 'assistant', content: null, tool_calls: reply.calls });
     const changes = reply.calls.map(plannedChange);

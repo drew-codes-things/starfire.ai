@@ -61,7 +61,7 @@ address when something happens, for every account. Nothing is sent until an admi
 | `chat.created` | a chat is made or cloned; imports do not count | `account_id`, `chat_id` | `title` |
 | `reply.finished` | a reply in a saved chat is complete; temporary chats, automations and app keys do not count | `account_id`, `chat_id`, `provider`, `model`, `duration_ms` | `question`, `reply` |
 | `user.created` | an admin adds an account in the app | `account_id`, `role` | `name`, `email` |
-| `model.error` | a model call failed, or a chat was refused because its connection is offline | `account_id`, `provider`, `model`, `kind`, and `status` when the server answered one | `error`, which can quote the chat; saved keys, tokens and passwords in it are replaced by `__secret_removed__` |
+| `model.error` | a model call failed, or a chat was refused because its connection is offline | `account_id`, `provider`, `model`, `kind`, and `status` when the server answered one | `error`, which can quote the chat (left out for a temporary or side chat); saved keys, tokens and passwords in it are replaced by `__secret_removed__` |
 
 Each call is a POST with `{"id", "event", "created", "data"}` as JSON. **Include private text** hands the text of every
 account to that address, so tick it only for a place you trust with it. The **test** button sends `webhook.test` once.

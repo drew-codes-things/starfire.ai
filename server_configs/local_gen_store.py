@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-from atomic_io import atomic_write_json, holds_file_lock, make_folder, open_new_file, read_json_store
+from atomic_io import atomic_write_json, holds_file_lock, lock_for, make_folder, open_new_file, read_json_store
+from temporary_files import GENERATED_INDEX, KEEP_TEMPORARY_SECONDS, is_a_number, remove_unless_kept
 
 logger = logging.getLogger(__name__)
 
@@ -132,10 +135,26 @@ class GeneratedFile:
     content_type: str
     source: str = ""
     created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    temporary_chat: str = ""
+    used: float = 0
+
+    def last_use(self) -> float | None:
+        try:
+            return max(datetime.fromisoformat(self.created).timestamp(), self.used)
+        except (ValueError, OverflowError, OSError):
+            return None
+
+GENERATED_ID = re.compile(r"[0-9a-f]{12}")
+TEXTS_OF_A_RECORD = ("kind", "filename", "content_type", "source", "created", "temporary_chat")
+
+def _is_readable(item) -> bool:
+    return isinstance(item, dict) and isinstance(item.get("id"), str) and is_a_number(item.get("used", 0)) \
+        and all(isinstance(item.get(name, ""), str) for name in TEXTS_OF_A_RECORD)
 
 class GeneratedFileStore:
     def __init__(self, data_dir: str):
-        self.index_path = os.path.join(data_dir, "generated_files.json")
+        self.index_path = os.path.join(data_dir, GENERATED_INDEX)
+        self.data_dir = data_dir
         self.files_dir = os.path.join(data_dir, "generated")
         make_folder(self.files_dir)
 
@@ -145,17 +164,19 @@ class GeneratedFileStore:
             return []
         entries = []
         for item in raw:
-            if not isinstance(item, dict) or "id" not in item:
+            if not _is_readable(item):
                 continue
             entries.append(GeneratedFile(
                 id=item["id"], kind=item.get("kind", ""), filename=item.get("filename", ""),
                 content_type=item.get("content_type", "application/octet-stream"),
                 source=item.get("source", ""), created=item.get("created", ""),
+                temporary_chat=item.get("temporary_chat", ""), used=item.get("used", 0),
             ))
         return entries
 
     def _save(self, entries: list[GeneratedFile]) -> None:
-        atomic_write_json(self.index_path, [asdict(e) for e in entries])
+        unreadable = [item for item in read_json_store(self.index_path, list) or [] if not _is_readable(item)]
+        atomic_write_json(self.index_path, [*unreadable, *(asdict(e) for e in entries)])
 
     def list(self) -> list[GeneratedFile]:
         return sorted(self._load(), key=lambda e: e.created, reverse=True)
@@ -170,10 +191,11 @@ class GeneratedFileStore:
         return os.path.join(self.files_dir, entry.id + os.path.splitext(entry.filename)[1])
 
     @holds_file_lock("index_path")
-    def add(self, kind: str, filename: str, content_type: str, data: bytes, source: str = "") -> GeneratedFile:
+    def add(self, kind: str, filename: str, content_type: str, data: bytes, source: str = "",
+            temporary_chat: str = "") -> GeneratedFile:
         entries = self._load()
         entry = GeneratedFile(id=uuid.uuid4().hex[:12], kind=kind, filename=filename,
-                               content_type=content_type, source=source)
+                               content_type=content_type, source=source, temporary_chat=temporary_chat)
         with open_new_file(self.path_for(entry)) as f:
             f.write(data)
         entries.append(entry)
@@ -186,12 +208,53 @@ class GeneratedFileStore:
         target = next((e for e in entries if e.id == file_id), None)
         if not target:
             return False
-        file_path = self.path_for(target)
+        self._remove_data(target)
+        self._save([e for e in entries if e.id != file_id])
+        return True
+
+    def _remove_data(self, entry: GeneratedFile) -> None:
+        file_path = self.path_for(entry)
         try:
             os.remove(file_path)
         except FileNotFoundError:
             logger.debug("generated file %s was already gone", file_path)
         except OSError as error:
             logger.warning("could not remove generated file %s, so it stays on disk: %s", file_path, error)
-        self._save([e for e in entries if e.id != file_id])
-        return True
+
+    @holds_file_lock("index_path")
+    def _change_marked(self, is_meant: Callable[[GeneratedFile], bool], **fields) -> None:
+        entries = self._load()
+        meant = [entry for entry in entries if entry.temporary_chat and is_meant(entry)]
+        for entry in meant:
+            for name, value in fields.items():
+                setattr(entry, name, value)
+        if meant:
+            self._save(entries)
+
+    def keep(self, ids: set[str]) -> None:
+        self._change_marked(lambda entry: entry.id in ids, temporary_chat="")
+
+    def note_use(self, chat: str, ids: set[str], now: float) -> None:
+        self._change_marked(lambda entry: entry.temporary_chat == chat or entry.id in ids, used=now)
+
+    def _remove_all(self, over: list[GeneratedFile]) -> int:
+        for entry in over:
+            self._remove_data(entry)
+        if over:
+            self._save([entry for entry in self._load() if entry not in over])
+        return len(over)
+
+    def _remove_temporary(self, is_over: Callable[[GeneratedFile], bool]) -> int:
+        def marked():
+            return [entry for entry in self._load()
+                    if entry.temporary_chat and GENERATED_ID.fullmatch(entry.id) and is_over(entry)]
+        return remove_unless_kept(self.data_dir, lock_for(self.index_path), marked, self.keep, self._remove_all)
+
+    def end_temporary_chat(self, chat: str) -> int:
+        return self._remove_temporary(lambda entry: entry.temporary_chat == chat)
+
+    def prune_temporary(self, now: float) -> int:
+        def was_left(entry: GeneratedFile) -> bool:
+            last_use = entry.last_use()
+            return last_use is not None and now - last_use >= KEEP_TEMPORARY_SECONDS
+        return self._remove_temporary(was_left)

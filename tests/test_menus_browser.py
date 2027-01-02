@@ -64,6 +64,7 @@ def page(site, browser):
 def set_size(page, width, height, text):
     page.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=width == PHONE_WIDTH)
     wait_for(lambda: page.run("[innerWidth, innerHeight]") == [width, height], "the size of the window")
+    wait_for(lambda: page.run("wasNarrowScreen === isNarrowScreen()"), "the page to hear about its new size")
     page.run(f"document.documentElement.style.fontSize = '{text}'; 0")
 
 

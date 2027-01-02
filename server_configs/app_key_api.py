@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import logging
 import math
@@ -19,6 +18,7 @@ import account_work
 import arty_account
 import auth_routes
 import caller_watch
+import carried_on_replies
 import screen_checks
 import content_screen
 import model_activity
@@ -52,6 +52,7 @@ openai_router = APIRouter(prefix="/v1")
 BAD_KEY_MAX_FAILURES = 10
 bad_key_limiter = LoginLimiter(max_failures=BAD_KEY_MAX_FAILURES, lockout_seconds=LOCKOUT_SECONDS)
 key_minutes = GenerationQuota()
+carried_on = carried_on_replies.CarriedOnReplies()
 upstream_transport: httpx.AsyncBaseTransport | None = None
 
 UPSTREAM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
@@ -419,6 +420,37 @@ def take_replies(key: AppKey) -> None:
         raise ApiRefusal(429, refusal.message, "rate_limit_exceeded", {"Retry-After": str(refusal.retry_after_seconds)})
 
 
+@dataclass
+class CountedReply:
+    key: AppKey
+    carries_on: carried_on_replies.GivenReply | None
+
+    def give_back(self) -> None:
+        if self.carries_on is not None:
+            carried_on.put_back(self.carries_on)
+        else:
+            ledger_of(self.key).give_back_reply(self.key.id)
+
+
+def count_reply(key: AppKey, given: carried_on_replies.GivenReply, messages: list[dict], token: str) -> CountedReply:
+    carries_on = carried_on.take(key.id, given.model_id, messages, token)
+    given.question = carried_on_replies.question_in(messages)
+    if carries_on is None:
+        take_replies(key)
+    else:
+        key_minutes.give_back_minute(key.id)
+        given.step = carries_on.step + 1
+    return CountedReply(key, carries_on)
+
+
+async def noting_its_calls(response: Response, given: carried_on_replies.GivenReply) -> Response:
+    if isinstance(response, StreamingResponse):
+        response.body_iterator = carried_on_replies.noting_calls(response.body_iterator, given, carried_on.open)
+    else:
+        await carried_on_replies.note_calls_of_a_whole(response.body, given, carried_on.open)
+    return response
+
+
 async def owning_connection(key: AppKey, model_id: str):
     endpoint_id, asked = split_id(model_id)
     model = config.renamed(asked)
@@ -559,6 +591,8 @@ async def unless_stopped(work, request: Request, key: AppKey):
 
 
 STREAM_DONE = b"data: [DONE]\n\n"
+REPLY_HEADER = "X-Starfire-Reply"
+CARRIES_ON_HEADER = "X-Starfire-Carries-On"
 
 
 def sse(payload: dict) -> bytes:
@@ -949,18 +983,18 @@ def note_the_reply(endpoint, model: str, cleanups: list) -> None:
 
 
 async def answer_at_the_level(endpoint, model: str, own_tools: bool, asked: dict, key: AppKey, request: Request,
-                              cleanups: list) -> Response:
+                              cleanups: list, give_back) -> Response:
     note_the_reply(endpoint, model, cleanups)
     tier = routes._tool_tier(endpoint, model)
     body = within_the_level(asked, tier, tools_that_only_look(endpoint, key))
-    response = await answer(endpoint, model, own_tools, body, key, request, cleanups)
+    response = await answer(endpoint, model, own_tools, body, key, request, cleanups, give_back)
     if body is not asked and TOOL_FIELDS & asked.keys():
         response.headers[TOOLS_LEFT_OUT_HEADER] = tier
     return response
 
 
 async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey, request: Request,
-                 cleanups: list) -> Response:
+                 cleanups: list, give_back) -> Response:
     api_key = routes._api_key_for(endpoint.id, endpoint.provider)
     own_tools_fields = getattr(key, "own_tools_fields", {})
     sent = {**({**standard_fields_only(body), **own_tools_fields} if own_tools else body), "model": model}
@@ -987,25 +1021,25 @@ async def answer(endpoint, model: str, own_tools: bool, body: dict, key: AppKey,
                                                                               remote_rules.earlier_replies(sent["messages"])))),
             screen_checks.reply_context(said), screen_checks.request_of(said))
     if body.get("stream"):
-        give_back = functools.partial(ledger_of(key).give_back_reply, key.id)
         return StreamingResponse(while_the_account_allows(translated_stream(events, reply, key, give_back), key),
                                  media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
     return json_response(await unless_stopped(translated_whole(events, reply, key), request, key))
 
 
 async def answer_counted(endpoint, model: str, own_tools: bool, body: dict, key: AppKey, request: Request,
-                         cleanups: list) -> Response:
-    take_replies(key)
+                         cleanups: list, given: carried_on_replies.GivenReply) -> Response:
+    counted = count_reply(key, given, body["messages"], request.headers.get(CARRIES_ON_HEADER, ""))
     started_at = time.monotonic()
     try:
-        return await answer_at_the_level(endpoint, model, own_tools, body, key, request, cleanups)
+        response = await answer_at_the_level(endpoint, model, own_tools, body, key, request, cleanups, counted.give_back)
+        return await noting_its_calls(response, given)
     except ApiRefusal as refusal:
         if refusal.gives_back_reply:
-            ledger_of(key).give_back_reply(key.id)
+            counted.give_back()
         raise
     except Exception as error:
         if answered_quickly(started_at):
-            ledger_of(key).give_back_reply(key.id)
+            counted.give_back()
         log_starfire_failure(key, model)
         raise ApiRefusal(500, STARFIRE_FAILED, "server_error") from error
 
@@ -1039,20 +1073,26 @@ async def finish_reply(slot: ReplySlot, cleanups: list) -> None:
 async def answer_in_slot(endpoint, model: str, own_tools: bool, body: dict, key: AppKey, request: Request) -> Response:
     slot = running_replies.take(key.id)
     cleanups = []
+    given = carried_on_replies.GivenReply(key.id, public_id(endpoint.id, model))
     answering = asyncio.ensure_future(unless_the_account_ends(
-        answer_counted(endpoint, model, own_tools, body, key, request, cleanups), key))
+        answer_counted(endpoint, model, own_tools, body, key, request, cleanups, given), key))
     try:
         if body.get("stream"):
             done, _ = await asyncio.wait({answering}, timeout=routes.CHECKS_GRACE_SECONDS)
             if not done:
-                return SentThenReleased(kept_alive_stream(answering), slot, cleanups)
+                return SentThenReleased(named_by(kept_alive_stream(answering), given), slot, cleanups)
         response = await answering
     except BaseException:
         if not answering.done():
             answering.cancel()
         await finish_reply(slot, cleanups)
         raise
-    return SentThenReleased(response, slot, cleanups)
+    return SentThenReleased(named_by(response, given), slot, cleanups)
+
+
+def named_by(response: Response, given: carried_on_replies.GivenReply) -> Response:
+    response.headers[REPLY_HEADER] = given.token
+    return response
 
 
 def kept_alive_stream(answering: asyncio.Future) -> StreamingResponse:

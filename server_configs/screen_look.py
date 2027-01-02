@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import httpx
 
+import work_scope
 from capped_replies import MAX_JSON_REPLY_BYTES, asked_with_a_cap
 from chat_stream import stream_chat_once
 from error_scrubbing import original_to_show
@@ -183,7 +184,7 @@ async def described_message(image: dict, describe: Callable[[dict], Awaitable[st
     try:
         description = await describe(image)
     except PictureNotDescribed as problem:
-        logger.warning("the screenshot could not be described: %s", problem)
+        logger.warning("the screenshot could not be described: %s", work_scope.words_for_the_log(str(problem)))
         return {"role": "user", "content": UNDESCRIBED_PICTURE.format(problem="it failed")}
     if description is None:
         return None

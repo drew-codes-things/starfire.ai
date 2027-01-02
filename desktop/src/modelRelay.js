@@ -14,6 +14,11 @@ const MODELS_PATH = '/v1/models';
 const PASSED_FIELDS = ['temperature', 'top_p', 'max_tokens', 'max_completion_tokens', 'stop', 'seed', 'tool_choice', 'stream_options'];
 const REASONING_FIELDS = ['reasoning', 'reasoning_content', 'thinking'];
 const TOOLS_LEFT_OUT_HEADER = 'X-Starfire-Tools-Left-Out';
+const REPLY_HEADER = 'X-Starfire-Reply';
+const WHOLE_SECONDS = /^\d{1,7}$/;
+const LONGEST_WAIT_SECONDS = 60;
+const SECONDS_IN_A_MINUTE = 60;
+const MINUTES_IN_AN_HOUR = 60;
 const LEVELS_WITHOUT_ALL_TOOLS = new Set(['none', 'careful']);
 const LENGTH = 'length';
 const DONE = '[DONE]';
@@ -23,9 +28,10 @@ const BAD_REPLY = 'starfire sent a reply that could not be read.';
 const TOO_LONG = 'The reply was too long to check, so it was stopped.';
 
 class RelayProblem extends Error {
-  constructor(message, status = 502) {
+  constructor(message, status = 502, headers = {}) {
     super(message);
     this.status = status;
+    this.headers = headers;
   }
 }
 
@@ -82,6 +88,24 @@ function errorText(value) {
   return typeof text === 'string' && text !== '' ? text.slice(0, 500) : '';
 }
 
+function inWords(count, unit) {
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
+function longWaitText(seconds) {
+  const minutes = Math.ceil(seconds / SECONDS_IN_A_MINUTE);
+  const hours = Math.floor(minutes / MINUTES_IN_AN_HOUR);
+  const rest = minutes % MINUTES_IN_AN_HOUR;
+  return [hours ? inWords(hours, 'hour') : '', rest ? inWords(rest, 'minute') : ''].filter(Boolean).join(' ');
+}
+
+function limitReached(text, retryAfter) {
+  if (!WHOLE_SECONDS.test(retryAfter)) return new RelayProblem(text, 429);
+  const seconds = Number(retryAfter);
+  if (seconds > LONGEST_WAIT_SECONDS) return new RelayProblem(`${text}. It goes on in ${longWaitText(seconds)}.`, 403);
+  return new RelayProblem(`starfire is at a limit for the moment. This waits ${inWords(seconds, 'second')}, then it goes on by itself.`, 429, { 'Retry-After': retryAfter });
+}
+
 async function refusedAnswer(response) {
   if (response.status === 401 || response.redirected) return new RelayProblem(SIGN_IN);
   let text = '';
@@ -90,7 +114,9 @@ async function refusedAnswer(response) {
   } catch (error) {
     text = '';
   }
-  return new RelayProblem(text || `starfire answered with an error (${response.status}).`, response.status === 413 ? 413 : 502);
+  text = text || `starfire answered with an error (${response.status}).`;
+  if (response.status === 429) return limitReached(text.replace(/\.$/, ''), response.headers.get('retry-after') || '');
+  return new RelayProblem(text, response.status === 413 ? 413 : 502);
 }
 
 function createCallCollector() {
@@ -115,7 +141,7 @@ function createCallCollector() {
   return { add, all: () => [...calls.values()] };
 }
 
-function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, notes, getChoice, complete, onActivity = () => {}, onProblem = () => {}, onToolsLeftOut = () => {} }) {
+function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, notes, getChoice, complete, onActivity = () => {}, onProblem = () => {}, onToolsLeftOut = () => {}, onAnswer = () => {} }) {
   const key = randomBytes(KEY_BYTES).toString('hex');
   const gate = createToolGate({ guard, approveCommand, approveEdit, isLookOnly, enterFolders: notes && notes.enter });
   const running = new Set();
@@ -126,14 +152,14 @@ function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, note
       && isSameSecret(request.headers.authorization || '', `Bearer ${key}`);
   }
 
-  function sendJson(response, status, value) {
-    response.writeHead(status, { 'Content-Type': 'application/json' });
+  function sendJson(response, status, value, headers = {}) {
+    response.writeHead(status, { 'Content-Type': 'application/json', ...headers });
     response.end(JSON.stringify(value));
   }
 
   function sendProblem(response, problem) {
     const error = { message: problem.message, type: 'server_error', code: 'starfire_desktop' };
-    if (!response.headersSent) sendJson(response, problem.status || 502, { error });
+    if (!response.headersSent) sendJson(response, problem.status || 502, { error }, problem.headers);
     else response.end(`data: ${JSON.stringify({ error })}\n\n`);
   }
 
@@ -148,10 +174,16 @@ function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, note
     return body;
   }
 
+  function replyCarriedOn(messages) {
+    const last = messages.at(-1);
+    const call = last && last.role === 'tool' ? gate.callNamed(last.tool_call_id) : null;
+    return (call && call.reply) || '';
+  }
+
   async function relayReply(body, response, signal) {
     let answer;
     try {
-      answer = await complete(body, signal);
+      answer = await complete(body, signal, replyCarriedOn(body.messages));
     } catch (error) {
       throw new RelayProblem(UNREACHABLE);
     }
@@ -163,6 +195,7 @@ function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, note
     const chunk = (delta, finish = null) => ({ id: 'starfire', object: 'chat.completion.chunk', model: RELAY_MODEL, choices: [{ index: 0, delta, finish_reason: finish }] });
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
     const collector = createCallCollector();
+    const reply = answer.headers.get(REPLY_HEADER) || '';
     let text = '';
     let finish = '';
     let isDone = false;
@@ -182,6 +215,7 @@ function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, note
       const shown = {};
       if (typeof delta.content === 'string' && delta.content !== '') {
         shown.content = withoutWrittenCalls(delta.content);
+        if (text === '') onAnswer();
         text += delta.content;
         if (text.length > MAX_REPLY_CHARS) throw new RelayProblem(TOO_LONG);
       }
@@ -198,6 +232,7 @@ function createModelRelay({ guard, approveCommand, approveEdit, isLookOnly, note
     } else {
       const calls = await gate.gateReply({ text, calls: collector.all() });
       if (signal.aborted) throw new RelayProblem('Stopped.');
+      calls.forEach(({ id }) => { gate.callNamed(id).reply = reply; });
       if (calls.length > 0) send(chunk({ tool_calls: calls.map((call, index) => ({ index, ...call })) }));
       send(chunk({}, calls.length > 0 ? 'tool_calls' : 'stop'));
     }

@@ -73,3 +73,8 @@ class GenerationQuota:
         day, used_today = self._daily.get(account_id, ("", 0))
         if used_today > 0:
             self._daily[account_id] = (day, used_today - 1)
+
+    def give_back_minute(self, account_id: str) -> None:
+        recent = self._recent.get(account_id)
+        if recent:
+            recent.pop()

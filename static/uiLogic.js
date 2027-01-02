@@ -128,10 +128,18 @@ const UNTRUSTED_APPROVAL_NOTE = 'Untrusted content (a web page, search result, e
 const UNSANDBOXED_SHELL_NOTE = 'This command runs without a sandbox: bubblewrap is not installed or cannot start on ' +
   'this server, so the command can read and change every file the server can.';
 
+const KEPT_AFTER_THE_CHAT_NOTE = 'What you approve here is saved and stays after this temporary chat.';
+
+function goneFilesNote(names) {
+  return `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} no longer kept, so the model answers without. ` +
+    'Attach a file again to use it.';
+}
+
 function shellApprovalNotes(data) {
   const notes = [];
   if (data && data.untrusted === true) notes.push(UNTRUSTED_APPROVAL_NOTE);
   if (data && data.unsandboxed === true) notes.push(UNSANDBOXED_SHELL_NOTE);
+  if (data && data.temporary === true) notes.push(KEPT_AFTER_THE_CHAT_NOTE);
   return notes;
 }
 

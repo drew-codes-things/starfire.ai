@@ -390,6 +390,37 @@ test('switching off during the check starts nothing', async (t) => {
   assert.deepEqual(pidsIn(logFile), []);
 });
 
+function commandAfterStop(command, signals) {
+  return (signal) => {
+    signals.push(signal);
+    return signals.length > 1 ? command : new Promise((resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+  };
+}
+
+test('switching off ends the check itself, and switching on again at once starts the program', async (t) => {
+  const signals = [];
+  const { program, logFile } = build(t, [], { getCommand: (signal) => commandAfterStop(command, signals)(signal), timings: { watchMs: 60000 } });
+  const command = { program: process.execPath, args: [STAND_IN, logFile], cwd: path.dirname(logFile) };
+  const starting = program.start();
+  await until(() => signals.length === 1, 'the check runs');
+  await program.stop();
+  assert.equal(signals[0].aborted, true);
+  await program.start();
+  await starting;
+  await until(isOn(program), 'it is ready');
+  assert.equal(signals.length, 2);
+});
+
+test('a check that was ended by switching off is no problem to tell about', async (t) => {
+  const signals = [];
+  const { program, states } = build(t, [], { getCommand: commandAfterStop(null, signals) });
+  const starting = program.start();
+  await until(() => signals.length === 1, 'the check runs');
+  await program.stop();
+  await starting;
+  assert.deepEqual(states, ['starting', 'off']);
+});
+
 async function killKeeperOfUnreadable(t, { program, logFile }) {
   await program.start();
   await until(isOn(program), 'it is ready');

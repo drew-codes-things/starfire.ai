@@ -791,6 +791,7 @@ async def post_message(channel_id: str, body: MessageBody, request: Request):
     _take_change()
     routes.require_room(config.data_dir, 0, config.min_free_disk_mb, "that message")
     await _require_allowed_post(channel_id, body, text, reader)
+    await asyncio.to_thread(routes.keep_files_used_in, text)
     channel, message, is_new = await asyncio.to_thread(_post, channel_id, body, text, reader)
     refusal = ""
     if is_new and channel_talk.addresses(text, channel.model_name):
@@ -965,6 +966,7 @@ async def edit_message(channel_id: str, message_id: int, body: EditBody):
     reader, text = _reader(), body.text.strip()
     _channel_or_404(channel_id, reader)
     await channel_rules.require_allowed(reader.user.id, [text])
+    await asyncio.to_thread(routes.keep_files_used_in, text)
     return await asyncio.to_thread(_edit, channel_id, message_id, text, reader)
 
 

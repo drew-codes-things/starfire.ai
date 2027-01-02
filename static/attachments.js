@@ -40,16 +40,21 @@ function limitText(text) {
 
 const MEDIA_TYPE = /^(image|audio|video)\//;
 
-async function readAttachment(file, projectId) {
+async function readAttachment(file, projectId, temporaryChat) {
   if (MEDIA_TYPE.test(file.type)) {
     const form = new FormData();
     form.append('file', file);
+    if (temporaryChat) form.append('temporary_chat', temporaryChat);
     const media = await apiJson('/api/attachments', { method: 'POST', body: form });
     return { media: { id: media.id, kind: media.kind, name: media.name }, text: '', note: media.kind };
   }
   if (isPdf(file)) {
     const form = new FormData();
     form.append('file', file);
+    if (temporaryChat) {
+      const read = await apiJson('/api/documents/read', { method: 'POST', body: form });
+      return { text: read.text, note: read.truncated ? 'read, not kept, truncated' : 'read, not kept' };
+    }
     const url = documentsUrl(projectId);
     const doc = await apiJson(url, { method: 'POST', body: form });
     const { text, truncated } = await apiJson(`${url}/${doc.id}/text`);
@@ -72,16 +77,26 @@ function dropAttachmentsOfOtherProjects(projectId) {
   renderAttachments();
 }
 
+function dropAttachmentsOfTemporaryChat(id) {
+  attachments = attachments.filter(a => a.temporaryChat !== id);
+  renderAttachments();
+}
+
 async function addAttachmentFiles(files) {
+  const temporaryChat = temporaryChatId();
   for (const file of files) {
     const projectId = isPdf(file) ? currentProjectId() : '';
-    const entry = { id: ++attachmentCounter, name: file.name, status: 'loading', text: '', note: '', projectId };
+    const entry = { id: ++attachmentCounter, name: file.name, status: 'loading', text: '', note: '', projectId, temporaryChat };
     attachments.push(entry);
     renderAttachments();
     try {
-      Object.assign(entry, await readAttachment(file, projectId), { status: 'ready' });
+      Object.assign(entry, await readAttachment(file, projectId, temporaryChat), { status: 'ready' });
     } catch (e) {
       Object.assign(entry, { status: 'error', note: e.message });
+    }
+    if (temporaryChat && !isTemporaryChatOpen(temporaryChat)) {
+      removeFilesOfTemporaryChat(temporaryChat);
+      return;
     }
     renderAttachments();
   }

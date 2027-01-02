@@ -13,6 +13,8 @@
   person's device. It is left out of backups, and a restore never writes it. Adding,
   renaming, using and removing a passkey, and every refused try, is a line in the server log with the account
   and the address it came from, never with key material.
+- `data/files_named_in_shared_memory.json` - ids of files that were named to the shared memory server, so that they are not
+  removed with a temporary chat.
 - `data/users.json.lock`, `data/sessions.json.lock` and `data/passkeys.json.lock` - empty files that keep
   `reset_password.py` and a running server from writing the same file at once. Leave them there.
 - `data/users/<id>/` - one folder per account holding that person's `memory.json`,

@@ -62,6 +62,7 @@ function createArtyProgram({
   let state = { state: 'off', message: '' };
   let isWanted = false;
   let isChecking = false;
+  let stopper = new AbortController();
   let watchTimer = null;
   let failures = 0;
   let wasReady = false;
@@ -132,6 +133,7 @@ function createArtyProgram({
 
   function giveUp(message) {
     isWanted = false;
+    stopper.abort();
     clearInterval(watchTimer);
     const ended = endRunning();
     setState('problem', message);
@@ -249,8 +251,8 @@ function createArtyProgram({
     }
   }
 
-  async function launch() {
-    const { program, args, cwd } = await getCommand();
+  async function launch(signal) {
+    const { program, args, cwd } = await getCommand(signal);
     if (!isWanted) return;
     const runGroup = openGroup();
     const child = spawn(execPath, [KEEPER, String(times.graceMs), runGroup || '', program, ...args], {
@@ -290,7 +292,7 @@ function createArtyProgram({
     return own.readyAt === null ? now() - own.startedAt > times.startupMs : now() - own.answeredAt > times.stuckMs;
   }
 
-  async function check() {
+  async function check(signal) {
     const isOther = await isOldArtyRunning();
     if (!isWanted) return;
     if (isOther) {
@@ -298,7 +300,7 @@ function createArtyProgram({
       return;
     }
     if (!running) {
-      if (now() >= notBefore) await launch();
+      if (now() >= notBefore) await launch(signal);
       return;
     }
     if (isStuck(running)) await endRunning();
@@ -308,18 +310,21 @@ function createArtyProgram({
   async function watch() {
     if (isChecking) return;
     isChecking = true;
+    const { signal } = stopper;
     try {
-      await check();
+      await check(signal);
     } catch (error) {
-      await giveUp(`Arty could not be started: ${error.message}`);
+      if (!signal.aborted) await giveUp(`Arty could not be started: ${error.message}`);
     } finally {
       isChecking = false;
     }
+    if (signal.aborted && isWanted) await watch();
   }
 
   function start() {
     if (isWanted) return Promise.resolve();
     isWanted = true;
+    stopper = new AbortController();
     failures = 0;
     wasReady = false;
     notBefore = 0;
@@ -330,6 +335,7 @@ function createArtyProgram({
 
   async function stop() {
     isWanted = false;
+    stopper.abort();
     clearInterval(watchTimer);
     await endRunning();
     if (!isWanted) setState('off');

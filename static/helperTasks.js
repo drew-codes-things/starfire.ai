@@ -19,7 +19,7 @@ async function askHelper(model, prompt, conversation) {
   const r = await fetch('/api/quick-complete', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ endpoint_id: model.endpoint_id, model: model.id, prompt, messages: conversation, helper: true,
-      source_session_id: currentSessionId || '' }),
+      source_session_id: currentSessionId || '', ...temporaryChatField() }),
   });
   if (!r.ok) throw new Error(`helper request failed (${r.status})`);
   const { text } = await r.json();

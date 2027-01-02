@@ -99,6 +99,20 @@ def test_the_next_turn_leaves_a_blocked_message_and_its_notice_out(admin, sam, t
     assert all(kept in sent for kept in ("good morning", "hello", "carry on"))
 
 
+def test_a_side_chat_leaves_no_mark_in_the_chat_it_was_opened_from(admin, sam, told, cards):
+    chat = chat_with_a_blocked_message(sam)
+    with routes.user_data.run_as(sam.user_id):
+        marks = dict(routes.withheld.marks(chat))
+        other = "4111 in the side chat"
+        side = {"source_session_id": chat, "temporary_chat": "a" * 32}
+        assert said(ask(sam, messages=[*STOPPED_TURN, user(other)], **side)) == REFUSED
+        assert said(ask(sam, messages=[*STOPPED_TURN, user(other), user("carry on")], **side)) == "fine"
+        assert routes.withheld.marks(chat) == marks and len(marks) == 1
+    is_switched_off(admin, cards)
+    assert said(ask(sam, messages=[*STOPPED_TURN, user("go on")], **side)) == "fine"
+    assert "4111" not in told[-1]
+
+
 @pytest.mark.parametrize("instruction", HELPERS.values(), ids=HELPERS)
 def test_a_helper_request_about_a_blocked_message_leaves_it_out(admin, sam, told, cards, instruction):
     chat = {"source_session_id": chat_with_a_blocked_message(sam)}

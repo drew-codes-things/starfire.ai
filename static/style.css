@@ -719,6 +719,7 @@ html.sidebar-closed #sidebarOpenBtn, html.sidebar-closed .header-new-chat { disp
   mask: var(--icon-check) center / contain no-repeat;
 }
 .model-option-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-option-mark { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
 .model-option-meta { color: var(--faint); font-size: var(--fs-xs); white-space: nowrap; }
 .model-menu-heading, .menu-heading { padding: var(--s-2) var(--s-3) var(--s-1); color: var(--faint); font-size: var(--fs-xs); font-weight: 500; }
 
